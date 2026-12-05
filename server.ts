@@ -37,14 +37,24 @@ import { validateMISUSDataCell } from './shared/contracts/misus.ts';
 import { tokenBudgetManager, type AllowedGeminiModel } from './server/ai/TokenBudgetManager.ts';
 import { corpusReader } from './server/corpus/CorpusReader.ts';
 import {
+  ED_ARCHITECTURE_BINDINGS,
   evaluateScenariosPlans,
   freshnessPolicy,
   misusDataStore,
   sourceResolver,
   syntheticDataEngine,
+  transformationEngine,
 } from './server/data/MISUSDataEngine.ts';
 import { computeOECDComposite } from './server/indicators/OECDCompositeEngine.ts';
-import { metaMatrixOrchestrator } from './server/matrices/MetaMatrixOrchestrator.ts';
+import { ExportBlockedError, metaMatrixOrchestrator } from './server/matrices/MetaMatrixOrchestrator.ts';
+import {
+  auditCatalogIntegrity,
+  buildTypedMatrixInstance,
+  getAllMatrixContracts,
+  getAllProfileContracts,
+  validateProfileContract,
+} from './server/matrices/MatrixContractEngine.ts';
+import { planSelectiveExecution } from './server/matrices/SelectiveExecutionPlanner.ts';
 import {
   analyzeRelationalJoin,
   combinationsExact,
@@ -190,18 +200,62 @@ async function startServer() {
     res.json({ records: sourceResolver.getAccessRecords() });
   });
 
-  // 4. MISUS-DATA 6-layer & synthetic routes
-  app.get('/api/data/cells', (_req, res) => {
+  // 4. MISUS-DATA 6-layer, bitemporal, TR01–TR13 & synthetic routes (§12, NC11)
+  app.get('/api/data/architecture', (_req, res) => {
+    res.json({
+      components: ED_ARCHITECTURE_BINDINGS,
+      countsByLayer: misusDataStore.getCountsByLayer(),
+      totalStoredCells: misusDataStore.getTotalStoredCells(),
+      totalHistoryVersions: misusDataStore.getVersionHistory().length,
+      quarantineCount: misusDataStore.getQuarantine().length,
+      snapshotsCount: misusDataStore.getSnapshots().length,
+      truncated: false,
+    });
+  });
+
+  app.get('/api/data/cells', (req, res) => {
+    const validAt = typeof req.query.validAt === 'string' ? req.query.validAt : undefined;
+    const systemAt = typeof req.query.systemAt === 'string' ? req.query.systemAt : undefined;
+    const layerParam = typeof req.query.layer === 'string' ? req.query.layer : undefined;
+    if (validAt && systemAt) {
+      const bitemporal = misusDataStore.queryBitemporal({
+        validAt,
+        systemAt,
+        layer: layerParam as undefined,
+      });
+      res.json({
+        mode: 'BITEMPORAL_AS_OF',
+        validAt,
+        systemAt,
+        count: bitemporal.length,
+        truncated: false,
+        cells: bitemporal,
+      });
+      return;
+    }
     res.json({
       layers: misusDataStore.getAllByLayer(),
+      countsByLayer: misusDataStore.getCountsByLayer(),
+      totalStoredCells: misusDataStore.getTotalStoredCells(),
+      totalHistoryVersions: misusDataStore.getVersionHistory().length,
+      truncated: false,
       quarantine: misusDataStore.getQuarantine(),
     });
   });
 
   app.post('/api/data/ingest', (req, res) => {
     const cells = Array.isArray(req.body?.cells) ? (req.body.cells as MISUSDataCell[]) : [];
-    const result = misusDataStore.ingestCells(cells);
-    res.json({ ...result, layers: misusDataStore.getAllByLayer(), quarantine: misusDataStore.getQuarantine() });
+    const supersedeExisting = Boolean(req.body?.supersedeExisting);
+    const result = misusDataStore.ingestCells(cells, { supersedeExisting });
+    res.json({
+      ...result,
+      countsByLayer: misusDataStore.getCountsByLayer(),
+      totalStoredCells: misusDataStore.getTotalStoredCells(),
+      totalHistoryVersions: misusDataStore.getVersionHistory().length,
+      truncated: false,
+      layers: misusDataStore.getAllByLayer(),
+      quarantine: misusDataStore.getQuarantine(),
+    });
   });
 
   app.post('/api/data/validate', (req, res) => {
@@ -216,10 +270,51 @@ async function startServer() {
   });
 
   app.post('/api/data/transform', (req, res) => {
-    const values: TernaryValue[] = Array.isArray(req.body?.ternaryValues)
-      ? (req.body.ternaryValues as TernaryValue[])
-      : ([1, 0, '⊥'] as TernaryValue[]);
-    res.json(evaluateTernaryBounds(values));
+    try {
+      const routineId = typeof req.body?.routineId === 'string' ? req.body.routineId.toUpperCase() : '';
+      if (routineId) {
+        const cells = Array.isArray(req.body?.cells) ? (req.body.cells as MISUSDataCell[]) : [];
+        if (routineId === 'TR01') { res.json(transformationEngine.runTR01(cells)); return; }
+        if (routineId === 'TR02') { res.json(transformationEngine.runTR02(cells)); return; }
+        if (routineId === 'TR03') { res.json(transformationEngine.runTR03(cells)); return; }
+        if (routineId === 'TR04') { res.json(transformationEngine.runTR04(cells)); return; }
+        if (routineId === 'TR05') { res.json(transformationEngine.runTR05({ cells, targetUnit: String(req.body?.targetUnit ?? 'proporção') })); return; }
+        if (routineId === 'TR06') { res.json(transformationEngine.runTR06({ cells, bridgeTable: Array.isArray(req.body?.bridgeTable) ? req.body.bridgeTable : [] })); return; }
+        if (routineId === 'TR07') { res.json(transformationEngine.runTR07({ left: Array.isArray(req.body?.left) ? req.body.left : cells, right: Array.isArray(req.body?.right) ? req.body.right : [] })); return; }
+        if (routineId === 'TR08') { res.json(transformationEngine.runTR08({ cells, targetTerritory: String(req.body?.targetTerritory ?? 'Região') })); return; }
+        if (routineId === 'TR09') {
+          const numeratorCell = (req.body?.numeratorCell ?? cells[0]) as MISUSDataCell | undefined;
+          if (!numeratorCell) {
+            res.status(400).json({ error: 'TR09 requer numeratorCell ou cells[0].' });
+            return;
+          }
+          const denominatorCell = (req.body?.denominatorCell ?? cells[1]) as MISUSDataCell | undefined;
+          const opRaw = String(req.body?.operation ?? 'RATIO').toUpperCase();
+          const operation = opRaw === 'DIFFERENCE' || opRaw === 'SCALE' ? opRaw : 'RATIO';
+          res.json(transformationEngine.runTR09({
+            numeratorCell,
+            denominatorCell,
+            operation,
+            scaleFactor: typeof req.body?.scaleFactor === 'number' ? req.body.scaleFactor : undefined,
+            outputVariableId: String(req.body?.outputVariableId ?? 'DERIVED_TR09'),
+            outputUnit: String(req.body?.outputUnit ?? 'razão'),
+          }));
+          return;
+        }
+        if (routineId === 'TR10') { res.json(transformationEngine.runTR10({ cells, mechanism: req.body?.mechanism ?? 'UNASSESSED', method: req.body?.method === 'MEDIAN' ? 'MEDIAN' : 'MEAN' })); return; }
+        if (routineId === 'TR11') { res.json(transformationEngine.runTR11(cells)); return; }
+        if (routineId === 'TR12') { res.json(transformationEngine.runTR12({ taskId: String(req.body?.taskId ?? 'TASK-TR12'), policyVersion: satyaKernel.policy.kernelVersion, cells, periodFilter: req.body?.periodFilter, territoryFilter: req.body?.territoryFilter })); return; }
+        if (routineId === 'TR13') { res.json(transformationEngine.runTR13({ baseline: Array.isArray(req.body?.baseline) ? req.body.baseline : [], target: Array.isArray(req.body?.target) ? req.body.target : cells })); return; }
+        res.status(400).json({ error: `Rotina de transformação desconhecida ou parâmetros incompletos: ${routineId}` });
+        return;
+      }
+      const values: TernaryValue[] = Array.isArray(req.body?.ternaryValues)
+        ? (req.body.ternaryValues as TernaryValue[])
+        : ([1, 0, '⊥'] as TernaryValue[]);
+      res.json(evaluateTernaryBounds(values));
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na rotina de transformação.' });
+    }
   });
 
   app.post('/api/data/generate-synthetic', (req, res) => {
@@ -227,15 +322,30 @@ async function startServer() {
       const territory = typeof req.body?.territory === 'string' && req.body.territory.trim() ? req.body.territory.trim() : 'Região de Saúde Simulada';
       const period = typeof req.body?.period === 'string' && req.body.period.trim() ? req.body.period.trim() : '2026-Q1';
       const seed = Number.isInteger(Number(req.body?.seed)) ? Number(req.body.seed) : 20260401;
-      const method = req.body?.method === 'CONSTRAINED_FIXTURE' ? 'CONSTRAINED_FIXTURE' : 'PARAMETRIC_MONTE_CARLO';
+      const methodRaw = String(req.body?.method ?? 'PARAMETRIC_MONTE_CARLO');
+      const method =
+        methodRaw === 'CONSTRAINED_FIXTURE' || methodRaw === 'DISTRIBUTIONAL_SAMPLING'
+          ? methodRaw
+          : 'PARAMETRIC_MONTE_CARLO';
       const generated = syntheticDataEngine.generateSyntheticCells({
         territory,
         period,
         seed,
         method,
-        whyNotReal: 'Geração sintética explicitamente solicitada pelo usuário (UNECE/ONS).',
-        realSourceAttempted: 'CNES / SIOPS / DATASUS (não pactuadas)',
+        whyNotReal:
+          typeof req.body?.whyNotReal === 'string' && req.body.whyNotReal.trim()
+            ? req.body.whyNotReal.trim()
+            : 'Geração sintética explicitamente solicitada pelo usuário (UNECE/ONS).',
+        realSourceAttempted:
+          typeof req.body?.realSourceAttempted === 'string' && req.body.realSourceAttempted.trim()
+            ? req.body.realSourceAttempted.trim()
+            : 'CNES / SIOPS / DATASUS (não pactuadas)',
         realAccessStatus: 'INDIRECT',
+        targetMatrices: Array.isArray(req.body?.targetMatrices) ? req.body.targetMatrices.map(String) : undefined,
+        variables: Array.isArray(req.body?.variables) ? req.body.variables : undefined,
+        sensitivityPerturbationSeeds: Array.isArray(req.body?.sensitivityPerturbationSeeds)
+          ? req.body.sensitivityPerturbationSeeds.map(Number)
+          : undefined,
       });
       misusDataStore.ingestCells(generated.cells);
       res.json(generated);
@@ -244,7 +354,57 @@ async function startServer() {
     }
   });
 
+  app.get('/api/data/synthetic-runs', (_req, res) => {
+    const runs = syntheticDataEngine.getRuns();
+    res.json({ count: runs.length, runs });
+  });
+
   // 5. Matrices & Metamatrix routes
+  app.get('/api/matrices/contracts', (_req, res) => {
+    const contracts = getAllMatrixContracts();
+    res.json({
+      count: contracts.length,
+      contracts,
+      integrity: auditCatalogIntegrity(),
+    });
+  });
+
+  app.get('/api/profiles/contracts', (_req, res) => {
+    const contracts = getAllProfileContracts();
+    res.json({
+      count: contracts.length,
+      contracts,
+      integrity: auditCatalogIntegrity(),
+    });
+  });
+
+  app.post('/api/matrices/validate', (req, res) => {
+    try {
+      const matrixId = typeof req.body?.matrixId === 'string' ? req.body.matrixId : '';
+      const cells = Array.isArray(req.body?.cells) ? (req.body.cells as MISUSDataCell[]) : [];
+      const checkDeclaredFields = Boolean(req.body?.checkDeclaredFields);
+      const result = buildTypedMatrixInstance(matrixId, cells, { checkDeclaredFields });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na validação do contrato de matriz.' });
+    }
+  });
+
+  app.post('/api/profiles/validate', (req, res) => {
+    const profileId = typeof req.body?.profileId === 'string' ? req.body.profileId : '';
+    const routeId = typeof req.body?.routeId === 'string' ? req.body.routeId : undefined;
+    const targetMatrices = Array.isArray(req.body?.targetMatrices) ? req.body.targetMatrices.map(String) : undefined;
+    const fusedWithProfileIds = Array.isArray(req.body?.fusedWithProfileIds)
+      ? req.body.fusedWithProfileIds.map(String)
+      : undefined;
+    const result = validateProfileContract({ profileId, routeId, targetMatrices, fusedWithProfileIds });
+    if (!result.valid) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
   app.post('/api/matrices/build', (_req, res) => {
     res.json({ matrices: metaMatrixOrchestrator.getMatrixCatalogWithLatestCells() });
   });
@@ -325,7 +485,30 @@ async function startServer() {
     }
   });
 
-  // 9. Analysis Tasks (Explicit user trigger only!)
+  // 9. Analysis Tasks (Explicit user trigger only! P06: NC05 isolation + NC20 selective planning)
+  app.post('/api/tasks/plan', (req, res) => {
+    try {
+      const b = req.body ?? {};
+      const plan = planSelectiveExecution({
+        question: typeof b.question === 'string' ? b.question : '',
+        routeId: typeof b.routeId === 'string' ? b.routeId : 'R-E',
+        profileId: typeof b.profileId === 'string' ? b.profileId : 'MIS-12',
+        mode: b.mode === 'REAL' || b.mode === 'HÍBRIDO' ? b.mode : 'SINTÉTICO',
+        explicitModules: Array.isArray(b.explicitModules) ? b.explicitModules : undefined,
+        explicitMatrices: Array.isArray(b.explicitMatrices) ? b.explicitMatrices : undefined,
+        realCells: Array.isArray(b.realCells) ? b.realCells : undefined,
+        scenarioPlans: Array.isArray(b.scenarioPlans) ? b.scenarioPlans : undefined,
+        oecdInput: b.oecdInput,
+        economicInput: b.economicInput,
+        mathMatrixInput: Array.isArray(b.mathMatrixInput) ? b.mathMatrixInput : undefined,
+        ternaryInput: Array.isArray(b.ternaryInput) ? b.ternaryInput : undefined,
+      });
+      res.json(plan);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao planejar execução seletiva.' });
+    }
+  });
+
   app.post('/api/tasks', async (req, res) => {
     try {
       const b = req.body ?? {};
@@ -343,6 +526,16 @@ async function startServer() {
         model: b.model as AllowedGeminiModel | undefined,
         highThinking: Boolean(b.highThinking),
         forceDemoMode: Boolean(b.forceDemoMode),
+        explicitModules: Array.isArray(b.explicitModules) ? b.explicitModules : undefined,
+        explicitMatrices: Array.isArray(b.explicitMatrices) ? b.explicitMatrices : undefined,
+        realCells: Array.isArray(b.realCells) ? b.realCells : undefined,
+        scenarioPlans: Array.isArray(b.scenarioPlans) ? b.scenarioPlans : undefined,
+        oecdInput: b.oecdInput,
+        economicInput: b.economicInput,
+        mathMatrixInput: Array.isArray(b.mathMatrixInput) ? b.mathMatrixInput : undefined,
+        ternaryInput: Array.isArray(b.ternaryInput) ? b.ternaryInput : undefined,
+        hybridAuthorizationReason:
+          typeof b.hybridAuthorizationReason === 'string' ? b.hybridAuthorizationReason : undefined,
       });
       res.json(task);
     } catch (err: unknown) {
@@ -387,7 +580,20 @@ async function startServer() {
     res.json(task.satyaReport);
   });
 
-  // 11. Reports Export (Markdown, CSV, JSON, print-HTML)
+  app.get('/api/results/:id/graph', (req, res) => {
+    const task = metaMatrixOrchestrator.getTask(req.params.id);
+    if (!task) {
+      res.status(404).json({ error: 'Tarefa não encontrada.' });
+      return;
+    }
+    res.json({
+      taskId: task.taskId,
+      dependencyGraph: task.dependencyGraph ?? null,
+      revocationState: task.revocationState ?? null,
+    });
+  });
+
+  // 11. Reports Export (Markdown, CSV, JSON, print-HTML) — F23 fail-closed block (HTTP 409)
   app.get('/api/reports/:id', (req, res) => {
     try {
       const fmtRaw = typeof req.query.format === 'string' ? req.query.format.toLowerCase() : 'markdown';
@@ -398,6 +604,15 @@ async function startServer() {
       res.setHeader('Content-Disposition', `inline; filename="${exported.fileName}"`);
       res.send(exported.body);
     } catch (err: unknown) {
+      if (err instanceof ExportBlockedError) {
+        res.status(409).json({
+          error: err.message,
+          code: err.code,
+          taskId: err.taskId,
+          revocationState: err.revocationState,
+        });
+        return;
+      }
       res.status(404).json({ error: err instanceof Error ? err.message : 'Relatório não encontrado.' });
     }
   });

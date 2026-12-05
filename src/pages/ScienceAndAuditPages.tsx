@@ -485,7 +485,7 @@ export const EvidenciasPage: React.FC<{
         'Simulação de revogação F23 pelo usuário para testar invalidação transitiva no DAG',
       );
       setRevocationMsg(
-        `Revogação F23 aplicada sobre ${rootId}: evidências revogadas=[${res.revokedEvidenceIds.join(', ')}], claims descendentes revogadas=[${res.revokedClaimIds.join(', ')}]. Gate F22 atualizado = ${res.updatedSatyaReport.gateProduct} (${res.updatedSatyaReport.overallStatus}).`,
+        `Revogação F23 (${res.revocationId}) sobre ${rootId}: ${res.revokedNodeIds.length} nó(s) no DAG invalidados [evidências=${res.revokedEvidenceIds.length}, células=${res.revokedCellIds.length}, operações=${res.revokedOperationIds.length}, matrizes=${res.revokedMatrixIds.length}, claims=${res.revokedClaimIds.length}, indicadores=${res.revokedIndicatorIds.length}, sínteses=${res.revokedSynthesisIds.length}, relatórios=${res.revokedReportIds.length}]. Exportação bloqueada=${res.exportBlocked ? 'SIM' : 'NÃO'}. Gate F22 = ${res.updatedSatyaReport.gateProduct} (${res.updatedSatyaReport.overallStatus}).`,
       );
       onTaskUpdated(latestTask.taskId);
     } finally {
@@ -765,13 +765,16 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
   const [selectedTaskId, setSelectedTaskId] = useState(tasks[0]?.taskId ?? '');
   const [previewText, setPreviewText] = useState('');
   const [previewFormat, setPreviewFormat] = useState<'markdown' | 'csv' | 'json' | 'html'>('markdown');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const activeTaskId = selectedTaskId || tasks[0]?.taskId || '';
+  const activeTask = tasks.find((t) => t.taskId === activeTaskId) ?? null;
 
   const handleLoadReport = async (fmt: 'markdown' | 'csv' | 'json' | 'html', download = false) => {
     if (!activeTaskId) return;
     setLoading(true);
+    setErrorMsg(null);
     setPreviewFormat(fmt);
     try {
       const text = await misusApi.fetchReportText(activeTaskId, fmt);
@@ -786,6 +789,9 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
         a.click();
         URL.revokeObjectURL(url);
       }
+    } catch (err: unknown) {
+      setPreviewText('');
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao exportar relatório.');
     } finally {
       setLoading(false);
     }
@@ -800,7 +806,7 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
           'Selecione uma tarefa executada.',
           'Visualize ou baixe o relatório em Markdown, CSV, JSON ou HTML para impressão.',
         ]}
-        caution="Nenhuma exportação pode omitir a marcação SINTÉTICO / IMPUTADO / HÍBRIDO nem o aviso obrigatório do SUS (MP16)."
+        caution="Nenhuma exportação pode omitir a marcação SINTÉTICO / IMPUTADO / HÍBRIDO nem o aviso obrigatório do SUS (MP16). Tarefas com revogação F23 ativa têm a exportação bloqueada até revalidação."
       />
 
       <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
@@ -810,15 +816,28 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
           </div>
         ) : (
           <div className="space-y-4">
+            {activeTask?.revocationState?.exportBlocked && (
+              <div className="border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+                <strong>EXPORTAÇÃO BLOQUEADA (F23):</strong> {activeTask.revocationState.exportBlockReason}
+              </div>
+            )}
+            {errorMsg && (
+              <div className="border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+                {errorMsg}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <select
                 value={activeTaskId}
-                onChange={(e) => setSelectedTaskId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedTaskId(e.target.value);
+                  setErrorMsg(null);
+                }}
                 className="border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 text-xs"
               >
                 {tasks.map((t) => (
                   <option key={t.taskId} value={t.taskId}>
-                    {t.taskId} — {t.title} ({t.dataNature})
+                    {t.taskId} — {t.title} ({t.dataNature}){t.revocationState?.exportBlocked ? ' [REVOGADO F23]' : ''}
                   </option>
                 ))}
               </select>

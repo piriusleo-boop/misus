@@ -7,16 +7,29 @@
 import type {
   AccessRecord,
   AnalysisTaskRecord,
+  AnalyticalModuleId,
   ClaimRecord,
   DataNature,
+  DependencyEdge,
+  DependencyGraph,
+  DependencyNode,
+  EpistemicState,
   EvidenceRecord,
   ExecutionMode,
+  FormulaExplanation,
   MISUSDataCell,
+  OECDCompositeInput,
   OECDCompositeResult,
+  ScenarioEvaluationResult,
+  ScenarioPlanSpec,
+  SyntheticRun,
+  TaskRevocationState,
+  TernaryValue,
 } from '../../shared/contracts/misus.ts';
 import {
   getOriginDisplayLabel,
   MANDATORY_SUS_DISCLAIMER,
+  validateMISUSDataCell,
 } from '../../shared/contracts/misus.ts';
 import {
   HYPEREDGES_H,
@@ -41,6 +54,28 @@ import {
   reconcileDeterminant,
 } from '../methods/MathematicalKernel.ts';
 import { satyaKernel } from '../satya/SATYAKernel.ts';
+import {
+  buildTypedMatrixInstance,
+  getMatrixContract,
+  isValidMatrixId,
+  validateProfileContract,
+} from './MatrixContractEngine.ts';
+import { evaluateModeIsolation, planSelectiveExecution } from './SelectiveExecutionPlanner.ts';
+
+export class ExportBlockedError extends Error {
+  public readonly code = 'EXPORT_BLOCKED_F23' as const;
+  public readonly taskId: string;
+  public readonly revocationState: TaskRevocationState;
+
+  constructor(taskId: string, revocationState: TaskRevocationState) {
+    super(
+      `Exportação bloqueada por revogação F23 ativa na tarefa ${taskId}: ${revocationState.exportBlockReason ?? `${revocationState.revokedNodeIds.length} nó(s) invalidados`}. Revalide uma nova versão antes de exportar.`,
+    );
+    this.name = 'ExportBlockedError';
+    this.taskId = taskId;
+    this.revocationState = revocationState;
+  }
+}
 
 export class MetaMatrixOrchestrator {
   private tasks = new Map<string, AnalysisTaskRecord>();
@@ -51,6 +86,270 @@ export class MetaMatrixOrchestrator {
 
   public getTask(taskId: string): AnalysisTaskRecord | undefined {
     return this.tasks.get(taskId);
+  }
+
+  /**
+   * Builds the full typed SATYA F23 DependencyGraph G=(V,E) connecting ONLY the artifacts
+   * actually produced by the selective execution plan (zero phantom operation/indicator nodes).
+   */
+  public buildTaskDependencyGraph(params: {
+    taskId: string;
+    createdAt: string;
+    accessRecords: AccessRecord[];
+    cells: MISUSDataCell[];
+    evidences: EvidenceRecord[];
+    claims: ClaimRecord[];
+    targetMatrices: string[];
+    executedModules?: {
+      econ: boolean;
+      scenarios: boolean;
+      oecd: boolean;
+    };
+  }): DependencyGraph {
+    const executed = params.executedModules ?? { econ: true, scenarios: true, oecd: true };
+    const nodes: DependencyNode[] = [];
+    const edges: DependencyEdge[] = [];
+    const addNode = (node: DependencyNode, relation: string) => {
+      nodes.push(node);
+      node.supportWays.forEach((way, idx) => {
+        for (const parentId of way) {
+          edges.push({
+            from: parentId,
+            to: node.id,
+            relation,
+            supportWayIndex: idx,
+            version: node.version,
+          });
+        }
+      });
+    };
+
+    const accessIds = new Set(params.accessRecords.map((a) => a.accessId));
+    const fallbackAccessId = params.accessRecords[params.accessRecords.length - 1]?.accessId ?? params.accessRecords[0]?.accessId;
+
+    // 1. ACCESS_RECORD root nodes
+    for (const acc of params.accessRecords) {
+      addNode(
+        {
+          id: acc.accessId,
+          type: 'ACCESS_RECORD',
+          version: 1,
+          label: `${acc.sourceName} (${acc.accessLevel})`,
+          scope: acc.sourceId,
+          valid: true,
+          revoked: false,
+          supportWays: [],
+        },
+        'ACCESS_ROOT',
+      );
+    }
+
+    // 2. CELL nodes depending on their recorded access/lineage records
+    const cellsByMatrix = new Map<string, string[]>();
+    for (const cell of params.cells) {
+      const cellParents = cell.lineage_ids.filter((id) => accessIds.has(id));
+      if (cellParents.length === 0 && fallbackAccessId) {
+        cellParents.push(fallbackAccessId);
+      }
+      addNode(
+        {
+          id: cell.cell_id,
+          type: 'CELL',
+          version: cell.version ?? 1,
+          label: `${cell.matrix_id}:${cell.variable_id}`,
+          scope: `${cell.matrix_id}/${cell.territory}/${cell.period}`,
+          valid: !cell.revoked,
+          revoked: Boolean(cell.revoked),
+          supportWays: cellParents.length > 0 ? [cellParents] : [],
+        },
+        'ACCESS_TO_CELL',
+      );
+      const list = cellsByMatrix.get(cell.matrix_id) ?? [];
+      list.push(cell.cell_id);
+      cellsByMatrix.set(cell.matrix_id, list);
+    }
+
+    // 3. EVIDENCE nodes depending on their accessRecord
+    for (const ev of params.evidences) {
+      const evParents: string[] = [];
+      if (accessIds.has(ev.accessId)) evParents.push(ev.accessId);
+      addNode(
+        {
+          id: ev.evidenceId,
+          type: 'EVIDENCE',
+          version: ev.version,
+          label: ev.locator,
+          scope: ev.scope,
+          valid: !ev.revoked,
+          revoked: ev.revoked,
+          supportWays: evParents.length > 0 ? [evParents] : [],
+        },
+        'ACCESS_TO_EVIDENCE',
+      );
+    }
+
+    // 4. MATRIX nodes for every target matrix AND every matrix that owns task cells
+    const allMatrixIds = Array.from(new Set([...params.targetMatrices, ...cellsByMatrix.keys()]));
+    const matrixNodeIds: string[] = [];
+    for (const mi of allMatrixIds) {
+      const matNodeId = `MAT-${params.taskId}-${mi}`;
+      matrixNodeIds.push(matNodeId);
+      const matCells = cellsByMatrix.get(mi) ?? [];
+      const parents = matCells.length > 0 ? matCells : fallbackAccessId ? [fallbackAccessId] : [];
+      addNode(
+        {
+          id: matNodeId,
+          type: 'MATRIX',
+          version: 1,
+          label: `Matriz ${mi} (${params.taskId})`,
+          scope: mi,
+          valid: true,
+          revoked: false,
+          supportWays: parents.length > 0 ? [parents] : [],
+        },
+        'CELLS_TO_MATRIX',
+      );
+    }
+
+    // 5. OPERATION & INDICATOR nodes ONLY for modules actually executed (NC20)
+    const allCellIds = params.cells.map((c) => c.cell_id);
+    const opEconId = `OP-${params.taskId}-ECON`;
+    const opScenId = `OP-${params.taskId}-SCENARIOS`;
+    const opOcdeId = `OP-${params.taskId}-OCDE`;
+    const indOcdeId = `IND-${params.taskId}-OCDE`;
+    const ev1Id = params.evidences[0]?.evidenceId;
+    const ev2Id = params.evidences[1]?.evidenceId ?? ev1Id;
+
+    if (executed.econ) {
+      addNode(
+        {
+          id: opEconId,
+          type: 'OPERATION',
+          version: 1,
+          label: 'MathematicalKernel:evaluateEconomicSUS',
+          scope: 'MI14,MI15,MI16',
+          valid: true,
+          revoked: false,
+          supportWays: ev1Id ? [[ev1Id, ...allCellIds.slice(0, 2)]] : allCellIds.length > 0 ? [allCellIds.slice(0, 2)] : [],
+        },
+        'INPUTS_TO_OPERATION',
+      );
+    }
+
+    if (executed.scenarios) {
+      const scenParents = [
+        ...(ev2Id ? [ev2Id] : []),
+        ...(executed.econ ? [opEconId] : allCellIds.slice(0, 2)),
+      ];
+      addNode(
+        {
+          id: opScenId,
+          type: 'OPERATION',
+          version: 1,
+          label: 'ScenarioOptimizer:evaluateScenariosPlans (Planos A–G)',
+          scope: 'MI18',
+          valid: true,
+          revoked: false,
+          supportWays: scenParents.length > 0 ? [scenParents] : [],
+        },
+        'INPUTS_TO_OPERATION',
+      );
+    }
+
+    if (executed.oecd) {
+      addNode(
+        {
+          id: opOcdeId,
+          type: 'OPERATION',
+          version: 1,
+          label: 'OECDCompositeEngine:computeOECDComposite (S01–S10)',
+          scope: 'OCDE_JRC',
+          valid: true,
+          revoked: false,
+          supportWays: allCellIds.length > 0 ? [allCellIds] : ev1Id ? [[ev1Id]] : [],
+        },
+        'INPUTS_TO_OPERATION',
+      );
+      addNode(
+        {
+          id: indOcdeId,
+          type: 'INDICATOR',
+          version: 1,
+          label: 'Indicador Composto OCDE/JRC',
+          scope: 'OCDE_JRC',
+          valid: true,
+          revoked: false,
+          supportWays: [[opOcdeId]],
+        },
+        'OPERATION_TO_INDICATOR',
+      );
+    }
+
+    // 7. CLAIM nodes depending on their evidences, upstream claims, and executed operations
+    const claimIds: string[] = [];
+    for (const cl of params.claims) {
+      claimIds.push(cl.claimId);
+      const parents = new Set<string>([...cl.evidenceIds, ...cl.dependsOnClaimIds]);
+      if (cl.matrixId === 'MI16' && executed.econ) parents.add(opEconId);
+      if (cl.matrixId === 'MI18' && executed.scenarios) parents.add(opScenId);
+      const matNode = `MAT-${params.taskId}-${cl.matrixId}`;
+      if (matrixNodeIds.includes(matNode)) parents.add(matNode);
+      addNode(
+        {
+          id: cl.claimId,
+          type: 'CLAIM',
+          version: cl.version,
+          label: cl.statement,
+          scope: cl.matrixId,
+          valid: !cl.revoked,
+          revoked: cl.revoked,
+          supportWays: parents.size > 0 ? [Array.from(parents)] : [],
+        },
+        'SUPPORTS_CLAIM',
+      );
+    }
+
+    // 8. SYNTHESIS node depending on claims and executed indicator
+    const synId = `SYN-${params.taskId}`;
+    const synParents = [...claimIds, ...(executed.oecd ? [indOcdeId] : []), ...(claimIds.length === 0 && matrixNodeIds.length > 0 ? matrixNodeIds : [])];
+    addNode(
+      {
+        id: synId,
+        type: 'SYNTHESIS',
+        version: 1,
+        label: `Síntese Analítica (${params.taskId})`,
+        scope: 'TASK_SYNTHESIS',
+        valid: true,
+        revoked: false,
+        supportWays: synParents.length > 0 ? [synParents] : [],
+      },
+      'DERIVES_SYNTHESIS',
+    );
+
+    // 9. REPORT node depending on synthesis, claims, matrices, and executed indicator
+    const rptId = `RPT-${params.taskId}`;
+    const rptParents = [synId, ...(executed.oecd ? [indOcdeId] : []), ...claimIds, ...matrixNodeIds];
+    addNode(
+      {
+        id: rptId,
+        type: 'REPORT',
+        version: 1,
+        label: `Dossiê Institucional MISUS (${params.taskId})`,
+        scope: 'REPORT_EXPORT',
+        valid: true,
+        revoked: false,
+        supportWays: [rptParents],
+      },
+      'ASSEMBLES_REPORT',
+    );
+
+    return {
+      graphId: `DAG-${params.taskId}`,
+      version: 1,
+      nodes,
+      edges,
+      createdAt: params.createdAt,
+    };
   }
 
   /**
@@ -94,7 +393,12 @@ export class MetaMatrixOrchestrator {
   }
 
   /**
-   * Runs a full E01–E12 institutional analysis task ONLY on explicit user invocation (POST /api/tasks).
+   * Runs a governed E01–E12 institutional analysis task ONLY on explicit user invocation (POST /api/tasks).
+   * Enforces:
+   *  - NC05 (§13): Strict REAL / SINTÉTICO / HÍBRIDO isolation (zero silent synthetic fallback in REAL;
+   *    zero live external fetch in SINTÉTICO; explicit cell segregation in HÍBRIDO).
+   *  - NC20 (§13): Question-driven selective execution under SATYA §02 proportionality (only executes
+   *    matrices and modules genuinely demanded by the user's question, route, or explicit inputs).
    */
   public async runAnalysisTask(params: {
     title: string;
@@ -110,31 +414,153 @@ export class MetaMatrixOrchestrator {
     model?: AllowedGeminiModel;
     highThinking?: boolean;
     forceDemoMode?: boolean;
+    explicitModules?: AnalyticalModuleId[];
+    explicitMatrices?: string[];
+    realCells?: MISUSDataCell[];
+    scenarioPlans?: ScenarioPlanSpec[];
+    oecdInput?: OECDCompositeInput;
+    economicInput?: {
+      costA: number;
+      costB: number;
+      effectA: number;
+      effectB: number;
+      thresholdLambda: number;
+      discountRate: number;
+      horizonYears: number;
+      cashInitial: number;
+      cashInflows: number[];
+      cashOutflows: number[];
+      budgetAuthorized: number;
+    };
+    mathMatrixInput?: number[][];
+    ternaryInput?: TernaryValue[];
+    hybridAuthorizationReason?: string;
   }): Promise<AnalysisTaskRecord> {
     const validation = satyaKernel.taskController.validateTaskInput(params);
     if (!validation.valid) {
       throw new Error(validation.issues.join(' '));
     }
 
+    // Fail-closed validation of institutional profile (MIS-01–MIS-16) and explicit matrices (MI01–MI20) (§17, §18)
+    const initialProfileCheck = validateProfileContract({
+      profileId: params.profileId,
+      routeId: params.routeId,
+      targetMatrices: params.explicitMatrices,
+    });
+    if (!initialProfileCheck.valid) {
+      throw new Error(initialProfileCheck.blockers.join(' | '));
+    }
+    if (Array.isArray(params.explicitMatrices)) {
+      const invalidMatrix = params.explicitMatrices.find((m) => !isValidMatrixId(m));
+      if (invalidMatrix) {
+        throw new Error(
+          `Matriz explícita inválida '${invalidMatrix}': apenas MI01–MI20 são admitidas (§17).`,
+        );
+      }
+    }
+
     const taskId = `TASK-${Date.now()}`;
     const createdAt = new Date().toISOString();
     const seed = params.seed ?? 20260401;
-    const route = ROUTES_METAMATRIX.find((r) => r.id === params.routeId) ?? ROUTES_METAMATRIX[4]; // default R-E
-    const targetMatrices = Array.from(new Set(['MI01', ...route.matrices, 'MI18', 'MI20']));
+    const route = ROUTES_METAMATRIX.find((r) => r.id === params.routeId) ?? ROUTES_METAMATRIX[4];
 
+    // Validate any user-supplied real cells strictly before planning/execution (NC05)
+    const validatedSuppliedRealCells: MISUSDataCell[] = [];
+    if (Array.isArray(params.realCells) && params.realCells.length > 0) {
+      if (params.mode === 'SINTÉTICO') {
+        throw new Error(
+          'Isolamento NC05: Células reais não podem ser misturadas em uma execução SINTÉTICO. Use modo REAL ou HÍBRIDO explicitamente.',
+        );
+      }
+      for (const rc of params.realCells) {
+        const cellCheck = validateMISUSDataCell(rc);
+        if (!cellCheck.valid) {
+          throw new Error(
+            `Célula real inválida (${rc.cell_id ?? 'sem ID'}): ${cellCheck.issues.map((i) => i.message).join(' | ')}`,
+          );
+        }
+        if (rc.data_nature !== 'REAL') {
+          throw new Error(
+            `Isolamento NC05: Célula '${rc.cell_id}' fornecida em realCells possui data_nature='${rc.data_nature}' (exigido 'REAL').`,
+          );
+        }
+        validatedSuppliedRealCells.push(rc);
+      }
+    }
+
+    // 1. Question-driven Selective Execution Plan (NC20)
+    const executionPlan = planSelectiveExecution({
+      question: params.question,
+      routeId: route.id,
+      profileId: params.profileId,
+      mode: params.mode,
+      explicitModules: params.explicitModules,
+      explicitMatrices: params.explicitMatrices,
+      realCells: validatedSuppliedRealCells,
+      scenarioPlans: params.scenarioPlans,
+      oecdInput: params.oecdInput,
+      economicInput: params.economicInput,
+      mathMatrixInput: params.mathMatrixInput,
+      ternaryInput: params.ternaryInput,
+    });
+    const targetMatrices = executionPlan.selectedMatrices;
+    const profileValidation = validateProfileContract({
+      profileId: params.profileId,
+      routeId: route.id,
+      targetMatrices,
+    });
+    const shouldRun = (mod: AnalyticalModuleId) => executionPlan.executedModuleIds.includes(mod);
+
+    // 2. Strict Mode-Isolated Data Acquisition (NC05)
     const accessRecords: AccessRecord[] = [];
-    let realDataObtained = false;
-    const realCells: MISUSDataCell[] = [];
+    const realCells: MISUSDataCell[] = [...validatedSuppliedRealCells];
+    let externalFetchAttempted = false;
+    let externalFetchBlockedBySyntheticMode = false;
 
-    // Real-data priority check (when REAL or HÍBRIDO and live check requested)
-    if (params.mode !== 'SINTÉTICO' && params.tryLiveOfficialSource) {
+    if (validatedSuppliedRealCells.length > 0) {
+      accessRecords.push({
+        accessId: `ACC-USER-REAL-${taskId}`,
+        sourceId: 'USER_SUPPLIED_REAL_DATASET',
+        sourceName: 'Conjunto Primário Real Fornecido pelo Usuário',
+        url: `local://user-real-upload/${taskId}`,
+        method: 'USER_UPLOAD_VALIDATED',
+        timestamp: createdAt,
+        httpStatus: null,
+        accessLevel: 'ACCESS_DIRECT_STRUCTURED',
+        sha256: null,
+        byteLength: validatedSuppliedRealCells.length,
+        notes: `${validatedSuppliedRealCells.length} célula(s) reais validadas via SchemaValidator (ED04).`,
+      });
+    }
+
+    if (params.mode === 'SINTÉTICO') {
+      if (params.tryLiveOfficialSource) {
+        externalFetchBlockedBySyntheticMode = true;
+      }
+      accessRecords.push({
+        accessId: `ACC-${Date.now()}-SYN`,
+        sourceId: 'SYNTHETIC_MODE',
+        sourceName: 'Modo Sintético Isolado Solicitado pelo Usuário',
+        url: 'local://synthetic-engine',
+        method: 'SYNTHETIC_PRNG',
+        timestamp: createdAt,
+        httpStatus: null,
+        accessLevel: 'INDIRECT',
+        sha256: null,
+        byteLength: 0,
+        notes: externalFetchBlockedBySyntheticMode
+          ? 'Execução em modo SINTÉTICO (UNECE/ONS). Consulta externa ao vivo bloqueada por isolamento NC05.'
+          : 'Execução explicitamente solicitada em modo SINTÉTICO isolado (UNECE/ONS).',
+      });
+    } else if (params.tryLiveOfficialSource) {
+      externalFetchAttempted = true;
       const resolved = await sourceResolver.resolveSource('SRC-IBGE-LOCALIDADES');
       accessRecords.push(resolved.record);
       if (resolved.record.accessLevel === 'ACCESS_DIRECT_STRUCTURED' && Array.isArray(resolved.samplePayload)) {
-        realDataObtained = true;
         const count = resolved.samplePayload.length;
         realCells.push({
           cell_id: `CELL-REAL-${taskId}-IBGE`,
+          version: 1,
           entity_id: `${params.territory}:MI01`,
           matrix_id: 'MI01',
           variable_id: 'IBGE_LOCALIDADES_SAMPLE',
@@ -151,7 +577,12 @@ export class MetaMatrixOrchestrator {
           system_to: null,
           epistemic_state: 'OBSERVADO',
           operational_status: 'PASS',
+          satya_operational_status: 'PROCESSADO',
           data_nature: 'REAL',
+          observation_mask: 1,
+          value_defined_mask: 1,
+          admissibility_mask: 1,
+          missing_reason: null,
           provenance: {
             id: `PROV-REAL-${taskId}`,
             origin: 'REAL',
@@ -180,109 +611,171 @@ export class MetaMatrixOrchestrator {
           lineage_ids: [resolved.record.accessId],
         });
       }
-    } else if (params.mode !== 'SINTÉTICO') {
-      // Explicit access record explaining why real SUS microdata were not directly fetched
+    } else if (realCells.length === 0) {
       accessRecords.push({
-        accessId: `ACC-${Date.now()}-FALLBACK`,
+        accessId: `ACC-${Date.now()}-${params.mode === 'REAL' ? 'REAL-UNAVAIL' : 'HYBRID-GAP'}`,
         sourceId: 'SRC-SIOPS',
         sourceName: 'SIOPS / CNES / DATASUS (Consulta prioritária)',
         url: 'https://datasus.saude.gov.br',
         method: 'CHECK_POLICY',
         timestamp: createdAt,
         httpStatus: null,
-        accessLevel: 'INDIRECT',
+        accessLevel: params.mode === 'REAL' ? 'ACCESS_FAILED' : 'INDIRECT',
         sha256: null,
         byteLength: 0,
-        notes: 'Sem pactuação institucional ativa para microdados primários; aplicado fallback controlado com marcação não-removível.',
-      });
-    } else {
-      accessRecords.push({
-        accessId: `ACC-${Date.now()}-SYN`,
-        sourceId: 'SYNTHETIC_MODE',
-        sourceName: 'Modo Sintético Solicitado pelo Usuário',
-        url: 'local://synthetic-engine',
-        method: 'SYNTHETIC_PRNG',
-        timestamp: createdAt,
-        httpStatus: null,
-        accessLevel: 'INDIRECT',
-        sha256: null,
-        byteLength: 0,
-        notes: 'Execução explicitamente solicitada em modo SINTÉTICO (UNECE/ONS).',
+        notes:
+          params.mode === 'REAL'
+            ? 'Modo REAL estrito: sem dados reais fornecidos ou API oficial pactuada disponível. Fallback sintético BLOQUEADO (fail-closed NC05).'
+            : 'Modo HÍBRIDO autorizado: sem microdados primários disponíveis no momento; complemento sintético UNECE/ONS segregado e marcado.',
       });
     }
 
-    // Generate synthetic simulation cells when mode is SINTÉTICO, HÍBRIDO, or fallback for unavailable real SUS layers
-    const synResult = syntheticDataEngine.generateSyntheticCells({
-      territory: params.territory,
-      period: params.period,
-      seed,
-      method: 'PARAMETRIC_MONTE_CARLO',
-      whyNotReal:
+    // Generate synthetic cells ONLY in SINTÉTICO or HÍBRIDO mode (NEVER in REAL mode!)
+    let syntheticCells: MISUSDataCell[] = [];
+    let syntheticRun: SyntheticRun | undefined;
+    let syntheticFallbackBlocked = false;
+
+    if (params.mode === 'REAL') {
+      if (realCells.length === 0 || executionPlan.blockedModuleIds.length > 0) {
+        syntheticFallbackBlocked = true;
+      }
+    } else {
+      // SINTÉTICO or HÍBRIDO: scope synthetic generation strictly to matrices in targetMatrices not already covered by realCells
+      const realCoveredMatrices = new Set(realCells.map((c) => c.matrix_id));
+      const matricesNeedingSynthetic =
         params.mode === 'SINTÉTICO'
-          ? 'Modo SINTÉTICO selecionado expressamente pelo usuário para simulação controlada.'
-          : 'Microdados primários assistenciais/fiscais do SUS não disponíveis em tempo real sem pactuação; fallback metodológico UNECE/ONS aplicado.',
-      realSourceAttempted: accessRecords[0]?.sourceName ?? 'DATASUS / SIOPS / SICONFI',
-      realAccessStatus: accessRecords[0]?.accessLevel ?? 'INDIRECT',
+          ? targetMatrices
+          : targetMatrices.filter((m) => !realCoveredMatrices.has(m));
+
+      if (matricesNeedingSynthetic.length > 0) {
+        const synResult = syntheticDataEngine.generateSyntheticCells({
+          territory: params.territory,
+          period: params.period,
+          seed,
+          method: 'PARAMETRIC_MONTE_CARLO',
+          whyNotReal:
+            params.mode === 'SINTÉTICO'
+              ? 'Modo SINTÉTICO selecionado expressamente pelo usuário para simulação controlada.'
+              : params.hybridAuthorizationReason ||
+                'Modo HÍBRIDO explicitamente autorizado pelo usuário para complementar matrizes sem microdados primários do SUS.',
+          realSourceAttempted: accessRecords[0]?.sourceName ?? 'DATASUS / SIOPS / SICONFI',
+          realAccessStatus: accessRecords[0]?.accessLevel ?? 'INDIRECT',
+          targetMatrices: matricesNeedingSynthetic,
+        });
+        syntheticCells = synResult.cells;
+        syntheticRun = synResult.run;
+      }
+    }
+
+    const allCells: MISUSDataCell[] = [...realCells, ...syntheticCells];
+
+    const isolationReport = evaluateModeIsolation({
+      requestedMode: params.mode,
+      cells: allCells,
+      externalFetchAttempted,
+      externalFetchBlockedBySyntheticMode,
+      syntheticFallbackBlocked,
+      blockedModuleIds: executionPlan.blockedModuleIds,
+      hybridExplicitlyAuthorized: params.mode === 'HÍBRIDO',
     });
 
-    const allCells: MISUSDataCell[] = [...realCells, ...synResult.cells];
-    const dataNature: DataNature = provenancePropagator.combineNatures(allCells.map((c) => c.data_nature));
+    const dataNature: DataNature = isolationReport.effectiveDataNature;
+    const realDataObtained = realCells.length > 0;
 
-    // Ingest into MISUSDataStore
-    misusDataStore.ingestCells(allCells);
+    if (allCells.length > 0) {
+      misusDataStore.ingestCells(allCells);
+    }
 
-    // Run ScenarioOptimizer (Plans A–G)
-    const scenarios = evaluateScenariosPlans({
-      omega0Only: Boolean(params.omega0Only),
-      dataNature,
-      seed,
-    });
+    // 3. Selective execution of ONLY in-scope modules (NC20)
+    const formulas: FormulaExplanation[] = [];
+    let scenarios: ScenarioEvaluationResult[] = [];
+    let econ: ReturnType<typeof evaluateEconomicSUS> | null = null;
+    let detCheck: ReturnType<typeof reconcileDeterminant> | null = null;
+    let ternaryCheck: ReturnType<typeof evaluateTernaryBounds> | null = null;
+    let oecdResult: OECDCompositeResult | undefined;
 
-    // Run Economic SUS formulas + Bareiss/Leibniz + Ternary bounds for calculation memory
-    const econ = evaluateEconomicSUS({
-      costA: 1200000,
-      costB: 1380000,
-      effectA: 100,
-      effectB: 124,
-      thresholdLambda: 40000,
-      discountRate: 0.05,
-      horizonYears: 5,
-      cashInitial: 2.0,
-      cashInflows: [4.0, 4.0, 4.0],
-      cashOutflows: [3.8, 4.1, 3.7],
-      budgetAuthorized: 6.0,
-    });
-    const detCheck = reconcileDeterminant([
-      [2, 1, 0],
-      [1, 3, 1],
-      [0, 1, 2],
-    ]);
-    const ternaryCheck = evaluateTernaryBounds([1, 1, 0, '⊥', 1, '⊥']);
+    const allCellProvenances = allCells.map((c) => c.provenance);
 
-    // Run OCDE/JRC Composite Indicator over 4 territorial strata (with 1 missing value to exercise S03/Rubin MI)
-    const oecdResult: OECDCompositeResult = computeOECDComposite({
-      units: [`${params.territory} — Norte`, `${params.territory} — Sul`, `${params.territory} — Leste`, `${params.territory} — Oeste`],
-      indicators: [
-        { id: 'IND-COB', name: 'Cobertura APS (%)', polarity: 1 },
-        { id: 'IND-CAP', name: 'Capacidade Segura (%)', polarity: 1 },
-        { id: 'IND-ESP', name: 'Tempo Médio de Espera (dias)', polarity: -1 },
-      ],
-      matrix: [
-        [78.5, 84.0, 22.0],
-        [91.2, 90.5, 11.0],
-        [64.0, null, 34.0],
-        [82.4, 79.0, 18.5],
-      ],
-      normalization: 'MIN_MAX',
-      weighting: 'EQUAL',
-      aggregation: 'LINEAR',
-      imputation: 'MULTIPLE_IMPUTATION',
-      seed,
-      dataNature,
-      sourceNote: `${params.territory} (${params.period}) — Matriz ${dataNature}`,
-    });
+    if (shouldRun('SCENARIO_OPTIMIZER')) {
+      scenarios = evaluateScenariosPlans({
+        plans: params.scenarioPlans,
+        omega0Only: Boolean(params.omega0Only),
+        dataNature,
+        seed,
+        parentProvenances: allCellProvenances.length > 0 ? allCellProvenances : undefined,
+      });
+    }
 
-    // Record local deterministic computation/simulation access artifact explicitly (never conflate with failed remote HTTP)
+    if (shouldRun('ECONOMIC_SUS')) {
+      const econArgs = params.economicInput ?? {
+        costA: 1200000,
+        costB: 1380000,
+        effectA: 100,
+        effectB: 124,
+        thresholdLambda: 40000,
+        discountRate: 0.05,
+        horizonYears: 5,
+        cashInitial: 2.0,
+        cashInflows: [4.0, 4.0, 4.0],
+        cashOutflows: [3.8, 4.1, 3.7],
+        budgetAuthorized: 6.0,
+      };
+      econ = evaluateEconomicSUS(econArgs);
+      formulas.push(...econ.formulas);
+    }
+
+    if (shouldRun('MATH_DETERMINANT_CHECK')) {
+      const mat = params.mathMatrixInput ?? [
+        [2, 1, 0],
+        [1, 3, 1],
+        [0, 1, 2],
+      ];
+      detCheck = reconcileDeterminant(mat);
+      formulas.push(detCheck.explanation);
+    }
+
+    if (shouldRun('TERNARY_MISSINGNESS_BOUNDS')) {
+      const vec: TernaryValue[] =
+        params.ternaryInput ??
+        (allCells.some((c) => c.value === null)
+          ? allCells.map((c): TernaryValue => (c.value === null ? '⊥' : typeof c.value === 'number' && c.value > 0 ? 1 : 0))
+          : [1, 1, 0, '⊥', 1, '⊥']);
+      ternaryCheck = evaluateTernaryBounds(vec);
+      formulas.push(ternaryCheck.explanation);
+    }
+
+    if (shouldRun('OECD_COMPOSITE')) {
+      const oecdInput: OECDCompositeInput = params.oecdInput ?? {
+        units: [`${params.territory} — Norte`, `${params.territory} — Sul`, `${params.territory} — Leste`, `${params.territory} — Oeste`],
+        indicators: [
+          { id: 'IND-COB', name: 'Cobertura APS (%)', polarity: 1 },
+          { id: 'IND-CAP', name: 'Capacidade Segura (%)', polarity: 1 },
+          { id: 'IND-ESP', name: 'Tempo Médio de Espera (dias)', polarity: -1 },
+        ],
+        matrix: [
+          [78.5, 84.0, 22.0],
+          [91.2, 90.5, 11.0],
+          [64.0, null, 34.0],
+          [82.4, 79.0, 18.5],
+        ],
+        normalization: 'MIN_MAX',
+        weighting: 'EQUAL',
+        aggregation: 'LINEAR',
+        imputation: 'MULTIPLE_IMPUTATION',
+        seed,
+        dataNature,
+        sourceNote: `${params.territory} (${params.period}) — Matriz ${dataNature}`,
+        parentProvenances: allCellProvenances.length > 0 ? allCellProvenances : undefined,
+      };
+      if (params.oecdInput && !params.oecdInput.parentProvenances && !params.oecdInput.cellNatures && allCellProvenances.length > 0) {
+        oecdInput.parentProvenances = allCellProvenances;
+      }
+      oecdResult = computeOECDComposite(oecdInput);
+      formulas.push(...oecdResult.formulas);
+    }
+
+    // 4. Record local deterministic computation/artifact access only when real data or local simulation ran
+    const hasExecutableData = allCells.length > 0;
     const localArtifactAccess: AccessRecord = {
       accessId: `ACC-LOCAL-${taskId}`,
       sourceId: dataNature === 'REAL' ? accessRecords[0].sourceId : 'MISUS_LOCAL_ENGINE',
@@ -294,17 +787,62 @@ export class MetaMatrixOrchestrator {
       method: dataNature === 'REAL' ? accessRecords[0].method : 'LOCAL_DETERMINISTIC_COMPUTATION',
       timestamp: new Date().toISOString(),
       httpStatus: dataNature === 'REAL' ? accessRecords[0].httpStatus : null,
-      accessLevel: 'ACCESS_DIRECT_STRUCTURED',
+      accessLevel: hasExecutableData ? 'ACCESS_DIRECT_STRUCTURED' : 'ACCESS_FAILED',
       sha256: null,
       byteLength: allCells.length,
-      notes: `Artefato local estruturado da tarefa ${taskId} (${allCells.length} células, natureza=${dataNature}).`,
+      notes: hasExecutableData
+        ? `Artefato local estruturado da tarefa ${taskId} (${allCells.length} células: ${isolationReport.realCellsCount} reais, ${isolationReport.syntheticCellsCount} sintéticas; módulos=[${executionPlan.executedModuleIds.join(', ')}]).`
+        : `Nenhuma célula disponível em modo REAL estrito (${taskId}); fallback sintético bloqueado por NC05.`,
     };
     accessRecords.push(localArtifactAccess);
 
-    const claims: ClaimRecord[] = [
-      {
+    // 5. Build ONLY claims corresponding to executed modules (or explicit REAL insufficiency claim)
+    const claims: ClaimRecord[] = [];
+    const draftEvidences: EvidenceRecord[] = [];
+    const primaryAccessForEv1 =
+      dataNature === 'REAL' && accessRecords[0].accessLevel !== 'ACCESS_FAILED'
+        ? accessRecords[0]
+        : localArtifactAccess;
+
+    if (!hasExecutableData && params.mode === 'REAL') {
+      claims.push({
         claimId: `CLM-${taskId}-01`,
-        statement: `Recorte ${params.territory} (${params.period}) avaliado sob natureza ${dataNature} (${getOriginDisplayLabel(dataNature)}).`,
+        statement: `Recorte ${params.territory} (${params.period}) em modo REAL estrito sem dados primários verificados; execução fail-closed sem fallback sintético (NC05).`,
+        category: 'DECLARATIVO',
+        matrixId: 'MI01',
+        period: params.period,
+        epistemicState: 'INSUFICIENTE',
+        operationalStatus: 'INSUFFICIENT',
+        satyaOperationalStatus: 'ACESSO_INDISPONÍVEL',
+        dataNature: 'REAL',
+        evidenceIds: [`EV-${taskId}-01`],
+        dependsOnClaimIds: [],
+        version: 1,
+        revoked: false,
+      });
+      draftEvidences.push({
+        evidenceId: `EV-${taskId}-01`,
+        sourceId: accessRecords[0].sourceId,
+        accessId: accessRecords[0].accessId,
+        locator: `${accessRecords[0].sourceId} @ ${params.period}`,
+        excerpt: accessRecords[0].notes,
+        role: 'CONTEXT',
+        scope: `METAMATRIZ:${params.territory}:MI01`,
+        period: params.period,
+        context: `Modo REAL estrito bloqueou fallback sintético para ${taskId}.`,
+        claimIds: [`CLM-${taskId}-01`],
+        admissible: false,
+        admissibilityReason: 'Pendente avaliação Adm(e,c) em 8 fatores.',
+        epistemicState: 'INSUFICIENTE',
+        version: 1,
+        revoked: false,
+      });
+    } else {
+      const claim1Id = `CLM-${taskId}-01`;
+      const ev1ClaimIds = [claim1Id];
+      claims.push({
+        claimId: claim1Id,
+        statement: `Recorte ${params.territory} (${params.period}) avaliado seletivamente (${targetMatrices.join(', ')}) sob natureza ${dataNature} (${getOriginDisplayLabel(dataNature)}; ${isolationReport.realRatioPct}% real / ${isolationReport.syntheticRatioPct}% sintético).`,
         category: dataNature === 'REAL' ? 'EMPÍRICO' : 'METODOLÓGICO',
         matrixId: 'MI01',
         period: params.period,
@@ -316,81 +854,83 @@ export class MetaMatrixOrchestrator {
         dependsOnClaimIds: [],
         version: 1,
         revoked: false,
-      },
-      {
-        claimId: `CLM-${taskId}-02`,
-        statement: `RCEI do plano reorganizado = R$ ${econ.rcei?.toFixed(2) ?? 'N/A'}/QALY; BML = R$ ${econ.bml.toFixed(2)} (não compensa vetos materiais).`,
-        category: 'ANALÍTICO',
-        matrixId: 'MI16',
-        period: params.period,
-        epistemicState: 'CALCULADO',
-        operationalStatus: 'PASS',
-        satyaOperationalStatus: 'PROCESSADO',
-        dataNature,
-        evidenceIds: [`EV-${taskId}-01`],
-        dependsOnClaimIds: [`CLM-${taskId}-01`],
-        version: 1,
-        revoked: false,
-      },
-      {
-        claimId: `CLM-${taskId}-03`,
-        statement: `Fronteira de Pareto admissível: [${scenarios.filter((s) => s.paretoEfficient).map((s) => `Plano ${s.planId}`).join(', ')}]. Plano C bloqueado por veto de caixa (MI15) mesmo com orçamento positivo (MI14).`,
-        category: 'ANALÍTICO',
-        matrixId: 'MI18',
-        period: params.period,
-        epistemicState: 'CALCULADO',
-        operationalStatus: 'PASS',
-        satyaOperationalStatus: 'PROCESSADO',
-        dataNature,
-        evidenceIds: [`EV-${taskId}-02`],
-        dependsOnClaimIds: [`CLM-${taskId}-01`, `CLM-${taskId}-02`],
-        version: 1,
-        revoked: false,
-      },
-    ];
+      });
 
-    // Build Evidence Ledger (MI20) with REAL 8-factor Adm(e,c) evaluation (zero hardcoded admissible: true)
-    const primaryAccessForEv1 =
-      dataNature === 'REAL' && accessRecords[0].accessLevel !== 'ACCESS_FAILED'
-        ? accessRecords[0]
-        : localArtifactAccess;
+      if (econ) {
+        const claim2Id = `CLM-${taskId}-02`;
+        ev1ClaimIds.push(claim2Id);
+        claims.push({
+          claimId: claim2Id,
+          statement: `RCEI do plano avaliado = R$ ${econ.rcei?.toFixed(2) ?? 'N/A'}/QALY; BML = R$ ${econ.bml.toFixed(2)} (não compensa vetos materiais).`,
+          category: 'ANALÍTICO',
+          matrixId: 'MI16',
+          period: params.period,
+          epistemicState: 'CALCULADO',
+          operationalStatus: 'PASS',
+          satyaOperationalStatus: 'PROCESSADO',
+          dataNature,
+          evidenceIds: [`EV-${taskId}-01`],
+          dependsOnClaimIds: [claim1Id],
+          version: 1,
+          revoked: false,
+        });
+      }
 
-    const draftEvidences: EvidenceRecord[] = [
-      {
+      draftEvidences.push({
         evidenceId: `EV-${taskId}-01`,
         sourceId: primaryAccessForEv1.sourceId,
         accessId: primaryAccessForEv1.accessId,
         locator: `${primaryAccessForEv1.sourceId} @ ${params.period}`,
         excerpt: primaryAccessForEv1.notes,
         role: dataNature === 'REAL' ? 'PRIMARY_OBSERVATION' : 'SIMULATION_ARTIFACT',
-        scope: `METAMATRIZ:${params.territory}:MI01,MI16`,
+        scope: `METAMATRIZ:${params.territory}:${targetMatrices.join(',')}`,
         period: params.period,
-        context: `Execução ${taskId} sob natureza ${dataNature} (${getOriginDisplayLabel(dataNature)}); aviso SUS preservado.`,
-        claimIds: [`CLM-${taskId}-01`, `CLM-${taskId}-02`],
+        context: `Execução seletiva ${taskId} sob natureza ${dataNature} (${getOriginDisplayLabel(dataNature)}); aviso SUS preservado.`,
+        claimIds: ev1ClaimIds,
         admissible: false,
         admissibilityReason: 'Pendente avaliação Adm(e,c) em 8 fatores.',
         epistemicState: dataNature === 'REAL' ? 'OBSERVADO' : 'ESTIMADO',
         version: 1,
         revoked: false,
-      },
-      {
-        evidenceId: `EV-${taskId}-02`,
-        sourceId: localArtifactAccess.sourceId,
-        accessId: localArtifactAccess.accessId,
-        locator: `ScenarioOptimizer:ED13 (Planos A–G, seed=${seed})`,
-        excerpt: `Planos admissíveis: ${scenarios.filter((s) => s.admissible).map((s) => s.planId).join(', ')}. Plano C vetado por caixa (-14) apesar de orçamento (+6).`,
-        role: 'COMPUTATIONAL_ARTIFACT',
-        scope: `METAMATRIZ:${params.territory}:MI18`,
-        period: params.period,
-        context: `Avaliação determinística de carteira sob AX03/AX06/AX09 (natureza=${dataNature}).`,
-        claimIds: [`CLM-${taskId}-03`],
-        admissible: false,
-        admissibilityReason: 'Pendente avaliação Adm(e,c) em 8 fatores.',
-        epistemicState: 'CALCULADO',
-        version: 1,
-        revoked: false,
-      },
-    ];
+      });
+
+      if (scenarios.length > 0) {
+        const claimScenId = `CLM-${taskId}-03`;
+        const deps = [claim1Id, ...(econ ? [`CLM-${taskId}-02`] : [])];
+        claims.push({
+          claimId: claimScenId,
+          statement: `Fronteira de Pareto admissível: [${scenarios.filter((s) => s.paretoEfficient).map((s) => `Plano ${s.planId}`).join(', ')}]. Vetos não-compensatórios preservados (MI14/MI15/MI10).`,
+          category: 'ANALÍTICO',
+          matrixId: 'MI18',
+          period: params.period,
+          epistemicState: 'CALCULADO',
+          operationalStatus: 'PASS',
+          satyaOperationalStatus: 'PROCESSADO',
+          dataNature,
+          evidenceIds: [`EV-${taskId}-02`],
+          dependsOnClaimIds: deps,
+          version: 1,
+          revoked: false,
+        });
+        draftEvidences.push({
+          evidenceId: `EV-${taskId}-02`,
+          sourceId: localArtifactAccess.sourceId,
+          accessId: localArtifactAccess.accessId,
+          locator: `ScenarioOptimizer:ED13 (Planos A–G, seed=${seed})`,
+          excerpt: `Planos admissíveis: ${scenarios.filter((s) => s.admissible).map((s) => s.planId).join(', ')}. Vetos rígidos aplicados sem compensação.`,
+          role: 'COMPUTATIONAL_ARTIFACT',
+          scope: `METAMATRIZ:${params.territory}:MI18`,
+          period: params.period,
+          context: `Avaliação determinística de carteira sob AX03/AX06/AX09 (natureza=${dataNature}).`,
+          claimIds: [claimScenId],
+          admissible: false,
+          admissibilityReason: 'Pendente avaliação Adm(e,c) em 8 fatores.',
+          epistemicState: 'CALCULADO',
+          version: 1,
+          revoked: false,
+        });
+      }
+    }
 
     const accessMap = new Map(accessRecords.map((a) => [a.accessId, a]));
     const evidences: EvidenceRecord[] = draftEvidences.map((ev) => {
@@ -404,7 +944,10 @@ export class MetaMatrixOrchestrator {
       };
     });
 
-    const corpusReceipts = corpusReader.getReceiptBundle();
+    const readerReceipts = corpusReader.getReceiptBundle();
+    const corpusReceipts = readerReceipts.ingestionReceipt
+      ? readerReceipts
+      : (satyaKernel.getBoundCorpusReceipts() ?? readerReceipts);
     const contractBuilt = satyaKernel.taskController.buildAndValidateTaskContract({
       taskId,
       question: params.question,
@@ -418,51 +961,131 @@ export class MetaMatrixOrchestrator {
     });
     const taskContract = {
       ...contractBuilt.contract,
+      required_methods: executionPlan.executedModuleIds,
       workflow_phase: 'AUDITED' as const,
       satya_operational_status: 'PROCESSADO' as const,
     };
 
-    // SATYA Kernel verification (non-disableable, bound to live corpus receipts, accessRecords & task contract)
+    const mathChecksPassed =
+      (detCheck ? detCheck.reconciled : true) && (econ ? !econ.cashVetoTriggered : true);
+    const logicChecksPassed = ternaryCheck
+      ? ternaryCheck.lowerBoundNPlus <= ternaryCheck.upperBoundNPlus
+      : true;
+
+    // 6. SATYA Kernel verification (non-disableable, enforcing OBL-07 isolation & fail-closed REAL)
     const satyaReport = satyaKernel.verifyTask({
       taskId,
       cells: allCells,
       evidences,
       claims,
       accessRecords,
-      mathChecksPassed: detCheck.reconciled && !econ.cashVetoTriggered,
-      logicChecksPassed: ternaryCheck.lowerBoundNPlus <= ternaryCheck.upperBoundNPlus,
+      mathChecksPassed,
+      logicChecksPassed,
       vetoViolations: [],
       dataNature,
       corpusReceipts,
       taskContract,
+      isolationReport,
     });
 
-    const deterministicSummary = [
-      `Síntese MISUS/SATYA (${taskId}) — Território: ${params.territory} | Período: ${params.period} | Rota: ${route.id}.`,
-      `Natureza dos dados: ${getOriginDisplayLabel(dataNature)} (dados reais observados obtidos: ${realDataObtained ? 'sim, amostra IBGE' : 'não, fallback sintético controlado UNECE/ONS'}).`,
-      `Avaliação de carteira (Planos A–G): Admissíveis = [${scenarios.filter((s) => s.admissible).map((s) => s.planId).join(', ')}]; Fronteira de Pareto = [${scenarios.filter((s) => s.paretoEfficient).map((s) => s.planId).join(', ')}].`,
-      `Vetos não-compensatórios confirmados: Plano C bloqueado por déficit de caixa (-14) apesar de saldo orçamentário positivo (+6); Plano D bloqueado por desassistência (-3,5%) e perda de equidade (-8,2%); Plano F bloqueado por capacidade negativa (-16 h).`,
+    const summaryLines = [
+      `Síntese MISUS/SATYA (${taskId}) — Território: ${params.territory} | Período: ${params.period} | Rota: ${route.id} | Modo solicitado: ${params.mode}.`,
+      `Natureza efetiva: ${getOriginDisplayLabel(dataNature)} (reais=${isolationReport.realCellsCount} [${isolationReport.realRatioPct}%], sintéticas=${isolationReport.syntheticCellsCount} [${isolationReport.syntheticRatioPct}%], fallback sintético bloqueado=${String(isolationReport.syntheticFallbackBlocked)}).`,
+      `Execução seletiva (NC20): matrizes=[${targetMatrices.join(', ')}]; executados=[${executionPlan.executedModuleIds.join(', ')}]; dispensados=[${executionPlan.skippedModuleIds.join(', ') || 'nenhum'}]; bloqueados=[${executionPlan.blockedModuleIds.join(', ') || 'nenhum'}].`,
+    ];
+    if (scenarios.length > 0) {
+      summaryLines.push(
+        `Avaliação de carteira (Planos A–G): Admissíveis = [${scenarios.filter((s) => s.admissible).map((s) => s.planId).join(', ')}]; Fronteira de Pareto = [${scenarios.filter((s) => s.paretoEfficient).map((s) => s.planId).join(', ')}].`,
+      );
+    } else if (executionPlan.blockedModuleIds.includes('SCENARIO_OPTIMIZER')) {
+      summaryLines.push('Avaliação de carteira bloqueada em modo REAL estrito por ausência de planos reais fornecidos.');
+    }
+    if (oecdResult) {
+      summaryLines.push(
+        `Indicador composto OCDE/JRC executado (${oecdResult.scores.length} unidades, imputação=${oecdResult.imputationApplied}).`,
+      );
+    }
+    summaryLines.push(
       `Gate F22 = ${satyaReport.gateProduct} (${satyaReport.overallStatus}) | Status operacional SATYA = ${satyaReport.satyaOperationalStatus} | release_global = false (revisão humana obrigatória).`,
       MANDATORY_SUS_DISCLAIMER,
-    ].join('\n');
+    );
+    const deterministicSummary = summaryLines.join('\n');
 
     const aiSynthesis = await tokenBudgetManager.generateGovernedSynthesis({
       taskId,
       operation: `TASK_SYNTHESIS_${route.id}`,
-      prompt: `Resuma com rigor técnico SATYA (em até 6 frases) a análise MISUS para "${params.question}" no recorte ${params.territory} (${params.period}). Natureza dos dados: ${getOriginDisplayLabel(dataNature)}. Planos admissíveis: ${scenarios.filter((s) => s.admissible).map((s) => s.planId).join(', ')}. Plano C vetado por caixa (-14) apesar de orçamento (+6). Reafirme release_global=false e o aviso de dado não oficial do SUS.`,
+      prompt: `Resuma com rigor técnico SATYA (em até 6 frases) a análise seletiva MISUS para "${params.question}" no recorte ${params.territory} (${params.period}). Natureza efetiva: ${getOriginDisplayLabel(dataNature)} (modo=${params.mode}). Módulos executados: ${executionPlan.executedModuleIds.join(', ')}. Reafirme release_global=false e o aviso de dado não oficial do SUS.`,
       model: params.model,
       highThinking: params.highThinking,
       forceDemoMode: params.forceDemoMode,
       deterministicFallbackText: deterministicSummary,
     });
 
-    const taskProvenance = provenancePropagator.deriveProvenance({
-      id: `PROV-TASK-${taskId}`,
-      parents: allCells.map((c) => c.provenance),
-      transformationName: `MISUS_ANALYSIS:${route.id}`,
-      epistemicState: dataNature === 'REAL' ? 'CALCULADO' : 'ESTIMADO',
-      operationalStatus: satyaReport.overallStatus,
+    const taskEpistemicState: EpistemicState =
+      !hasExecutableData && params.mode === 'REAL'
+        ? 'INSUFICIENTE'
+        : dataNature === 'REAL'
+          ? 'CALCULADO'
+          : 'ESTIMADO';
+
+    const taskProvenance =
+      allCells.length > 0
+        ? provenancePropagator.deriveProvenance({
+            id: `PROV-TASK-${taskId}`,
+            parents: allCells.map((c) => c.provenance),
+            transformationName: `MISUS_ANALYSIS:${route.id}`,
+            epistemicState: taskEpistemicState,
+            operationalStatus: satyaReport.overallStatus,
+          })
+        : {
+            id: `PROV-TASK-${taskId}`,
+            origin: dataNature,
+            originLabel: getOriginDisplayLabel(dataNature),
+            whyNotReal:
+              'Modo REAL estrito sem microdados primários acessados; nenhum dado sintético foi gerado (fail-closed NC05).',
+            realSourceAttempted: accessRecords[0]?.sourceName ?? 'DATASUS / SIOPS / SICONFI',
+            realAccessStatus: accessRecords[0]?.accessLevel ?? 'ACCESS_FAILED',
+            realAccessTimestamp: createdAt,
+            generationOrImputationMethod: 'Bloqueio fail-closed sem geração sintética',
+            methodReference: 'SATYA 2.0 / MISUS-DATA NC05',
+            parametersAndSeed: 'N/A (nenhum PRNG executado)',
+            modelAssumptions: 'Isolamento estrito entre dados reais e sintéticos.',
+            missingnessMechanism: 'UNASSESSED' as const,
+            uncertaintyAndInterval: 'Indisponível (acesso real ausente)',
+            imputationRatioPct: 0,
+            syntheticRatioPct: 0,
+            sensitivitySummary: 'Não executada por ausência de dados reais primários.',
+            epistemicState: taskEpistemicState,
+            operationalStatus: satyaReport.overallStatus,
+            versionAndTimestamp: `REAL-BLOCKED-1.0 @ ${createdAt}`,
+            lineagePath: ['REAL_STRICT_ATTEMPT', 'FAIL_CLOSED_NO_FALLBACK'],
+            allowedUses: ['Diagnóstico de lacuna de acesso a fontes reais'],
+            prohibitedUses: ['Decisão clínica, orçamentária ou institucional'],
+            susDisclaimer: MANDATORY_SUS_DISCLAIMER,
+          };
+
+    const dependencyGraph = this.buildTaskDependencyGraph({
+      taskId,
+      createdAt,
+      accessRecords,
+      cells: allCells,
+      evidences,
+      claims,
+      targetMatrices,
+      executedModules: {
+        econ: Boolean(econ),
+        scenarios: scenarios.length > 0,
+        oecd: Boolean(oecdResult),
+      },
     });
+    const revocationState: TaskRevocationState = {
+      activeRevocationsCount: 0,
+      exportBlocked: false,
+      exportBlockReason: null,
+      revokedNodeIds: [],
+      ledger: [],
+      revalidationQueue: [],
+    };
 
     const record: AnalysisTaskRecord = {
       taskId,
@@ -484,7 +1107,11 @@ export class MetaMatrixOrchestrator {
         satya_operational_status: satyaReport.satyaOperationalStatus,
         workflow_phase: satyaReport.gateF22Passed ? 'AUDITED' : 'BLOCKED',
       },
-      epistemicState: dataNature === 'REAL' ? 'CALCULADO' : 'ESTIMADO',
+      profileValidation,
+      executionPlan,
+      isolationReport,
+      syntheticRun,
+      epistemicState: taskEpistemicState,
       dataNature,
       cells: allCells,
       scenarios,
@@ -492,15 +1119,20 @@ export class MetaMatrixOrchestrator {
       claims,
       evidences,
       accessRecords,
+      dependencyGraph,
+      revocationState,
       satyaReport,
-      formulas: [...econ.formulas, detCheck.explanation, ternaryCheck.explanation, ...oecdResult.formulas],
+      formulas,
       aiSynthesis: {
         model: aiSynthesis.model,
         mode: aiSynthesis.mode,
         summary: aiSynthesis.summary,
         inputTokens: aiSynthesis.inputTokens,
         outputTokens: aiSynthesis.outputTokens,
-        limitations: aiSynthesis.limitations,
+        limitations: [
+          ...aiSynthesis.limitations,
+          ...(realDataObtained ? [] : ['Nenhum dado primário oficial do SUS foi ingerido nesta tarefa.']),
+        ],
       },
       provenance: taskProvenance,
     };
@@ -510,14 +1142,122 @@ export class MetaMatrixOrchestrator {
   }
 
   /**
-   * Triggers F23 cascading DAG revocation on a stored task.
+   * Triggers full SATYA F23 cascading DAG revocation across all artifact classes
+   * (ACCESS_RECORD, CELL, EVIDENCE, OPERATION, MATRIX, CLAIM, INDICATOR, SYNTHESIS, REPORT)
+   * on a stored task, blocking normal report export whenever affected artifacts are revoked.
    */
   public revokeInTask(taskId: string, rootId: string, reason: string) {
     const task = this.tasks.get(taskId);
     if (!task) throw new Error(`Tarefa ${taskId} não encontrada.`);
-    const res = satyaKernel.revocationEngine.revokeCascading(rootId, task.claims, task.evidences, reason);
-    task.claims = res.updatedClaims;
-    task.evidences = res.updatedEvidences;
+
+    const currentGraph =
+      task.dependencyGraph ??
+      this.buildTaskDependencyGraph({
+        taskId: task.taskId,
+        createdAt: task.createdAt,
+        accessRecords: task.accessRecords,
+        cells: task.cells,
+        evidences: task.evidences,
+        claims: task.claims,
+        targetMatrices: task.targetMatrices,
+      });
+
+    const { updatedGraph, entry } = satyaKernel.revocationEngine.revokeInGraph({
+      graph: currentGraph,
+      rootIds: [rootId],
+      reason,
+    });
+    const nodeById = new Map(updatedGraph.nodes.map((n) => [n.id, n]));
+
+    // Synchronize revoked state across cells, evidences, claims, indicator, and synthesis
+    task.cells = task.cells.map((cell) => {
+      const n = nodeById.get(cell.cell_id);
+      if (!n || !n.revoked) return cell;
+      return {
+        ...cell,
+        version: n.version,
+        revoked: true,
+        revocation_reason: n.revocationReason ?? `Revogada (F23): ${reason}`,
+        admissibility_mask: 0 as const,
+        operational_status: 'FAIL' as const,
+        satya_operational_status: 'PROCESSAMENTO_INCOMPLETO' as const,
+        epistemic_state: 'NÃO_VERIFICADO' as const,
+      };
+    });
+
+    task.evidences = task.evidences.map((ev) => {
+      const n = nodeById.get(ev.evidenceId);
+      if (!n || !n.revoked) return ev;
+      return {
+        ...ev,
+        version: n.version,
+        revoked: true,
+        admissible: false,
+        admissibilityReason: n.revocationReason ?? `Revogada (F23): ${reason}`,
+      };
+    });
+
+    task.claims = task.claims.map((cl) => {
+      const n = nodeById.get(cl.claimId);
+      if (!n || !n.revoked) return cl;
+      return {
+        ...cl,
+        version: n.version,
+        revoked: true,
+        operationalStatus: 'FAIL' as const,
+        satyaOperationalStatus: 'PROCESSAMENTO_INCOMPLETO' as const,
+        epistemicState: 'NÃO_VERIFICADO' as const,
+        revocationReason: n.revocationReason ?? `Revogado em cascata (F23) a partir de ${rootId}: ${reason}`,
+      };
+    });
+
+    const indNode = nodeById.get(`IND-${task.taskId}-OCDE`);
+    if (task.oecdResult && indNode?.revoked) {
+      task.oecdResult = {
+        ...task.oecdResult,
+        status: 'FAIL',
+        epistemicState: 'NÃO_VERIFICADO',
+        revoked: true,
+        revocationReason: indNode.revocationReason,
+      };
+    }
+
+    const synNode = nodeById.get(`SYN-${task.taskId}`);
+    if (task.aiSynthesis && synNode?.revoked) {
+      task.aiSynthesis = {
+        ...task.aiSynthesis,
+        revoked: true,
+        revocationReason: synNode.revocationReason,
+      };
+    }
+
+    task.dependencyGraph = updatedGraph;
+
+    const priorLedger = task.revocationState?.ledger ?? [];
+    const priorQueue = task.revocationState?.revalidationQueue ?? [];
+    const allRevokedIds = updatedGraph.nodes.filter((n) => n.revoked).map((n) => n.id);
+    const reportNode = nodeById.get(`RPT-${task.taskId}`);
+    const exportBlocked = Boolean(entry.exportBlocked || reportNode?.revoked);
+
+    task.revocationState = {
+      activeRevocationsCount: priorLedger.length + 1,
+      exportBlocked,
+      exportBlockReason: exportBlocked
+        ? `Relatório/artefatos invalidados por F23 (${entry.revocationId}, raiz=${rootId}): ${reason}`
+        : null,
+      revokedNodeIds: allRevokedIds,
+      ledger: [...priorLedger, entry],
+      revalidationQueue: [...priorQueue, ...entry.revalidationQueue],
+    };
+
+    if (task.taskContract) {
+      task.taskContract = {
+        ...task.taskContract,
+        workflow_phase: 'BLOCKED',
+        satya_operational_status: 'PROCESSAMENTO_INCOMPLETO',
+      };
+    }
+
     task.satyaReport = satyaKernel.verifyTask({
       taskId: task.taskId,
       cells: task.cells,
@@ -526,16 +1266,36 @@ export class MetaMatrixOrchestrator {
       accessRecords: task.accessRecords,
       mathChecksPassed: true,
       logicChecksPassed: true,
-      vetoViolations: res.revokedClaimIds.length > 0 ? [`Revogação F23 ativa sobre ${res.revokedClaimIds.join(', ')}`] : [],
+      vetoViolations:
+        allRevokedIds.length > 0
+          ? [`Revogação F23 ativa (${entry.revocationId}) sobre ${allRevokedIds.length} nó(s) do DAG`]
+          : [],
       dataNature: task.dataNature,
       corpusReceipts: corpusReader.getReceiptBundle(),
       taskContract: task.taskContract ?? null,
+      revocationState: task.revocationState,
+      isolationReport: task.isolationReport ?? null,
     });
     task.status = task.satyaReport.overallStatus;
+    task.satyaOperationalStatus = 'PROCESSAMENTO_INCOMPLETO';
+
     return {
       taskId,
-      revokedEvidenceIds: res.revokedEvidenceIds,
-      revokedClaimIds: res.revokedClaimIds,
+      revocationId: entry.revocationId,
+      revokedEvidenceIds: entry.revokedByType.EVIDENCE,
+      revokedClaimIds: entry.revokedByType.CLAIM,
+      revokedCellIds: entry.revokedByType.CELL,
+      revokedOperationIds: entry.revokedByType.OPERATION,
+      revokedMatrixIds: entry.revokedByType.MATRIX,
+      revokedIndicatorIds: entry.revokedByType.INDICATOR,
+      revokedSynthesisIds: entry.revokedByType.SYNTHESIS,
+      revokedReportIds: entry.revokedByType.REPORT,
+      revokedNodeIds: entry.revokedNodeIds,
+      preservedIndependentNodeIds: entry.preservedIndependentNodeIds,
+      preservedByAlternativeWayIds: entry.preservedByAlternativeWayIds,
+      exportBlocked,
+      revalidationQueue: entry.revalidationQueue,
+      ledgerEntry: entry,
       updatedSatyaReport: task.satyaReport,
     };
   }
@@ -543,6 +1303,7 @@ export class MetaMatrixOrchestrator {
   /**
    * ReportAssembler (ED16): Exports Markdown, CSV, JSON, or print-HTML with NON-REMOVABLE
    * provenance header, data-nature tags, and mandatory SUS disclaimer (MP16).
+   * SATYA F23 (§25, NC17): Fails closed (ExportBlockedError) if task report or artifacts are revoked.
    */
   public exportReport(taskId: string, format: 'json' | 'markdown' | 'csv' | 'html'): {
     contentType: string;
@@ -552,6 +1313,9 @@ export class MetaMatrixOrchestrator {
     const task = this.tasks.get(taskId);
     if (!task) {
       throw new Error(`Relatório não encontrado para a tarefa ${taskId}.`);
+    }
+    if (task.revocationState?.exportBlocked) {
+      throw new ExportBlockedError(taskId, task.revocationState);
     }
 
     const originTag = getOriginDisplayLabel(task.dataNature);
@@ -655,17 +1419,36 @@ export class MetaMatrixOrchestrator {
       `- **Território / Período:** ${task.territory} / ${task.period}`,
       `- **Rota Metamatricial:** ${task.routeId} (${task.targetMatrices.join(', ')})`,
       `- **Modo de Execução:** ${task.mode} | **Modelo:** ${task.modelUsed}`,
+      ...(task.executionPlan
+        ? [
+            `- **Execução Seletiva (NC20):** Executados = \`${task.executionPlan.executedModuleIds.join(', ')}\` | Dispensados = \`${task.executionPlan.skippedModuleIds.join(', ') || 'nenhum'}\` | Bloqueados = \`${task.executionPlan.blockedModuleIds.join(', ') || 'nenhum'}\``,
+          ]
+        : []),
+      ...(task.isolationReport
+        ? [
+            `- **Isolamento de Modos (NC05):** Reais = ${task.isolationReport.realCellsCount} (${task.isolationReport.realRatioPct}%) | Sintéticas = ${task.isolationReport.syntheticCellsCount} (${task.isolationReport.syntheticRatioPct}%) | Fallback sintético bloqueado = \`${String(task.isolationReport.syntheticFallbackBlocked)}\``,
+          ]
+        : []),
+      ...(task.syntheticRun
+        ? [
+            `- **Execução Sintética Formal (NC10):** Spec \`${task.syntheticRun.spec.specId}\` (SHA-256 \`${task.syntheticRun.spec.specSha256.slice(0, 12)}\`) | Run \`${task.syntheticRun.runId}\` | Validação UNECE/ONS = \`${task.syntheticRun.validation.passed ? 'PASS' : 'FAIL'}\` | Reprodutibilidade = \`${String(task.syntheticRun.validation.reproducibilityVerified)}\``,
+          ]
+        : []),
       '',
       `## 2. Síntese Analítica`,
       task.aiSynthesis?.summary ?? '',
       '',
       `## 3. Avaliação de Cenários e Carteira (Planos A–G)`,
-      `| Plano | Admissível | Pareto | Orçamento (MI14) | Caixa Mín. (MI15) | Piso (MI10) | Vetos |`,
-      `|---|---|---|---|---|---|---|`,
-      ...task.scenarios.map(
-        (s) =>
-          `| ${s.planId} — ${s.name} | ${s.admissible ? 'SIM' : 'NÃO (VETADO)'} | ${s.paretoEfficient ? 'SIM' : 'NÃO'} | ${s.metrics.budgetBalance} | ${s.metrics.cashFlowMin} | ${s.metrics.careFloorDelta}% | ${s.vetos.join('; ') || 'Nenhum'} |`,
-      ),
+      ...(task.scenarios.length > 0
+        ? [
+            `| Plano | Admissível | Pareto | Orçamento (MI14) | Caixa Mín. (MI15) | Piso (MI10) | Vetos |`,
+            `|---|---|---|---|---|---|---|`,
+            ...task.scenarios.map(
+              (s) =>
+                `| ${s.planId} — ${s.name} | ${s.admissible ? 'SIM' : 'NÃO (VETADO)'} | ${s.paretoEfficient ? 'SIM' : 'NÃO'} | ${s.metrics.budgetBalance} | ${s.metrics.cashFlowMin} | ${s.metrics.careFloorDelta}% | ${s.vetos.join('; ') || 'Nenhum'} |`,
+            ),
+          ]
+        : ['*Módulo de avaliação de carteira não executado nesta tarefa (fora do escopo seletivo ou bloqueado por ausência de planos reais).*']),
       '',
       `## 4. Células de Dados e Proveniência (MI01–MI20)`,
       `| Matriz | Variável | Valor | Estado Epistêmico | Origem / Marcação | Método |`,
@@ -691,10 +1474,17 @@ export class MetaMatrixOrchestrator {
 
   public getMatrixCatalogWithLatestCells() {
     const latestTask = this.listTasks()[0];
-    return MATRICES_MI.map((spec) => ({
-      ...spec,
-      cells: latestTask ? latestTask.cells.filter((c) => c.matrix_id === spec.id) : [],
-    }));
+    return MATRICES_MI.map((spec) => {
+      const cells = latestTask ? latestTask.cells.filter((c) => c.matrix_id === spec.id) : [];
+      const typedContract = getMatrixContract(spec.id);
+      const instanceBuild = buildTypedMatrixInstance(spec.id, cells);
+      return {
+        ...spec,
+        typedContract,
+        instanceBuild,
+        cells,
+      };
+    });
   }
 }
 

@@ -116,8 +116,19 @@ export const misusApi = {
   revokeInTask: (taskId: string, rootId: string, reason: string) =>
     requestJson<{
       taskId: string;
+      revocationId: string;
       revokedEvidenceIds: string[];
       revokedClaimIds: string[];
+      revokedCellIds: string[];
+      revokedOperationIds: string[];
+      revokedMatrixIds: string[];
+      revokedIndicatorIds: string[];
+      revokedSynthesisIds: string[];
+      revokedReportIds: string[];
+      revokedNodeIds: string[];
+      preservedIndependentNodeIds: string[];
+      preservedByAlternativeWayIds: string[];
+      exportBlocked: boolean;
       updatedSatyaReport: AnalysisTaskRecord['satyaReport'];
     }>(`/api/results/${encodeURIComponent(taskId)}/revoke`, {
       method: 'POST',
@@ -139,7 +150,16 @@ export const misusApi = {
     }>('/api/tests/run', { method: 'POST' }),
   fetchReportText: async (taskId: string, format: 'markdown' | 'csv' | 'json' | 'html'): Promise<string> => {
     const resp = await fetch(`/api/reports/${encodeURIComponent(taskId)}?format=${format}`);
-    if (!resp.ok) throw new Error(`Erro ao gerar relatório (${resp.status})`);
+    if (!resp.ok) {
+      const text = await resp.text();
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed?.error) throw new Error(parsed.error);
+      } catch (e) {
+        if (e instanceof Error && e.message && !e.message.includes('JSON')) throw e;
+      }
+      throw new Error(`Erro ao gerar relatório (${resp.status})`);
+    }
     return resp.text();
   },
 };

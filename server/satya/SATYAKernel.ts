@@ -18,19 +18,27 @@ import type {
   ClaimRecord,
   CorpusReceiptBundle,
   DataNature,
+  DependencyEdge,
+  DependencyGraph,
+  DependencyNode,
+  DependencyNodeType,
   EpistemicState,
   EvidenceRecord,
   MISUSDataCell,
+  ModeIsolationReport,
   NAJustification,
   ObligationRecord,
   ObligationWitness,
   OperationalStatus,
+  RevalidationQueueItem,
+  RevocationLedgerEntry,
   RiskLevel,
   SATYAOperationalStatus,
   SATYATaskContract,
   SATYATaskMode,
   SATYAVerificationReport,
   SupportEvaluation,
+  TaskRevocationState,
   TernaryValue,
 } from '../../shared/contracts/misus.ts';
 import {
@@ -41,6 +49,7 @@ import {
   CONSISTENCY_STATES,
   CORROBORATION_STATES,
   COVERAGE_STATES,
+  DEPENDENCY_NODE_TYPES,
   ENGINEERING_MATURITY_STATES,
   EPISTEMIC_STATES,
   EXECUTION_PROFILES,
@@ -965,8 +974,212 @@ export class ReleaseGate {
 
 export class RevocationEngine {
   /**
-   * F23: Versioned DAG cascading revocation via BFS over dependency graph.
-   * Revoking an evidence or root claim revokes all transitive descendants.
+   * SATYA 2.0 §16 (F23): Full typed DAG revocation across all artifact classes
+   * (ACCESS_RECORD, CELL, EVIDENCE, OPERATION, MATRIX, CLAIM, INDICATOR, SYNTHESIS, REPORT).
+   * - Evaluates AND/OR support semantics via least fixed point: Support(v) = ∨_i ∧_{u ∈ W_i} Valid(u).
+   * - Automatically blocks justification cycles without an independent valid base.
+   * - Cross-checks against reflexive-transitive reachability L* = I ∨ L ∨ ... ∨ L^{n-1}.
+   * - Preserves independent branches and nodes retaining a valid alternative OR pathway.
+   * - Emits an immutable RevocationLedgerEntry and RevalidationQueue without erasing history.
+   */
+  public revokeInGraph(params: {
+    graph: DependencyGraph;
+    rootIds: string[];
+    reason: string;
+  }): {
+    updatedGraph: DependencyGraph;
+    entry: RevocationLedgerEntry;
+  } {
+    const timestamp = new Date().toISOString();
+    const nodeById = new Map<string, DependencyNode>(params.graph.nodes.map((n) => [n.id, n]));
+    const uniqueRoots = Array.from(new Set(params.rootIds.map((r) => r.trim()).filter(Boolean)));
+    if (uniqueRoots.length === 0) {
+      throw new Error('F23: pelo menos um rootId válido é obrigatório para revogação.');
+    }
+    const unknownRoots = uniqueRoots.filter((id) => !nodeById.has(id));
+    if (unknownRoots.length > 0) {
+      throw new Error(`F23: nó(s) não encontrado(s) no grafo de dependências: ${unknownRoots.join(', ')}.`);
+    }
+
+    // Build adjacency list u -> children(u) from both supportWays and explicit edges
+    const childrenMap = new Map<string, Set<string>>();
+    for (const n of params.graph.nodes) {
+      childrenMap.set(n.id, new Set<string>());
+    }
+    for (const n of params.graph.nodes) {
+      for (const way of n.supportWays) {
+        for (const parentId of way) {
+          if (!childrenMap.has(parentId)) childrenMap.set(parentId, new Set<string>());
+          childrenMap.get(parentId)!.add(n.id);
+        }
+      }
+    }
+    for (const e of params.graph.edges) {
+      if (!childrenMap.has(e.from)) childrenMap.set(e.from, new Set<string>());
+      childrenMap.get(e.from)!.add(e.to);
+    }
+
+    // 1. Exact reflexive-transitive closure Bad_closure = ⋃_{u ∈ B} Desc(u) via BFS O(|V|+|E|)
+    const badClosure = new Set<string>(uniqueRoots);
+    const bfsQueue = [...uniqueRoots];
+    while (bfsQueue.length > 0) {
+      const curr = bfsQueue.shift()!;
+      for (const childId of childrenMap.get(curr) ?? []) {
+        if (!badClosure.has(childId)) {
+          badClosure.add(childId);
+          bfsQueue.push(childId);
+        }
+      }
+    }
+
+    // 2. Least-fixed-point grounded support evaluation:
+    // Support(v) = ∨_i ∧_{u ∈ W_i} GroundedValid(u)
+    // Nodes in uniqueRoots or already revoked cannot be grounded.
+    const forcedInvalid = new Set<string>(uniqueRoots);
+    for (const n of params.graph.nodes) {
+      if (n.revoked || !n.valid) forcedInvalid.add(n.id);
+    }
+
+    const groundedValid = new Set<string>();
+    for (const n of params.graph.nodes) {
+      if (!forcedInvalid.has(n.id) && n.supportWays.length === 0) {
+        groundedValid.add(n.id);
+      }
+    }
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const n of params.graph.nodes) {
+        if (forcedInvalid.has(n.id) || groundedValid.has(n.id)) continue;
+        if (n.supportWays.length === 0) continue;
+        const hasValidWay = n.supportWays.some(
+          (way) => way.length > 0 && way.every((parentId) => groundedValid.has(parentId)),
+        );
+        if (hasValidWay) {
+          groundedValid.add(n.id);
+          changed = true;
+        }
+      }
+    }
+
+    // 3. Classify every node cleanly
+    const revokedNodeIds: string[] = [];
+    const preservedIndependentNodeIds: string[] = [];
+    const preservedByAlternativeWayIds: string[] = [];
+    const cycleBlockedNodeIds: string[] = [];
+    const revalidationQueue: RevalidationQueueItem[] = [];
+    const revokedByType: Record<DependencyNodeType, string[]> = {
+      ACCESS_RECORD: [],
+      CELL: [],
+      EVIDENCE: [],
+      OPERATION: [],
+      MATRIX: [],
+      CLAIM: [],
+      INDICATOR: [],
+      SYNTHESIS: [],
+      REPORT: [],
+    };
+
+    const updatedNodes: DependencyNode[] = params.graph.nodes.map((n) => {
+      const isGrounded = groundedValid.has(n.id);
+      const inBadClosure = badClosure.has(n.id);
+
+      if (isGrounded) {
+        if (inBadClosure) {
+          preservedByAlternativeWayIds.push(n.id);
+        } else {
+          preservedIndependentNodeIds.push(n.id);
+        }
+        return { ...n, supportWays: n.supportWays.map((w) => [...w]) };
+      }
+
+      // Not grounded: either cascade-revoked from roots, previously revoked, or blocked by ungrounded cycle
+      const isCycleBlocked = !inBadClosure && !n.revoked && n.valid;
+      if (isCycleBlocked) {
+        cycleBlockedNodeIds.push(n.id);
+      }
+
+      const newlyRevoked = !n.revoked || uniqueRoots.includes(n.id);
+      const nextVersion = newlyRevoked ? n.version + 1 : n.version;
+      const revReason = isCycleBlocked
+        ? `Bloqueado por ciclo justificativo sem base independente (F23): ${params.reason}`
+        : `Revogado em cascata (F23) a partir de [${uniqueRoots.join(', ')}]: ${params.reason}`;
+
+      revokedNodeIds.push(n.id);
+      revokedByType[n.type].push(n.id);
+
+      if (newlyRevoked) {
+        revalidationQueue.push({
+          nodeId: n.id,
+          nodeType: n.type,
+          previousVersion: n.version,
+          newVersion: nextVersion,
+          reason: revReason,
+          queuedAt: timestamp,
+          status: 'PENDING_REVALIDATION',
+        });
+      }
+
+      return {
+        ...n,
+        version: nextVersion,
+        valid: false,
+        revoked: true,
+        revocationReason: revReason,
+        supportWays: n.supportWays.map((w) => [...w]),
+      };
+    });
+
+    // Cross-check boolean closure invariant:
+    // Every node in badClosure is either revoked or preserved by a verified alternative OR pathway.
+    const revokedSet = new Set(revokedNodeIds);
+    const altSet = new Set(preservedByAlternativeWayIds);
+    const booleanClosureChecked = Array.from(badClosure).every((id) => revokedSet.has(id) || altSet.has(id));
+
+    const exportBlocked =
+      revokedByType.REPORT.length > 0 ||
+      revokedByType.SYNTHESIS.length > 0 ||
+      revokedByType.CLAIM.length > 0 ||
+      revokedByType.INDICATOR.length > 0 ||
+      revokedByType.MATRIX.length > 0 ||
+      revokedByType.CELL.length > 0;
+
+    const revocationHash = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ graphId: params.graph.graphId, uniqueRoots, revokedNodeIds, timestamp }))
+      .digest('hex')
+      .slice(0, 12);
+
+    const entry: RevocationLedgerEntry = {
+      revocationId: `REV-F23-${revocationHash}`,
+      timestamp,
+      rootIds: uniqueRoots,
+      reason: params.reason,
+      revokedNodeIds,
+      revokedByType,
+      preservedIndependentNodeIds,
+      preservedByAlternativeWayIds,
+      cycleBlockedNodeIds,
+      revalidationQueue,
+      exportBlocked,
+      booleanClosureChecked,
+    };
+
+    const updatedGraph: DependencyGraph = {
+      graphId: params.graph.graphId,
+      version: params.graph.version + 1,
+      nodes: updatedNodes,
+      edges: params.graph.edges.map((e) => ({ ...e })),
+      createdAt: params.graph.createdAt,
+    };
+
+    return { updatedGraph, entry };
+  }
+
+  /**
+   * Backward-compatible F23 helper over Evidence + Claim subgraphs,
+   * delegating directly to revokeInGraph() so both paths share one single F23 engine.
    */
   public revokeCascading(
     rootId: string,
@@ -978,64 +1191,90 @@ export class RevocationEngine {
     revokedClaimIds: string[];
     updatedClaims: ClaimRecord[];
     updatedEvidences: EvidenceRecord[];
+    ledgerEntry: RevocationLedgerEntry;
   } {
-    const updatedEvidences = evidences.map((e) => ({ ...e }));
-    const updatedClaims = claims.map((c) => ({ ...c }));
+    const nodes: DependencyNode[] = [];
+    const edges: DependencyEdge[] = [];
 
-    const revokedEvidenceSet = new Set<string>();
-    const revokedClaimSet = new Set<string>();
-    const queue: string[] = [];
+    for (const ev of evidences) {
+      nodes.push({
+        id: ev.evidenceId,
+        type: 'EVIDENCE',
+        version: ev.version,
+        label: ev.locator,
+        valid: !ev.revoked,
+        revoked: ev.revoked,
+        supportWays: [],
+      });
+    }
 
-    // Check if rootId is an evidence
-    for (const ev of updatedEvidences) {
-      if (ev.evidenceId === rootId) {
-        ev.revoked = true;
-        ev.version += 1;
-        revokedEvidenceSet.add(ev.evidenceId);
-        // Enqueue direct claims supported by this evidence
-        for (const cl of updatedClaims) {
-          if (cl.evidenceIds.includes(ev.evidenceId) && !revokedClaimSet.has(cl.claimId)) {
-            revokedClaimSet.add(cl.claimId);
-            queue.push(cl.claimId);
-          }
-        }
+    for (const cl of claims) {
+      const parents = Array.from(new Set([...cl.evidenceIds, ...cl.dependsOnClaimIds])).filter(
+        (pid) => evidences.some((e) => e.evidenceId === pid) || claims.some((c) => c.claimId === pid),
+      );
+      nodes.push({
+        id: cl.claimId,
+        type: 'CLAIM',
+        version: cl.version,
+        label: cl.statement,
+        valid: !cl.revoked,
+        revoked: cl.revoked,
+        supportWays: parents.length > 0 ? [parents] : [],
+      });
+      for (const pid of parents) {
+        edges.push({
+          from: pid,
+          to: cl.claimId,
+          relation: 'SUPPORTS_CLAIM',
+          supportWayIndex: 0,
+          version: cl.version,
+        });
       }
     }
 
-    // Check if rootId is a claim directly
-    for (const cl of updatedClaims) {
-      if (cl.claimId === rootId && !revokedClaimSet.has(cl.claimId)) {
-        revokedClaimSet.add(cl.claimId);
-        queue.push(cl.claimId);
-      }
-    }
+    const graph: DependencyGraph = {
+      graphId: `SUBGRAPH-${rootId}`,
+      version: 1,
+      nodes,
+      edges,
+      createdAt: new Date().toISOString(),
+    };
 
-    // BFS propagation through dependsOnClaimIds
-    while (queue.length > 0) {
-      const currentClaimId = queue.shift()!;
-      for (const cl of updatedClaims) {
-        if (cl.dependsOnClaimIds.includes(currentClaimId) && !revokedClaimSet.has(cl.claimId)) {
-          revokedClaimSet.add(cl.claimId);
-          queue.push(cl.claimId);
-        }
-      }
-    }
+    const { updatedGraph, entry } = this.revokeInGraph({ graph, rootIds: [rootId], reason });
+    const updatedById = new Map(updatedGraph.nodes.map((n) => [n.id, n]));
 
-    for (const cl of updatedClaims) {
-      if (revokedClaimSet.has(cl.claimId)) {
-        cl.revoked = true;
-        cl.version += 1;
-        cl.operationalStatus = 'FAIL';
-        cl.epistemicState = 'NÃO_VERIFICADO';
-        cl.revocationReason = `Revogado em cascata (F23) a partir de ${rootId}: ${reason}`;
-      }
-    }
+    const updatedEvidences = evidences.map((e) => {
+      const u = updatedById.get(e.evidenceId);
+      if (!u || !u.revoked) return { ...e };
+      return {
+        ...e,
+        revoked: true,
+        admissible: false,
+        admissibilityReason: u.revocationReason ?? `Revogada (F23): ${reason}`,
+        version: u.version,
+      };
+    });
+
+    const updatedClaims = claims.map((c) => {
+      const u = updatedById.get(c.claimId);
+      if (!u || !u.revoked) return { ...c };
+      return {
+        ...c,
+        revoked: true,
+        version: u.version,
+        operationalStatus: 'FAIL' as const,
+        satyaOperationalStatus: 'PROCESSAMENTO_INCOMPLETO' as const,
+        epistemicState: 'NÃO_VERIFICADO' as const,
+        revocationReason: u.revocationReason ?? `Revogado em cascata (F23) a partir de ${rootId}: ${reason}`,
+      };
+    });
 
     return {
-      revokedEvidenceIds: Array.from(revokedEvidenceSet),
-      revokedClaimIds: Array.from(revokedClaimSet),
+      revokedEvidenceIds: entry.revokedByType.EVIDENCE,
+      revokedClaimIds: entry.revokedByType.CLAIM,
       updatedClaims,
       updatedEvidences,
+      ledgerEntry: entry,
     };
   }
 }
@@ -1341,12 +1580,27 @@ export class SATYAKernel {
     dataNature: DataNature;
     corpusReceipts?: CorpusReceiptBundle | null;
     taskContract?: SATYATaskContract | null;
+    revocationState?: TaskRevocationState | null;
+    isolationReport?: ModeIsolationReport | null;
   }): SATYAVerificationReport {
     this.policy.assertInvariant();
 
     const effectiveCorpusReceipts =
       params.corpusReceipts !== undefined ? params.corpusReceipts : this.boundCorpusReceipts;
     const accessRecords = params.accessRecords ?? [];
+    const activeRevocationVetos =
+      params.revocationState && params.revocationState.activeRevocationsCount > 0
+        ? [
+            `Revogação F23 ativa (${params.revocationState.revokedNodeIds.length} nó(s) invalidados; exportação ${params.revocationState.exportBlocked ? 'bloqueada' : 'sob revisão'}).`,
+          ]
+        : [];
+    const isolationVetos =
+      params.isolationReport && !params.isolationReport.isolationPassed
+        ? params.isolationReport.violations
+        : [];
+    const effectiveVetoViolations = Array.from(
+      new Set([...params.vetoViolations, ...activeRevocationVetos, ...isolationVetos]),
+    );
 
     const semanticCheck = this.semanticValidator.validateCells(params.cells);
     const claimsCheck = this.semanticValidator.validateClaims(params.claims);
@@ -1382,8 +1636,46 @@ export class SATYAKernel {
       logicChecksPassed: params.logicChecksPassed,
       hasSyntheticOrImputed: nonRealCells.length > 0,
       allNonRealMarked,
-      vetoViolations: params.vetoViolations,
+      vetoViolations: effectiveVetoViolations,
     });
+
+    if (params.isolationReport) {
+      const iso = params.isolationReport;
+      const isoNow = new Date().toISOString();
+      const isoBlockedMissingReal = iso.syntheticFallbackBlocked;
+      const isoOk = iso.isolationPassed && !isoBlockedMissingReal;
+      compiledObligations.push({
+        id: 'OBL-07',
+        version: 1,
+        domain: 'GOVERNANCE',
+        description: 'Isolamento estrito REAL / SINTÉTICO / HÍBRIDO sem fallback silencioso (NC05, §13)',
+        status: !iso.isolationPassed ? 'FAIL' : isoBlockedMissingReal ? 'INSUFFICIENT' : 'PASS',
+        applicability: 1,
+        resultValue: !iso.isolationPassed ? 0 : isoBlockedMissingReal ? '⊥' : 1,
+        witness: isoOk
+          ? `Isolamento ${iso.requestedMode} íntegro (real=${iso.realCellsCount}, sintético=${iso.syntheticCellsCount}, natureza=${iso.effectiveDataNature}).`
+          : !iso.isolationPassed
+            ? iso.violations.join(' | ')
+            : `Modo REAL estrito bloqueou fallback sintético por ausência de dados reais primários (real=${iso.realCellsCount}).`,
+        witnessRecord: isoOk
+          ? {
+              witnessId: `WIT-${params.taskId}-OBL07`,
+              targetId: 'OBL-07',
+              version: 1,
+              artifactRef: `ModeIsolationGuard:${params.taskId}:${iso.requestedMode}`,
+              contentSummary: `real=${iso.realCellsCount} (${iso.realRatioPct}%), sintético=${iso.syntheticCellsCount} (${iso.syntheticRatioPct}%), natureza=${iso.effectiveDataNature}`,
+              scope: 'mode_isolation_nc05',
+              verifiedAt: isoNow,
+              isStale: false,
+            }
+          : null,
+        refutationAttempted: true,
+        refutationResult: isoOk
+          ? 'Sem contaminação entre modos REAL/SINTÉTICO/HÍBRIDO.'
+          : 'Bloqueio fail-closed acionado (NC05).',
+        epistemicState: isoBlockedMissingReal ? 'INSUFICIENTE' : 'CALCULADO',
+      });
+    }
 
     const f22 = this.verificationGate.evaluateF22(compiledObligations, {
       registryComplete: true,
@@ -1471,11 +1763,15 @@ export class SATYAKernel {
 
     const obl00 = f22.evaluatedObligations.find((o) => o.id === 'OBL-00');
     const satyaOperationalStatus: SATYAOperationalStatus =
-      obl00?.status === 'INSUFFICIENT'
-        ? 'PROCESSAMENTO_INCOMPLETO'
-        : params.cells.some((c) => c.satya_operational_status === 'ACESSO_INDISPONÍVEL')
-          ? 'ACESSO_INDISPONÍVEL'
-          : 'PROCESSADO';
+      params.isolationReport?.syntheticFallbackBlocked && params.isolationReport.realCellsCount === 0
+        ? 'ACESSO_INDISPONÍVEL'
+        : params.isolationReport?.syntheticFallbackBlocked
+          ? 'PROCESSAMENTO_INCOMPLETO'
+          : obl00?.status === 'INSUFFICIENT'
+            ? 'PROCESSAMENTO_INCOMPLETO'
+            : params.cells.some((c) => c.satya_operational_status === 'ACESSO_INDISPONÍVEL')
+              ? 'ACESSO_INDISPONÍVEL'
+              : 'PROCESSADO';
 
     return {
       taskId: params.taskId,
@@ -1494,7 +1790,9 @@ export class SATYAKernel {
         claimsSupported: params.claims.length - unsupportedClaimIds.length,
         unsupportedClaimIds,
       },
-      revocationsCount: params.claims.filter((c) => c.revoked).length,
+      revocationsCount:
+        params.revocationState?.revokedNodeIds.length ??
+        params.claims.filter((c) => c.revoked).length + params.cells.filter((c) => c.revoked).length,
       verifierDiscriminationChecked: discrimination.discriminating,
       outputCompositionConsistent: outputCheck.consistent,
       corpusReceipts: {

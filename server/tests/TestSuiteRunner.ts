@@ -356,7 +356,9 @@ export async function runFullVerificationSuite(): Promise<{
       const rev = satyaKernel.revocationEngine.revokeCascading('E1', cls, evs, 'Fonte retificada');
       assert(rev.revokedClaimIds.length === 3, `Esperado 3 claims revogadas, obtido ${rev.revokedClaimIds.length}`);
       assert(rev.updatedClaims.every((c) => c.revoked && c.version === 2), 'Versão ou status não atualizado.');
-      return `Revogação de E1 propagada para ${rev.revokedClaimIds.join(' → ')} (v2).`;
+      assert(rev.ledgerEntry.booleanClosureChecked === true, 'Fecho transitivo booleano F23 não verificado.');
+      assert(rev.ledgerEntry.revalidationQueue.length === 4, 'Fila de revalidação F23 incompleta.');
+      return `Revogação F23 (${rev.ledgerEntry.revocationId}) de E1 propagada para ${rev.revokedClaimIds.join(' → ')} (v2).`;
     }),
   );
 

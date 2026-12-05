@@ -327,6 +327,84 @@ export type DataLayer = (typeof DATA_LAYERS)[number];
 
 export type MissingnessType = 'MCAR' | 'MAR' | 'MNAR' | 'UNASSESSED';
 
+/** MISUS-DATA §5.3 closed technical metadata reasons for absence, suppression, censorship, and zeros */
+export const MISSING_REASONS = [
+  'MISSING_NOT_REPORTED',
+  'NOT_OBSERVED',
+  'NOT_PROCESSED',
+  'OUT_OF_SCOPE',
+  'SUPPRESSED',
+  'CENSORED',
+  'ZERO_MEASURED',
+  'ZERO_STRUCTURAL',
+  'CONFLICT',
+  'INVALID',
+  'NOT_APPLICABLE_JUSTIFIED',
+] as const;
+export type MissingReason = (typeof MISSING_REASONS)[number];
+
+export const TRANSFORM_ROUTINE_IDS = [
+  'TR01',
+  'TR02',
+  'TR03',
+  'TR04',
+  'TR05',
+  'TR06',
+  'TR07',
+  'TR08',
+  'TR09',
+  'TR10',
+  'TR11',
+  'TR12',
+  'TR13',
+] as const;
+export type TransformRoutineId = (typeof TRANSFORM_ROUTINE_IDS)[number];
+
+export interface DataPartitionCounts {
+  raw: number;
+  accepted: number;
+  quarantined: number;
+  duplicatesOfRepresentation: number;
+  excludedJustified: number;
+  partitionExact: boolean;
+}
+
+export interface BitemporalSnapshot {
+  snapshot_id: string;
+  task_id: string;
+  policy_version: string;
+  valid_at: string;
+  system_at: string;
+  cell_count: number;
+  cell_ids: string[];
+  canonical_sha256: string;
+  created_at: string;
+}
+
+export interface TransformRunRecord {
+  runId: string;
+  routineId: TransformRoutineId;
+  ruleVersion: string;
+  status: OperationalStatus;
+  inputCount: number;
+  partitionCounts: DataPartitionCounts;
+  outputCells: MISUSDataCell[];
+  quarantined: Array<{ cell: Partial<MISUSDataCell>; reason: string }>;
+  warnings: string[];
+  diagnostics: Record<string, unknown>;
+  lineagePreserved: boolean;
+  executedAt: string;
+}
+
+export interface EDComponentBinding {
+  id: string;
+  name: string;
+  modulePath: string;
+  symbolName: string;
+  maturity: 'IMPLEMENTADO' | 'PARCIAL';
+  notes: string;
+}
+
 export type TernaryValue = 1 | 0 | '⊥';
 
 export const MANDATORY_SUS_DISCLAIMER =
@@ -350,6 +428,150 @@ export function getOriginDisplayLabel(nature: DataNature): OriginDisplayLabel {
     default:
       return 'REAL — OBSERVADO';
   }
+}
+
+export interface ProvenanceAncestryStats {
+  totalAncestors: number;
+  realCount: number;
+  syntheticCount: number;
+  imputedCount: number;
+  hybridCount: number;
+  realRatioPct: number;
+  syntheticRatioPct: number;
+  imputationRatioPct: number;
+  originBreakdownMethod:
+    | 'DIRECT_CELL_ANCESTRY'
+    | 'WEIGHTED_PARENT_PROVENANCE'
+    | 'NO_ANCESTORS';
+}
+
+export const SYNTHETIC_METHODS = [
+  'PARAMETRIC_MONTE_CARLO',
+  'CONSTRAINED_FIXTURE',
+  'DISTRIBUTIONAL_SAMPLING',
+] as const;
+export type SyntheticMethod = (typeof SYNTHETIC_METHODS)[number];
+
+export const SYNTHETIC_DISTRIBUTION_TYPES = [
+  'FIXED',
+  'BOUNDED_UNIFORM',
+  'TRUNCATED_NORMAL',
+] as const;
+export type SyntheticDistributionType = (typeof SYNTHETIC_DISTRIBUTION_TYPES)[number];
+
+export interface SyntheticVariableSpec {
+  matrix_id: string;
+  variable_id: string;
+  variable_name: string;
+  unit: string;
+  stratum: string;
+  layer: DataLayer;
+  distribution: SyntheticDistributionType;
+  center: number;
+  spread: number;
+  minAllowed: number;
+  maxAllowed: number;
+  nonNegative: boolean;
+  sourceJustification: string;
+}
+
+export interface SyntheticConstraintRule {
+  id: string;
+  description: string;
+  kind:
+    | 'DOMAIN_BOUNDS'
+    | 'NON_NEGATIVITY'
+    | 'PERCENTAGE_0_100'
+    | 'CONSERVATION_SUM'
+    | 'SCHEMA_CONTRACT'
+    | 'NO_OBSERVADO_LABEL';
+  variableIds?: string[];
+}
+
+export interface SyntheticSpec {
+  specId: string;
+  specVersion: string;
+  methodologyReference: string;
+  territory: string;
+  period: string;
+  method: SyntheticMethod;
+  prngAlgorithm: 'MULBERRY32';
+  seed: number;
+  whyNotReal: string;
+  realSourceAttempted: string;
+  realAccessStatus: SourceAccessLevel;
+  targetMatrices: string[];
+  variables: SyntheticVariableSpec[];
+  constraints: SyntheticConstraintRule[];
+  privacyGuarantee: {
+    disclosureRiskModel: 'NO_MICRODATA_USED';
+    realIndividualRecordsUsed: 0;
+    reidentificationRisk: 'ZERO_NO_REAL_MICRODATA';
+    notes: string;
+  };
+  sensitivityPerturbationSeeds: number[];
+  createdAt: string;
+  specSha256: string;
+}
+
+export interface SyntheticVariableSensitivity {
+  variableId: string;
+  matrixId: string;
+  distribution: SyntheticDistributionType;
+  primaryValue: number;
+  minObserved: number;
+  maxObserved: number;
+  relativeSpanPct: number;
+}
+
+export interface SyntheticValidationCheck {
+  id: string;
+  passed: boolean;
+  message: string;
+}
+
+export interface SyntheticValidation {
+  validationId: string;
+  specId: string;
+  runId: string;
+  passed: boolean;
+  schemaValidCount: number;
+  schemaTotalCount: number;
+  domainBoundsViolations: string[];
+  structuralConstraintViolations: string[];
+  epistemicLabelViolations: string[];
+  reproducibilityVerified: boolean;
+  utilityFidelity: {
+    measuredAgainstRealMicrodata: false;
+    parameterConsistencyRmse: number;
+    withinDeclaredBoundsRatioPct: number;
+    summary: string;
+  };
+  privacyAssessment: {
+    passed: boolean;
+    realMicrodataRecordsExposed: 0;
+    status: 'NO_REAL_MICRODATA_USED';
+    notes: string;
+  };
+  sensitivityAnalysis: {
+    executed: boolean;
+    seedsEvaluated: number[];
+    perVariableObservedRange: SyntheticVariableSensitivity[];
+    maxRelativeSpanPct: number;
+    summary: string;
+  };
+  checks: SyntheticValidationCheck[];
+  validatedAt: string;
+}
+
+export interface SyntheticRun {
+  runId: string;
+  spec: SyntheticSpec;
+  cells: MISUSDataCell[];
+  cellCount: number;
+  outputSha256: string;
+  validation: SyntheticValidation;
+  executedAt: string;
 }
 
 /**
@@ -380,6 +602,9 @@ export interface ProvenanceRecord {
   allowedUses: string[];
   prohibitedUses: string[];
   susDisclaimer: string;
+  ancestryStats?: ProvenanceAncestryStats;
+  syntheticRunId?: string;
+  syntheticSpecSha256?: string;
 }
 
 export interface MISUSDataCell {
@@ -415,6 +640,8 @@ export interface MISUSDataCell {
   uncertainty_low?: number | null;
   uncertainty_high?: number | null;
   quarantine_reason?: string | null;
+  revoked?: boolean;
+  revocation_reason?: string | null;
 }
 
 export interface ValidationIssue {
@@ -748,6 +975,42 @@ export function validateMISUSDataCell(cell: unknown): {
         field: 'admissibility_mask',
         code: 'ADMISSIBILITY_MASK_VIOLATION',
         message: 'admissibility_mask=1 é inválido quando verificação falhou ou acesso/processamento está indisponível.',
+        severity: 'ERROR',
+      });
+    }
+  }
+  if (c.missing_reason !== undefined && c.missing_reason !== null) {
+    if (!MISSING_REASONS.includes(c.missing_reason as MissingReason)) {
+      issues.push({
+        field: 'missing_reason',
+        code: 'INVALID_MISSING_REASON',
+        message: `missing_reason '${String(c.missing_reason)}' fora do conjunto técnico MISUS-DATA §5.3.`,
+        severity: 'ERROR',
+      });
+    }
+    if ((c.missing_reason === 'SUPPRESSED' || c.missing_reason === 'CENSORED') && c.value === 0) {
+      issues.push({
+        field: 'value',
+        code: 'SUPPRESSED_AS_ZERO',
+        message: 'Supressão por privacidade ou censura jamais pode ser convertida em zero (MISUS-DATA §5.3).',
+        severity: 'ERROR',
+      });
+    }
+  }
+  if (c.revoked === true) {
+    if (c.admissibility_mask === 1) {
+      issues.push({
+        field: 'admissibility_mask',
+        code: 'REVOKED_CELL_ADMISSIBLE',
+        message: 'Célula revogada (F23) deve possuir admissibility_mask=0.',
+        severity: 'ERROR',
+      });
+    }
+    if (c.operational_status === 'PASS') {
+      issues.push({
+        field: 'operational_status',
+        code: 'REVOKED_CELL_PASS',
+        message: 'Célula revogada (F23) não pode manter operational_status=PASS.',
         severity: 'ERROR',
       });
     }
@@ -1218,6 +1481,86 @@ export function validateClaimRecord(claim: unknown): {
   return { valid: issues.filter((i) => i.severity === 'ERROR').length === 0, issues };
 }
 
+export const DEPENDENCY_NODE_TYPES = [
+  'ACCESS_RECORD',
+  'CELL',
+  'EVIDENCE',
+  'OPERATION',
+  'MATRIX',
+  'CLAIM',
+  'INDICATOR',
+  'SYNTHESIS',
+  'REPORT',
+] as const;
+export type DependencyNodeType = (typeof DEPENDENCY_NODE_TYPES)[number];
+
+export interface DependencyNode {
+  id: string;
+  type: DependencyNodeType;
+  version: number;
+  label: string;
+  scope?: string;
+  valid: boolean;
+  revoked: boolean;
+  revocationReason?: string;
+  /**
+   * SATYA 2.0 §16 (F23): Support(c) = ∨_i ∧_{u ∈ W_i} Valid(u).
+   * Each inner array W_i is an AND-set of required parent node IDs;
+   * multiple inner arrays represent genuinely sufficient alternative OR pathways.
+   */
+  supportWays: string[][];
+}
+
+export interface DependencyEdge {
+  from: string;
+  to: string;
+  relation: string;
+  supportWayIndex: number;
+  version: number;
+}
+
+export interface DependencyGraph {
+  graphId: string;
+  version: number;
+  nodes: DependencyNode[];
+  edges: DependencyEdge[];
+  createdAt: string;
+}
+
+export interface RevalidationQueueItem {
+  nodeId: string;
+  nodeType: DependencyNodeType;
+  previousVersion: number;
+  newVersion: number;
+  reason: string;
+  queuedAt: string;
+  status: 'PENDING_REVALIDATION';
+}
+
+export interface RevocationLedgerEntry {
+  revocationId: string;
+  timestamp: string;
+  rootIds: string[];
+  reason: string;
+  revokedNodeIds: string[];
+  revokedByType: Record<DependencyNodeType, string[]>;
+  preservedIndependentNodeIds: string[];
+  preservedByAlternativeWayIds: string[];
+  cycleBlockedNodeIds: string[];
+  revalidationQueue: RevalidationQueueItem[];
+  exportBlocked: boolean;
+  booleanClosureChecked: boolean;
+}
+
+export interface TaskRevocationState {
+  activeRevocationsCount: number;
+  exportBlocked: boolean;
+  exportBlockReason: string | null;
+  revokedNodeIds: string[];
+  ledger: RevocationLedgerEntry[];
+  revalidationQueue: RevalidationQueueItem[];
+}
+
 export interface AuditAxisResult {
   axis: 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L';
   name: string;
@@ -1278,6 +1621,199 @@ export interface FormulaExplanation {
   resultFormatted: string;
   errorBound: string;
   limitations: string[];
+}
+
+export const MATRIX_IDS = [
+  'MI01',
+  'MI02',
+  'MI03',
+  'MI04',
+  'MI05',
+  'MI06',
+  'MI07',
+  'MI08',
+  'MI09',
+  'MI10',
+  'MI11',
+  'MI12',
+  'MI13',
+  'MI14',
+  'MI15',
+  'MI16',
+  'MI17',
+  'MI18',
+  'MI19',
+  'MI20',
+] as const;
+
+export type MatrixId = (typeof MATRIX_IDS)[number];
+
+export const PROFILE_IDS = [
+  'MIS-01',
+  'MIS-02',
+  'MIS-03',
+  'MIS-04',
+  'MIS-05',
+  'MIS-06',
+  'MIS-07',
+  'MIS-08',
+  'MIS-09',
+  'MIS-10',
+  'MIS-11',
+  'MIS-12',
+  'MIS-13',
+  'MIS-14',
+  'MIS-15',
+  'MIS-16',
+] as const;
+
+export type ProfileId = (typeof PROFILE_IDS)[number];
+
+export const ROUTE_IDS = ['R-A', 'R-B', 'R-C', 'R-D', 'R-E', 'R-F', 'R-G', 'R-T'] as const;
+
+export type RouteId = (typeof ROUTE_IDS)[number];
+
+/** 10 mandatory transversal columns across all 20 institutional matrices (MISUS-DATA §9) */
+export const TRANSVERSAL_MATRIX_COLUMNS = [
+  'version',
+  'evidence',
+  'origin',
+  'access',
+  'epistemic_state',
+  'masks',
+  'error',
+  'uncertainty',
+  'dependencies',
+  'responsible',
+] as const;
+
+/** 6 required context keys in MatrixSpec (MISUS-DATA §9.2) */
+export const REQUIRED_MATRIX_CONTEXT_KEYS = [
+  'definition',
+  'period',
+  'universe',
+  'key',
+  'territory_version',
+  'evidence',
+] as const;
+
+export type MatrixFieldType =
+  | 'string'
+  | 'number'
+  | 'integer'
+  | 'boolean'
+  | 'date'
+  | 'enum'
+  | 'ratio'
+  | 'currency';
+
+export interface MatrixFieldSpec {
+  id: string;
+  label: string;
+  type: MatrixFieldType;
+  unit: string;
+  nullable: boolean;
+  indispensable: boolean;
+  nonNegative?: boolean;
+  minValue?: number;
+  maxValue?: number;
+  allowNegative?: boolean;
+  enumValues?: string[];
+}
+
+export interface MatrixTypedContract {
+  id: MatrixId;
+  codeNumber: number;
+  name: string;
+  grain: string;
+  rowGrainKeys: string[];
+  primaryKey: string[];
+  typedFields: MatrixFieldSpec[];
+  requiredContext: readonly string[];
+  transversalColumns: readonly string[];
+  outputArtifact: string;
+  satyaRequirements: string[];
+  allowSignedValues: boolean;
+  strictPercentageBounds?: boolean;
+  nonImputableFields: string[];
+  connectedMatrices: MatrixId[];
+  transversal: boolean;
+  profiles: ProfileId[];
+  methods: string[];
+  blockers: string[];
+}
+
+export interface ProfileTypedContract {
+  id: ProfileId;
+  name: string;
+  primaryMatrices: MatrixId[];
+  supportingMatrices: MatrixId[];
+  transversalMatrices: readonly ['MI01', 'MI20'];
+  defaultRouteId: RouteId;
+  grain: string;
+  requiredInputs: string[];
+  expectedOutputs: string[];
+  mandatoryAxioms: string[];
+  separationRules: string[];
+  blockerRules: string[];
+  cannotFuseWithProfiles?: ProfileId[];
+}
+
+export interface MatrixCellValidationIssue {
+  cellId: string;
+  matrixId: string;
+  code:
+    | 'UNKNOWN_MATRIX_ID'
+    | 'MATRIX_ID_MISMATCH'
+    | 'MISSING_INDISPENSABLE_FIELD'
+    | 'MISSING_TRANSVERSAL_COLUMN'
+    | 'NEGATIVE_VALUE_FORBIDDEN'
+    | 'VALUE_OUT_OF_RANGE'
+    | 'SILENT_IMPUTATION_ON_INDISPENSABLE'
+    | 'CELL_CONTRACT_INVALID';
+  severity: 'ERROR' | 'WARNING';
+  message: string;
+}
+
+export interface MatrixInstanceBuildResult {
+  matrixId: MatrixId;
+  outputArtifact: string;
+  contractVersion: string;
+  valid: boolean;
+  operationalStatus: OperationalStatus;
+  totalCells: number;
+  activeCells: number;
+  blockedCells: number;
+  missingIndispensableFields: string[];
+  transversalCompletenessPct: number;
+  issues: MatrixCellValidationIssue[];
+  cells: MISUSDataCell[];
+}
+
+export interface ProfileRoutingValidationResult {
+  valid: boolean;
+  profileId: string;
+  resolvedProfile: ProfileTypedContract | null;
+  effectiveRouteId: RouteId | null;
+  requiredMatrices: MatrixId[];
+  missingPrimaryMatrices: MatrixId[];
+  separationWarnings: string[];
+  blockers: string[];
+}
+
+export interface CatalogIntegrityAuditResult {
+  valid: boolean;
+  matrixCount: number;
+  profileCount: number;
+  routeCount: number;
+  bijectionMatricesOk: boolean;
+  bijectionProfilesOk: boolean;
+  transversalOnlyMI01MI20: boolean;
+  allProfileMatricesValid: boolean;
+  allMatrixProfilesValid: boolean;
+  allNeighborhoodsValid: boolean;
+  nonFusionRulesPresent: boolean;
+  issues: string[];
 }
 
 export interface MatrixSpec {
@@ -1410,9 +1946,45 @@ export interface OECDCompositeInput {
   weighting: 'EQUAL' | 'CUSTOM' | 'PCA';
   aggregation: 'LINEAR' | 'GEOMETRIC' | 'MCA_CONDORCET';
   imputation: 'NONE' | 'MEAN' | 'HOT_DECK' | 'MULTIPLE_IMPUTATION';
+  /** Number of complete imputed datasets M >= 2 for Rubin MI (IMP09). Default: 5. */
+  imputationM?: number;
+  /** Declared missingness mechanism; defaults honestly to 'UNASSESSED' (NC12). */
+  missingnessMechanism?: MissingnessType;
   seed?: number;
   dataNature: DataNature;
   sourceNote: string;
+  /** Optional cell-level origin matrix for exact ancestry calculation (NC10). */
+  cellNatures?: DataNature[][];
+  /** Optional parent provenance records for exact ancestry ratio propagation (NC10). */
+  parentProvenances?: ProvenanceRecord[];
+}
+
+export interface OECDNormalizationBlock {
+  indicatorId: string;
+  indicatorName: string;
+  method: 'MIN_MAX' | 'Z_SCORE';
+  reason: 'ZERO_RANGE' | 'ZERO_STD' | 'ALL_MISSING';
+  message: string;
+}
+
+export interface OECDWeightValidation {
+  method: 'EQUAL' | 'CUSTOM' | 'PCA';
+  valid: boolean;
+  rawSum: number;
+  normalizedSum: number;
+  rescaled: boolean;
+  issues: string[];
+}
+
+export interface OECDRubinUnitPooling {
+  unit: string;
+  pooledScore: number | null;
+  betweenVarB: number | null;
+  minScore: number | null;
+  maxScore: number | null;
+  minRank: number | null;
+  maxRank: number | null;
+  rankDistribution: Record<number, number>;
 }
 
 export interface OECDCompositeResult {
@@ -1421,6 +1993,7 @@ export interface OECDCompositeResult {
   dataNature: DataNature;
   missingCellsCount: number;
   totalCellsCount: number;
+  missingnessMechanismUsed?: MissingnessType;
   imputationApplied: string;
   rubinSummary?: {
     m: number;
@@ -1429,7 +2002,14 @@ export interface OECDCompositeResult {
     betweenVarianceB: number;
     totalVarianceT: number;
     fractionMissingInfo: number;
+    relativeIncreaseVarianceR?: number | null;
+    degreesOfFreedomNu?: number | null;
+    completedDatasetsCount?: number;
+    analysisMode?: 'M_SEPARATE_COMPLETE_ANALYSES';
+    perUnitPooling?: OECDRubinUnitPooling[];
   };
+  normalizationBlockedIndicators?: OECDNormalizationBlock[];
+  weightsValidation?: OECDWeightValidation;
   cronbachAlpha: number | null;
   correlationMatrix: number[][];
   pcaEigenvalues: number[];
@@ -1451,6 +2031,72 @@ export interface OECDCompositeResult {
   provenance: ProvenanceRecord;
 }
 
+export const ANALYTICAL_MODULE_IDS = [
+  'DATA_ACQUISITION',
+  'SCENARIO_OPTIMIZER',
+  'ECONOMIC_SUS',
+  'OECD_COMPOSITE',
+  'MATH_DETERMINANT_CHECK',
+  'TERNARY_MISSINGNESS_BOUNDS',
+  'SATYA_VERIFICATION_GATE',
+] as const;
+
+export type AnalyticalModuleId = (typeof ANALYTICAL_MODULE_IDS)[number];
+
+export type ModuleExecutionDisposition =
+  | 'RUN'
+  | 'SKIPPED_OUT_OF_SCOPE'
+  | 'BLOCKED_MISSING_REAL_DATA';
+
+export interface PlannedModuleDecision {
+  moduleId: AnalyticalModuleId;
+  disposition: ModuleExecutionDisposition;
+  reason: string;
+  triggerBasis:
+    | 'MANDATORY_GOVERNANCE'
+    | 'EXPLICIT_REQUEST'
+    | 'USER_SUPPLIED_INPUT'
+    | 'QUESTION_INTENT'
+    | 'ROUTE_PROFILE_SCOPE'
+    | 'NOT_NEEDED'
+    | 'MISSING_REAL_INPUTS';
+  matricesInvolved: string[];
+}
+
+export interface SelectiveExecutionPlan {
+  planVersion: string;
+  questionSummary: string;
+  selectedRouteId: string;
+  selectedProfileId: string;
+  selectedMatrices: string[];
+  omittedMatrices: string[];
+  modules: PlannedModuleDecision[];
+  executedModuleIds: AnalyticalModuleId[];
+  skippedModuleIds: AnalyticalModuleId[];
+  blockedModuleIds: AnalyticalModuleId[];
+  proportionalityNote: string;
+}
+
+export interface ModeIsolationReport {
+  requestedMode: ExecutionMode;
+  effectiveDataNature: DataNature;
+  isolationPassed: boolean;
+  syntheticFallbackBlocked: boolean;
+  externalFetchAttempted: boolean;
+  externalFetchBlockedBySyntheticMode: boolean;
+  hybridExplicitlyAuthorized: boolean;
+  realCellsCount: number;
+  syntheticCellsCount: number;
+  imputedCellsCount: number;
+  realRatioPct: number;
+  syntheticRatioPct: number;
+  realCellIds: string[];
+  syntheticCellIds: string[];
+  imputedCellIds: string[];
+  violations: string[];
+  notes: string[];
+}
+
 export interface AnalysisTaskRecord {
   taskId: string;
   title: string;
@@ -1467,14 +2113,20 @@ export interface AnalysisTaskRecord {
   status: OperationalStatus;
   satyaOperationalStatus?: SATYAOperationalStatus;
   taskContract?: SATYATaskContract;
+  profileValidation?: ProfileRoutingValidationResult;
+  executionPlan?: SelectiveExecutionPlan;
+  isolationReport?: ModeIsolationReport;
+  syntheticRun?: SyntheticRun;
   epistemicState: EpistemicState;
   dataNature: DataNature;
   cells: MISUSDataCell[];
   scenarios: ScenarioEvaluationResult[];
-  oecdResult?: OECDCompositeResult;
+  oecdResult?: OECDCompositeResult & { revoked?: boolean; revocationReason?: string };
   claims: ClaimRecord[];
   evidences: EvidenceRecord[];
   accessRecords: AccessRecord[];
+  dependencyGraph?: DependencyGraph;
+  revocationState?: TaskRevocationState;
   satyaReport: SATYAVerificationReport;
   formulas: FormulaExplanation[];
   aiSynthesis?: {
@@ -1484,6 +2136,8 @@ export interface AnalysisTaskRecord {
     inputTokens: number;
     outputTokens: number;
     limitations: string[];
+    revoked?: boolean;
+    revocationReason?: string;
   };
   provenance: ProvenanceRecord;
 }

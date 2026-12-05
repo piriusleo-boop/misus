@@ -481,17 +481,68 @@ export const NovaAnalisePage: React.FC<{
             {latestTask.aiSynthesis?.summary}
           </div>
 
+          {latestTask.executionPlan && latestTask.isolationReport && (
+            <div className="grid grid-cols-1 gap-3 border border-[#D3DEE8] bg-[#F7FAFC] p-3.5 text-xs text-[#25364A] md:grid-cols-2">
+              <div>
+                <div className="font-semibold text-[#245784]">Execução Seletiva (NC20 — Proporcionalidade)</div>
+                <div className="mt-1">
+                  Matrizes ({latestTask.targetMatrices.length}/20):{' '}
+                  <span className="font-mono">{latestTask.targetMatrices.join(', ')}</span>
+                </div>
+                <div className="mt-1">
+                  Executados:{' '}
+                  <span className="font-mono">{latestTask.executionPlan.executedModuleIds.join(', ')}</span>
+                </div>
+                <div className="mt-1 text-[#52657A]">
+                  Dispensados: {latestTask.executionPlan.skippedModuleIds.join(', ') || 'nenhum'}
+                  {latestTask.executionPlan.blockedModuleIds.length > 0 &&
+                    ` · Bloqueados (sem reais): ${latestTask.executionPlan.blockedModuleIds.join(', ')}`}
+                </div>
+              </div>
+              <div>
+                <div className="font-semibold text-[#245784]">Isolamento de Modos (NC05)</div>
+                <div className="mt-1">
+                  Solicitado: <span className="font-mono font-semibold">{latestTask.isolationReport.requestedMode}</span>{' '}
+                  · Natureza efetiva:{' '}
+                  <span className="font-mono font-semibold">{latestTask.isolationReport.effectiveDataNature}</span>
+                </div>
+                <div className="mt-1">
+                  Reais: {latestTask.isolationReport.realCellsCount} ({latestTask.isolationReport.realRatioPct}%) ·
+                  Sintéticas: {latestTask.isolationReport.syntheticCellsCount} ({latestTask.isolationReport.syntheticRatioPct}%)
+                </div>
+                {latestTask.isolationReport.syntheticFallbackBlocked && (
+                  <div className="mt-1 font-semibold text-[#8A4B08]">
+                    Fallback sintético bloqueado (fail-closed) por ausência de dados reais primários.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <InstitutionalBarChart
-              title="Saldo Orçamentário (MI14) vs Fluxo de Caixa Mínimo (MI15)"
-              unit="R$ milhões"
-              originNotice={latestTask.provenance.originLabel}
-              data={latestTask.scenarios.map((s) => ({
-                label: `Plano ${s.planId} (${s.admissible ? 'Admissível' : 'VETADO'})`,
-                value: s.metrics.cashFlowMin,
-                highlight: s.admissible ? 'OK' : 'VETO',
-              }))}
-            />
+            {latestTask.scenarios.length > 0 ? (
+              <InstitutionalBarChart
+                title="Saldo Orçamentário (MI14) vs Fluxo de Caixa Mínimo (MI15)"
+                unit="R$ milhões"
+                originNotice={latestTask.provenance.originLabel}
+                data={latestTask.scenarios.map((s) => ({
+                  label: `Plano ${s.planId} (${s.admissible ? 'Admissível' : 'VETADO'})`,
+                  value: s.metrics.cashFlowMin,
+                  highlight: s.admissible ? 'OK' : 'VETO',
+                }))}
+              />
+            ) : (
+              <div className="border border-[#D3DEE8] bg-[#F7FAFC] p-4 text-xs text-[#52657A]">
+                <h4 className="mb-1 font-display text-sm font-semibold text-[#25364A]">
+                  Avaliação de Carteira (Planos A–G) não executada
+                </h4>
+                <p>
+                  {latestTask.executionPlan?.blockedModuleIds.includes('SCENARIO_OPTIMIZER')
+                    ? 'Bloqueada em modo REAL estrito porque nenhum plano real foi fornecido (sem fallback para fixtures demonstrativos).'
+                    : 'Dispensada pelo planejador seletivo (NC20) por estar fora do escopo da pergunta e rota selecionadas.'}
+                </p>
+              </div>
+            )}
 
             <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4">
               <h4 className="mb-2 font-display text-sm font-semibold text-[#25364A]">
