@@ -25,6 +25,7 @@ import {
   ROUTES_METAMATRIX,
 } from '../../shared/registry/catalogs.ts';
 import { tokenBudgetManager, type AllowedGeminiModel } from '../ai/TokenBudgetManager.ts';
+import { corpusReader } from '../corpus/CorpusReader.ts';
 import {
   evaluateScenariosPlans,
   misusDataStore,
@@ -281,41 +282,35 @@ export class MetaMatrixOrchestrator {
       sourceNote: `${params.territory} (${params.period}) — Matriz ${dataNature}`,
     });
 
-    // Build Evidence & Claim Ledgers (MI20)
-    const evidences: EvidenceRecord[] = [
-      {
-        evidenceId: `EV-${taskId}-01`,
-        accessId: accessRecords[0].accessId,
-        locator: `${accessRecords[0].sourceId} @ ${params.period}`,
-        excerpt: accessRecords[0].notes,
-        claimIds: [`CLM-${taskId}-01`, `CLM-${taskId}-02`],
-        admissible: true,
-        admissibilityReason: `Adm(e,c)=1 sob nível ${accessRecords[0].accessLevel} e natureza ${dataNature}.`,
-        epistemicState: dataNature === 'REAL' ? 'OBSERVADO' : 'ESTIMADO',
-        version: 1,
-        revoked: false,
-      },
-      {
-        evidenceId: `EV-${taskId}-02`,
-        accessId: accessRecords[0].accessId,
-        locator: `ScenarioOptimizer:ED13 (Planos A–G, seed=${seed})`,
-        excerpt: `Planos admissíveis: ${scenarios.filter((s) => s.admissible).map((s) => s.planId).join(', ')}. Plano C vetado por caixa (-14) apesar de orçamento (+6).`,
-        claimIds: [`CLM-${taskId}-03`],
-        admissible: true,
-        admissibilityReason: 'Verificação matemática determinística de restrições rígidas AX03/AX06/AX09.',
-        epistemicState: 'CALCULADO',
-        version: 1,
-        revoked: false,
-      },
-    ];
+    // Record local deterministic computation/simulation access artifact explicitly (never conflate with failed remote HTTP)
+    const localArtifactAccess: AccessRecord = {
+      accessId: `ACC-LOCAL-${taskId}`,
+      sourceId: dataNature === 'REAL' ? accessRecords[0].sourceId : 'MISUS_LOCAL_ENGINE',
+      sourceName:
+        dataNature === 'REAL'
+          ? accessRecords[0].sourceName
+          : `Motor local determinístico MISUS (seed=${seed}, natureza=${dataNature})`,
+      url: dataNature === 'REAL' ? accessRecords[0].url : `local://misus/task/${taskId}`,
+      method: dataNature === 'REAL' ? accessRecords[0].method : 'LOCAL_DETERMINISTIC_COMPUTATION',
+      timestamp: new Date().toISOString(),
+      httpStatus: dataNature === 'REAL' ? accessRecords[0].httpStatus : null,
+      accessLevel: 'ACCESS_DIRECT_STRUCTURED',
+      sha256: null,
+      byteLength: allCells.length,
+      notes: `Artefato local estruturado da tarefa ${taskId} (${allCells.length} células, natureza=${dataNature}).`,
+    };
+    accessRecords.push(localArtifactAccess);
 
     const claims: ClaimRecord[] = [
       {
         claimId: `CLM-${taskId}-01`,
         statement: `Recorte ${params.territory} (${params.period}) avaliado sob natureza ${dataNature} (${getOriginDisplayLabel(dataNature)}).`,
+        category: dataNature === 'REAL' ? 'EMPÍRICO' : 'METODOLÓGICO',
         matrixId: 'MI01',
+        period: params.period,
         epistemicState: dataNature === 'REAL' ? 'OBSERVADO' : 'ESTIMADO',
         operationalStatus: 'PASS',
+        satyaOperationalStatus: 'PROCESSADO',
         dataNature,
         evidenceIds: [`EV-${taskId}-01`],
         dependsOnClaimIds: [],
@@ -325,9 +320,12 @@ export class MetaMatrixOrchestrator {
       {
         claimId: `CLM-${taskId}-02`,
         statement: `RCEI do plano reorganizado = R$ ${econ.rcei?.toFixed(2) ?? 'N/A'}/QALY; BML = R$ ${econ.bml.toFixed(2)} (não compensa vetos materiais).`,
+        category: 'ANALÍTICO',
         matrixId: 'MI16',
+        period: params.period,
         epistemicState: 'CALCULADO',
         operationalStatus: 'PASS',
+        satyaOperationalStatus: 'PROCESSADO',
         dataNature,
         evidenceIds: [`EV-${taskId}-01`],
         dependsOnClaimIds: [`CLM-${taskId}-01`],
@@ -337,9 +335,12 @@ export class MetaMatrixOrchestrator {
       {
         claimId: `CLM-${taskId}-03`,
         statement: `Fronteira de Pareto admissível: [${scenarios.filter((s) => s.paretoEfficient).map((s) => `Plano ${s.planId}`).join(', ')}]. Plano C bloqueado por veto de caixa (MI15) mesmo com orçamento positivo (MI14).`,
+        category: 'ANALÍTICO',
         matrixId: 'MI18',
+        period: params.period,
         epistemicState: 'CALCULADO',
         operationalStatus: 'PASS',
+        satyaOperationalStatus: 'PROCESSADO',
         dataNature,
         evidenceIds: [`EV-${taskId}-02`],
         dependsOnClaimIds: [`CLM-${taskId}-01`, `CLM-${taskId}-02`],
@@ -348,16 +349,92 @@ export class MetaMatrixOrchestrator {
       },
     ];
 
-    // SATYA Kernel verification (non-disableable)
+    // Build Evidence Ledger (MI20) with REAL 8-factor Adm(e,c) evaluation (zero hardcoded admissible: true)
+    const primaryAccessForEv1 =
+      dataNature === 'REAL' && accessRecords[0].accessLevel !== 'ACCESS_FAILED'
+        ? accessRecords[0]
+        : localArtifactAccess;
+
+    const draftEvidences: EvidenceRecord[] = [
+      {
+        evidenceId: `EV-${taskId}-01`,
+        sourceId: primaryAccessForEv1.sourceId,
+        accessId: primaryAccessForEv1.accessId,
+        locator: `${primaryAccessForEv1.sourceId} @ ${params.period}`,
+        excerpt: primaryAccessForEv1.notes,
+        role: dataNature === 'REAL' ? 'PRIMARY_OBSERVATION' : 'SIMULATION_ARTIFACT',
+        scope: `METAMATRIZ:${params.territory}:MI01,MI16`,
+        period: params.period,
+        context: `Execução ${taskId} sob natureza ${dataNature} (${getOriginDisplayLabel(dataNature)}); aviso SUS preservado.`,
+        claimIds: [`CLM-${taskId}-01`, `CLM-${taskId}-02`],
+        admissible: false,
+        admissibilityReason: 'Pendente avaliação Adm(e,c) em 8 fatores.',
+        epistemicState: dataNature === 'REAL' ? 'OBSERVADO' : 'ESTIMADO',
+        version: 1,
+        revoked: false,
+      },
+      {
+        evidenceId: `EV-${taskId}-02`,
+        sourceId: localArtifactAccess.sourceId,
+        accessId: localArtifactAccess.accessId,
+        locator: `ScenarioOptimizer:ED13 (Planos A–G, seed=${seed})`,
+        excerpt: `Planos admissíveis: ${scenarios.filter((s) => s.admissible).map((s) => s.planId).join(', ')}. Plano C vetado por caixa (-14) apesar de orçamento (+6).`,
+        role: 'COMPUTATIONAL_ARTIFACT',
+        scope: `METAMATRIZ:${params.territory}:MI18`,
+        period: params.period,
+        context: `Avaliação determinística de carteira sob AX03/AX06/AX09 (natureza=${dataNature}).`,
+        claimIds: [`CLM-${taskId}-03`],
+        admissible: false,
+        admissibilityReason: 'Pendente avaliação Adm(e,c) em 8 fatores.',
+        epistemicState: 'CALCULADO',
+        version: 1,
+        revoked: false,
+      },
+    ];
+
+    const accessMap = new Map(accessRecords.map((a) => [a.accessId, a]));
+    const evidences: EvidenceRecord[] = draftEvidences.map((ev) => {
+      const targetClaim = claims.find((c) => ev.claimIds.includes(c.claimId)) ?? claims[0];
+      const adm = satyaKernel.evidenceValidator.evaluateAdmissibility(ev, accessMap.get(ev.accessId), targetClaim);
+      return {
+        ...ev,
+        admissible: adm.admissible,
+        admissibilityReason: adm.reason,
+        admissibilityFactors: adm.factors,
+      };
+    });
+
+    const corpusReceipts = corpusReader.getReceiptBundle();
+    const contractBuilt = satyaKernel.taskController.buildAndValidateTaskContract({
+      taskId,
+      question: params.question,
+      territory: params.territory,
+      period: params.period,
+      profileId: params.profileId,
+      routeId: route.id,
+      targetMatrices,
+      policyVersion: satyaKernel.policy.kernelVersion,
+      corpusSnapshotHash: corpusReceipts.ingestionReceipt?.corpusSnapshotHash ?? null,
+    });
+    const taskContract = {
+      ...contractBuilt.contract,
+      workflow_phase: 'AUDITED' as const,
+      satya_operational_status: 'PROCESSADO' as const,
+    };
+
+    // SATYA Kernel verification (non-disableable, bound to live corpus receipts, accessRecords & task contract)
     const satyaReport = satyaKernel.verifyTask({
       taskId,
       cells: allCells,
       evidences,
       claims,
+      accessRecords,
       mathChecksPassed: detCheck.reconciled && !econ.cashVetoTriggered,
       logicChecksPassed: ternaryCheck.lowerBoundNPlus <= ternaryCheck.upperBoundNPlus,
       vetoViolations: [],
       dataNature,
+      corpusReceipts,
+      taskContract,
     });
 
     const deterministicSummary = [
@@ -365,7 +442,7 @@ export class MetaMatrixOrchestrator {
       `Natureza dos dados: ${getOriginDisplayLabel(dataNature)} (dados reais observados obtidos: ${realDataObtained ? 'sim, amostra IBGE' : 'não, fallback sintético controlado UNECE/ONS'}).`,
       `Avaliação de carteira (Planos A–G): Admissíveis = [${scenarios.filter((s) => s.admissible).map((s) => s.planId).join(', ')}]; Fronteira de Pareto = [${scenarios.filter((s) => s.paretoEfficient).map((s) => s.planId).join(', ')}].`,
       `Vetos não-compensatórios confirmados: Plano C bloqueado por déficit de caixa (-14) apesar de saldo orçamentário positivo (+6); Plano D bloqueado por desassistência (-3,5%) e perda de equidade (-8,2%); Plano F bloqueado por capacidade negativa (-16 h).`,
-      `Gate F22 = ${satyaReport.gateProduct} (${satyaReport.overallStatus}) | release_global = false (revisão humana obrigatória).`,
+      `Gate F22 = ${satyaReport.gateProduct} (${satyaReport.overallStatus}) | Status operacional SATYA = ${satyaReport.satyaOperationalStatus} | release_global = false (revisão humana obrigatória).`,
       MANDATORY_SUS_DISCLAIMER,
     ].join('\n');
 
@@ -401,6 +478,12 @@ export class MetaMatrixOrchestrator {
       createdAt,
       completedAt: new Date().toISOString(),
       status: satyaReport.overallStatus,
+      satyaOperationalStatus: satyaReport.satyaOperationalStatus,
+      taskContract: {
+        ...taskContract,
+        satya_operational_status: satyaReport.satyaOperationalStatus,
+        workflow_phase: satyaReport.gateF22Passed ? 'AUDITED' : 'BLOCKED',
+      },
       epistemicState: dataNature === 'REAL' ? 'CALCULADO' : 'ESTIMADO',
       dataNature,
       cells: allCells,
@@ -440,10 +523,13 @@ export class MetaMatrixOrchestrator {
       cells: task.cells,
       evidences: task.evidences,
       claims: task.claims,
+      accessRecords: task.accessRecords,
       mathChecksPassed: true,
       logicChecksPassed: true,
       vetoViolations: res.revokedClaimIds.length > 0 ? [`Revogação F23 ativa sobre ${res.revokedClaimIds.join(', ')}`] : [],
       dataNature: task.dataNature,
+      corpusReceipts: corpusReader.getReceiptBundle(),
+      taskContract: task.taskContract ?? null,
     });
     task.status = task.satyaReport.overallStatus;
     return {

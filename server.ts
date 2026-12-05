@@ -76,6 +76,7 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     const usage = tokenBudgetManager.getState();
     const corpus = corpusReader.getCachedReport();
+    const receipts = corpusReader.getReceiptBundle();
     res.json({
       app: 'MISUS — Matriz Institucional do SUS',
       status: 'READY_AWAITING_USER_COMMAND',
@@ -85,6 +86,8 @@ async function startServer() {
       kernelVersion: satyaKernel.policy.kernelVersion,
       corpusImported: Boolean(corpus),
       corpusFilesCount: corpus?.totalFiles ?? 0,
+      corpusSnapshotHash: receipts.ingestionReceipt?.corpusSnapshotHash ?? null,
+      corpusReceiptsVerified: receipts.verifiedForGovernance,
       tasksExecutedCount: metaMatrixOrchestrator.listTasks().length,
       demoModeActive: usage.demoModeActive,
       geminiConfigured: usage.geminiConfigured,
@@ -121,10 +124,11 @@ async function startServer() {
     });
   });
 
-  // 2. Protocols & CorpusReader routes (§22)
+  // 2. Protocols & Two-Phase CorpusReader routes (§06, NC01, NC02)
   app.post('/api/protocols/import', (_req, res) => {
     try {
       const report = corpusReader.readAuthorizedCorpus();
+      satyaKernel.bindCorpusReceipts(corpusReader.getReceiptBundle());
       res.json(report);
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao importar corpus.' });
@@ -133,7 +137,8 @@ async function startServer() {
 
   app.post('/api/protocols/process', (_req, res) => {
     try {
-      const report = corpusReader.readAuthorizedCorpus();
+      const report = corpusReader.reconcileCorpusPhase2();
+      satyaKernel.bindCorpusReceipts(corpusReader.getReceiptBundle());
       res.json(report);
     } catch (err: unknown) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao processar protocolos.' });
@@ -142,21 +147,27 @@ async function startServer() {
 
   app.get('/api/protocols/status', (_req, res) => {
     const cached = corpusReader.getCachedReport();
+    const receipts = corpusReader.getReceiptBundle();
     if (!cached) {
-      res.json({ imported: false, report: null });
+      res.json({ imported: false, receipts, report: null });
       return;
     }
-    res.json({ imported: true, report: cached });
+    res.json({ imported: true, receipts, report: cached });
   });
 
   app.get('/api/protocols/rules', (req, res) => {
     const category = typeof req.query.category === 'string' ? req.query.category : undefined;
     const docId = typeof req.query.docId === 'string' ? req.query.docId : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const offset = typeof req.query.offset === 'string' ? Math.max(0, Number(req.query.offset) || 0) : 0;
     const limit = typeof req.query.limit === 'string' ? Math.min(500, Math.max(10, Number(req.query.limit) || 200)) : 200;
+    const queryResult = corpusReader.registry.query({ category, docId, search, offset, limit });
     res.json({
       total: corpusReader.registry.getAll().length,
-      rules: corpusReader.registry.query({ category, docId, search, limit }),
+      totalMatched: queryResult.totalMatched,
+      offset: queryResult.offset,
+      limit: queryResult.limit,
+      rules: queryResult.rules,
     });
   });
 

@@ -385,6 +385,7 @@ export class SyntheticDataEngine {
       const hi = Number((val * 1.1).toFixed(2));
       return {
         cell_id: `CELL-SYN-${params.seed}-${idx + 1}`,
+        version: 1,
         entity_id: `${params.territory}:${t.matrix_id}`,
         matrix_id: t.matrix_id,
         variable_id: t.variable_id,
@@ -401,7 +402,12 @@ export class SyntheticDataEngine {
         system_to: null,
         epistemic_state: 'ESTIMADO',
         operational_status: 'PASS',
+        satya_operational_status: 'PROCESSADO',
         data_nature: 'SINTÉTICO',
+        observation_mask: 0,
+        value_defined_mask: 1,
+        admissibility_mask: 1,
+        missing_reason: null,
         provenance: makeProv(t.variable_id, `Simulação restrita para ${t.matrix_id}`, Math.min(lo, hi), Math.max(lo, hi)),
         lineage_ids: [`SYN_SEED_${params.seed}`],
         uncertainty_low: Math.min(lo, hi),

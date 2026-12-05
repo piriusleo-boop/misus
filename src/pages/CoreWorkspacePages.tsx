@@ -613,36 +613,101 @@ export const ProtocolosPage: React.FC<{
         </div>
       ) : (
         <>
-          <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <section className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-3.5">
-              <div className="text-xs text-[#52657A]">Arquivos Verificados</div>
-              <div className="font-mono text-xl font-semibold tabular-nums text-[#25364A]">{corpusReport.totalFiles}/5</div>
-            </div>
-            <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-3.5">
-              <div className="text-xs text-[#52657A]">Volume Total</div>
+              <div className="text-[11px] font-medium text-[#52657A]">Cobertura de Bytes (Fase 1)</div>
               <div className="font-mono text-xl font-semibold tabular-nums text-[#25364A]">
-                {(corpusReport.totalBytes / 1024).toFixed(1)} KB
+                {corpusReport.coverage.coverage_bytes.pct}%
               </div>
-              <div className="font-mono text-[11px] text-[#52657A]">{corpusReport.totalLines.toLocaleString('pt-BR')} linhas</div>
-            </div>
-            <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-3.5">
-              <div className="text-xs text-[#52657A]">Regras no RuleRegistry</div>
-              <div className="font-mono text-xl font-semibold tabular-nums text-[#25364A]">
-                {corpusReport.totalRulesIndexed}
+              <div className="font-mono text-[10px] text-[#52657A]">
+                {corpusReport.coverage.coverage_bytes.numerator.toLocaleString('pt-BR')} /{' '}
+                {corpusReport.coverage.coverage_bytes.denominator.toLocaleString('pt-BR')} B
               </div>
             </div>
             <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-3.5">
-              <div className="text-xs text-[#52657A]">Blocos Exatos Deduplicados</div>
+              <div className="text-[11px] font-medium text-[#52657A]">Cobertura de Índice (Fase 1)</div>
               <div className="font-mono text-xl font-semibold tabular-nums text-[#25364A]">
-                {corpusReport.exactDuplicatesCollapsed}
+                {corpusReport.coverage.coverage_index.pct}%
               </div>
-              <div className="text-[11px] text-[#52657A]">Originais 100% preservados</div>
+              <div className="font-mono text-[10px] text-[#52657A]">
+                {corpusReport.totalRulesIndexed} regras · sem truncamento
+              </div>
+            </div>
+            <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-3.5">
+              <div className="text-[11px] font-medium text-[#52657A]">Cobertura Semântica (Fase 2)</div>
+              <div className="font-mono text-xl font-semibold tabular-nums text-[#245784]">
+                {corpusReport.coverage.coverage_semantic.pct}%
+              </div>
+              <div className="font-mono text-[10px] text-[#52657A]">
+                {corpusReport.reconciliationReceipt.anchorsVerified}/{corpusReport.reconciliationReceipt.anchorsChecked} âncoras ({corpusReport.coverage.coverage_semantic.numerator}/{corpusReport.coverage.coverage_semantic.denominator} seções)
+              </div>
+            </div>
+            <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-3.5">
+              <div className="text-[11px] font-medium text-[#52657A]">Cobertura de Implementação</div>
+              <div className="font-mono text-xl font-semibold tabular-nums text-[#25364A]">
+                {corpusReport.coverage.coverage_implementation.pct}%
+              </div>
+              <div className="font-mono text-[10px] text-[#52657A]">
+                {corpusReport.coverage.coverage_implementation.numerator}/{corpusReport.coverage.coverage_implementation.denominator} NCs implementadas
+              </div>
+            </div>
+            <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-3.5">
+              <div className="text-[11px] font-medium text-[#52657A]">Cobertura de Testes</div>
+              <div className="font-mono text-xl font-semibold tabular-nums text-[#25364A]">
+                {corpusReport.coverage.coverage_test.pct}%
+              </div>
+              <div className="font-mono text-[10px] text-[#52657A]">
+                {corpusReport.coverage.coverage_test.numerator}/{corpusReport.coverage.coverage_test.denominator} NCs testadas
+              </div>
             </div>
           </section>
 
           <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+            <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">
+              Recibos Versionados (Fase 1 + Fase 2) e Reconciliação Interdocumental (§06)
+            </h3>
+            <div className="mb-3 grid grid-cols-1 gap-2 text-xs md:grid-cols-3">
+              <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
+                <div className="text-[11px] text-[#52657A]">Recibo Fase 1 (Determinística)</div>
+                <div className="font-mono text-[11px] font-semibold text-[#25364A]">{corpusReport.ingestionReceipt.receiptId}</div>
+                <div className="font-mono text-[10px] text-[#52657A]">
+                  Hashes §02: {corpusReport.ingestionReceipt.allExpectedHashesMatched ? '5/5 CONFERIDOS' : 'DIVERGÊNCIA'}
+                </div>
+              </div>
+              <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
+                <div className="text-[11px] text-[#52657A]">Recibo Fase 2 (Reconciliação)</div>
+                <div className="font-mono text-[11px] font-semibold text-[#25364A]">{corpusReport.reconciliationReceipt.receiptId}</div>
+                <div className="font-mono text-[10px] text-[#52657A]">
+                  Revisão semântica integral: {corpusReport.reconciliationReceipt.semanticReviewComplete ? 'SIM' : 'PARCIAL (em andamento P02–P20)'}
+                </div>
+              </div>
+              <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
+                <div className="text-[11px] text-[#52657A]">Snapshot SHA-256 do Corpus</div>
+                <div className="font-mono text-[11px] text-[#245784]" title={corpusReport.ingestionReceipt.corpusSnapshotHash}>
+                  {corpusReport.ingestionReceipt.corpusSnapshotHash.slice(0, 24)}…
+                </div>
+                <div className="font-mono text-[10px] text-[#52657A]">
+                  Blocos exatos deduplicados: {corpusReport.exactDuplicatesCollapsed}
+                </div>
+              </div>
+            </div>
+            {corpusReport.reconciliationReceipt.crossDocReconciliations.length > 0 && (
+              <div className="space-y-1.5 text-xs">
+                {corpusReport.reconciliationReceipt.crossDocReconciliations.map((item) => (
+                  <div key={item.id} className="border border-[#E7EDF2] bg-[#FAFCFE] p-2.5">
+                    <span className="font-mono font-semibold text-[#245784]">{item.id}</span>{' '}
+                    <span className="font-mono text-[11px] text-[#52657A]">[{item.relation}]</span>{' '}
+                    <span className="font-medium text-[#25364A]">{item.sourceDocA} ↔ {item.sourceDocB}:</span>{' '}
+                    <span className="text-[#25364A]">{item.details}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
             <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-              Inventário Documental, Integridade UTF-8 e Hashes SHA-256
+              Inventário Documental, Integridade UTF-8 e Hashes SHA-256 (§02)
             </h3>
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
@@ -653,8 +718,8 @@ export const ProtocolosPage: React.FC<{
                     <th className="px-2.5 py-2 text-right">Linhas</th>
                     <th className="px-2.5 py-2 text-right">Seções</th>
                     <th className="px-2.5 py-2 text-right">Fórmulas</th>
-                    <th className="px-2.5 py-2 text-right">Tabelas</th>
-                    <th className="px-2.5 py-2">UTF-8</th>
+                    <th className="px-2.5 py-2 text-right">Semântica (F2)</th>
+                    <th className="px-2.5 py-2">§02 Hash</th>
                     <th className="px-2.5 py-2">SHA-256 (prefixo)</th>
                   </tr>
                 </thead>
@@ -666,8 +731,10 @@ export const ProtocolosPage: React.FC<{
                       <td className="px-2.5 py-2 text-right font-mono tabular-nums">{doc.lineCount.toLocaleString('pt-BR')}</td>
                       <td className="px-2.5 py-2 text-right font-mono tabular-nums">{doc.sectionsCount}</td>
                       <td className="px-2.5 py-2 text-right font-mono tabular-nums">{doc.formulasCount}</td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">{doc.tablesCount}</td>
-                      <td className="px-2.5 py-2 font-mono">{doc.encodingUtf8Valid ? 'OK' : 'ERRO'}</td>
+                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">
+                        {doc.coverage.coverage_semantic.pct}%
+                      </td>
+                      <td className="px-2.5 py-2 font-mono">{doc.sha256Matched && doc.encodingUtf8Valid ? 'OK' : 'FALHA'}</td>
                       <td className="px-2.5 py-2 font-mono text-[11px] text-[#245784]" title={doc.sha256}>
                         {doc.sha256.slice(0, 16)}…
                       </td>

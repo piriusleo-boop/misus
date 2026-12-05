@@ -80,34 +80,61 @@ export async function runFullVerificationSuite(): Promise<{
 }> {
   const results: UnitTestResult[] = [];
 
-  // MP01: Integral corpus reading + SHA-256 + UTF-8
+  // MP01: Integral two-phase corpus reading + §02 SHA-256 match + UTF-8 + zero silent truncation
   const corpusReport = corpusReader.readAuthorizedCorpus();
+  satyaKernel.bindCorpusReceipts(corpusReader.getReceiptBundle());
   results.push(
-    runCase('MP01', 'MP', 'Leitura integral dos 5 protocolos com SHA-256 e UTF-8', () => {
+    runCase('MP01', 'MP', 'Leitura integral em duas fases dos 5 protocolos com SHA-256 (§02), UTF-8 e zero truncamento', () => {
       assert(corpusReport.totalFiles === 5, `Esperado 5 arquivos, obtido ${corpusReport.totalFiles}`);
-      assert(corpusReport.documents.every((d) => d.sha256.length === 64 && d.encodingUtf8Valid), 'SHA-256 ou UTF-8 inválido.');
-      return `5/5 arquivos lidos (${corpusReport.totalBytes.toLocaleString('pt-BR')} bytes, ${corpusReport.totalLines} linhas).`;
+      assert(corpusReport.ingestionReceipt.allExpectedHashesMatched, 'SHA-256 divergiu dos hashes canônicos §02.');
+      assert(
+        corpusReport.documents.every(
+          (d) =>
+            d.sha256.length === 64 &&
+            d.sha256Matched &&
+            d.encodingUtf8Valid &&
+            !d.sectionsTruncated &&
+            !d.formulasTruncated &&
+            d.sections.length === d.sectionsCount &&
+            d.formulas.length === d.formulasCount,
+        ),
+        'SHA-256, UTF-8 ou preservação integral de seções/fórmulas falhou.',
+      );
+      assert(
+        corpusReport.coverage.coverage_bytes.pct === 100 &&
+          corpusReport.coverage.coverage_index.pct === 100 &&
+          corpusReport.coverage.coverage_semantic.pct < 100,
+        'Métricas separadas de cobertura (bytes/índice/semântica) inconsistentes.',
+      );
+      return `5/5 arquivos lidos (${corpusReport.totalBytes.toLocaleString('pt-BR')} B), recibos ${corpusReport.ingestionReceipt.receiptId} / ${corpusReport.reconciliationReceipt.receiptId}.`;
     }),
   );
 
-  // MP02: Exact deduplication preserving originals
+  // MP02: Exact deduplication preserving originals & SATYA 2.0 ↔ SATYA IA Livro B reconciliation
   results.push(
-    runCase('MP02', 'MP', 'Deduplicação normativa exata preservando originais e localizadores', () => {
+    runCase('MP02', 'MP', 'Deduplicação normativa exata e reconciliação interdocumental SATYA 2.0 ↔ Livro B', () => {
       assert(corpusReport.originalsPreserved === true, 'Originais não preservados.');
       assert(
         corpusReport.deduplications.every((d) => d.exactMatchVerified && d.duplicateOccurrences.length >= 2),
         'Registro de deduplicação inválido.',
       );
-      return `${corpusReport.exactDuplicatesCollapsed} blocos exatos mapeados com localizadores preservados.`;
+      const xdoc = corpusReport.reconciliationReceipt.crossDocReconciliations.find((x) => x.id === 'XDOC-001');
+      assert(Boolean(xdoc && xdoc.relation === 'EXACT_EMBED'), 'Reconciliação SATYA 2.0 ↔ SATYA IA Livro B não confirmou EXACT_EMBED.');
+      return `${corpusReport.exactDuplicatesCollapsed} blocos exatos mapeados; XDOC-001=${xdoc?.relation}.`;
     }),
   );
 
-  // MP03: RuleRegistry indexing & separation of historical tests
+  // MP03: RuleRegistry indexing without silent truncation & separation of historical tests
   results.push(
-    runCase('MP03', 'MP', 'RuleRegistry indexado e testes históricos separados', () => {
+    runCase('MP03', 'MP', 'RuleRegistry indexado sem truncamento silencioso e testes históricos separados', () => {
       assert(corpusReport.totalRulesIndexed > 50, 'Poucas regras indexadas.');
+      assert(corpusReport.rules.every((r) => !r.truncated), 'Regra indexada com truncamento silencioso.');
       const historical = corpusReport.rules.filter((r) => r.contentClass === 'HISTORICAL_TEST').length;
-      return `${corpusReport.totalRulesIndexed} entradas indexadas (${historical} blocos históricos separados).`;
+      assert(
+        corpusReport.reconciliationReceipt.anchorsMissing.length === 0,
+        `Âncoras ausentes: ${corpusReport.reconciliationReceipt.anchorsMissing.join(', ')}`,
+      );
+      return `${corpusReport.totalRulesIndexed} entradas integrais (${historical} blocos históricos separados; ${corpusReport.reconciliationReceipt.anchorsVerified}/${corpusReport.reconciliationReceipt.anchorsChecked} âncoras).`;
     }),
   );
 
@@ -251,15 +278,67 @@ export async function runFullVerificationSuite(): Promise<{
     }),
   );
 
-  // MP13: Non-compensatory Gate F22
+  // MP13: Non-compensatory Gate F22 with structured witness V_r(w_r)
   results.push(
-    runCase('MP13', 'MP', 'Gate F22 não-compensatório (uma falha zera o produto binário)', () => {
-      const f22 = satyaKernel.verificationGate.evaluateF22([
-        { id: 'O1', domain: 'MATH', description: 'ok', status: 'PASS', witness: 'w', refutationAttempted: true, refutationResult: 'ok', epistemicState: 'CALCULADO' },
-        { id: 'O2', domain: 'DOMAIN', description: 'veto', status: 'FAIL', witness: 'w', refutationAttempted: true, refutationResult: 'fail', epistemicState: 'CALCULADO' },
+    runCase('MP13', 'MP', 'Gate F22 não-compensatório (uma falha ou testemunho ausente zera o produto binário)', () => {
+      const now = new Date().toISOString();
+      const validWitness = {
+        witnessId: 'WIT-MP13-O1',
+        targetId: 'O1',
+        version: 1,
+        artifactRef: 'Check:MP13:O1',
+        contentSummary: 'Verificação matemática aprovada.',
+        scope: 'mp13_math',
+        verifiedAt: now,
+        isStale: false,
+      };
+      const f22Fail = satyaKernel.verificationGate.evaluateF22([
+        {
+          id: 'O1',
+          version: 1,
+          domain: 'MATH',
+          description: 'ok',
+          status: 'PASS',
+          applicability: 1,
+          resultValue: 1,
+          witness: 'w',
+          witnessRecord: validWitness,
+          refutationAttempted: true,
+          refutationResult: 'ok',
+          epistemicState: 'CALCULADO',
+        },
+        {
+          id: 'O2',
+          version: 1,
+          domain: 'DOMAIN',
+          description: 'veto',
+          status: 'FAIL',
+          applicability: 1,
+          resultValue: 0,
+          witness: 'w',
+          refutationAttempted: true,
+          refutationResult: 'fail',
+          epistemicState: 'CALCULADO',
+        },
       ]);
-      assert(f22.gateProduct === 0 && !f22.passed && f22.overallStatus === 'FAIL', 'Gate F22 compensou falha.');
-      return 'Gate F22 = 0 (FAIL) confirmado diante de 1 falha entre 2 obrigações.';
+      assert(f22Fail.gateProduct === 0 && !f22Fail.passed && f22Fail.overallStatus === 'FAIL', 'Gate F22 compensou falha.');
+      const f22NoWitness = satyaKernel.verificationGate.evaluateF22([
+        {
+          id: 'O1',
+          version: 1,
+          domain: 'MATH',
+          description: 'sem witnessRecord',
+          status: 'PASS',
+          applicability: 1,
+          resultValue: 1,
+          witness: 'texto livre sem testemunho estruturado',
+          refutationAttempted: true,
+          refutationResult: 'ok',
+          epistemicState: 'CALCULADO',
+        },
+      ]);
+      assert(f22NoWitness.gateProduct === 0 && !f22NoWitness.passed, 'Gate F22 aceitou PASS sem witnessRecord válido.');
+      return 'Gate F22 = 0 confirmado para falha material e para testemunho ausente (V_r=0).';
     }),
   );
 
@@ -440,15 +519,16 @@ export async function runFullVerificationSuite(): Promise<{
 
   // SATYA & SATYA-IA Core Checks (T01-T34 / IA-T01-IA-T18 consolidated runtime invariants)
   results.push(
-    runCase('SATYA-T01..T34', 'SATYA', 'Invariantes centrais SATYA 2.0 (Adm(e,c), F22, F23, Auditoria A–L)', () => {
+    runCase('SATYA-T01..T34', 'SATYA', 'Invariantes centrais SATYA 2.0 (Adm(e,c) 8 fatores, F22, F23, Auditoria A–L §19)', () => {
       assert(sampleTask.satyaReport.auditAxes.length === 12, 'Auditoria A–L incompleta.');
+      assert(sampleTask.satyaReport.auditIntegrityPassed === true, 'Integridade anti-teatro da Auditoria A–L reprovada.');
       const admFail = satyaKernel.evidenceValidator.evaluateAdmissibility(
         sampleTask.evidences[0],
         { ...sampleTask.accessRecords[0], accessLevel: 'ACCESS_FAILED' },
         { ...sampleTask.claims[0], epistemicState: 'OBSERVADO', dataNature: 'REAL' },
       );
-      assert(!admFail.admissible, 'Adm(e,c) aceitou ACCESS_FAILED.');
-      return 'Auditoria A–L (12 eixos) ativa e Adm(e,c) bloqueia evidência com ACCESS_FAILED.';
+      assert(!admFail.admissible && admFail.admProduct === 0 && admFail.failedFactors.includes('Access'), 'Adm(e,c) não bloqueou ACCESS_FAILED.');
+      return 'Auditoria A–L §19 (12 eixos, anti-teatro OK) e Adm(e,c) 8 fatores ativos.';
     }),
   );
 

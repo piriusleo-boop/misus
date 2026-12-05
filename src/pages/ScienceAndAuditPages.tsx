@@ -740,11 +740,17 @@ export const AuditoriaPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> 
           <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
             {latestTask.satyaReport.auditAxes.map((ax) => (
               <div key={ax.axis} className="border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-xs">
-                <div className="flex items-center justify-between font-mono font-semibold">
+                <div className="flex items-center justify-between gap-2 font-mono font-semibold">
                   <span className="text-[#245784]">Eixo {ax.axis} · {ax.name}</span>
-                  <span className={ax.status === 'PASS' ? 'text-[#166534]' : 'text-[#9A3412]'}>{ax.status}</span>
+                  <span className={ax.auditVerdict === 'OK' ? 'text-[#166534]' : 'text-[#9A3412]'}>
+                    {ax.auditVerdict} ({ax.status})
+                  </span>
                 </div>
                 <p className="mt-1 text-[#52657A]">{ax.details}</p>
+                <div className="mt-1.5 font-mono text-[10px] text-[#52657A]">
+                  Ponteiros ({ax.witnessPointers.length}): {ax.witnessPointers.slice(0, 2).join(' · ') || 'nenhum'}
+                  {ax.diagnosticCode ? ` · Diag: ${ax.diagnosticCode}` : ''}
+                </div>
               </div>
             ))}
           </div>

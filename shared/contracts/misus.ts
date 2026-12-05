@@ -13,6 +13,34 @@ export const EPISTEMIC_STATES = [
 ] as const;
 export type EpistemicState = (typeof EPISTEMIC_STATES)[number];
 
+/**
+ * Canonical SATYA 2.0 §03 Operational Status axis (distinct from test/gate outcomes PASS/FAIL!).
+ */
+export const SATYA_OPERATIONAL_STATUSES = [
+  'PROCESSADO',
+  'NÃO_PROCESSADO',
+  'PROCESSAMENTO_INCOMPLETO',
+  'ACESSO_INDISPONÍVEL',
+] as const;
+export type SATYAOperationalStatus = (typeof SATYA_OPERATIONAL_STATUSES)[number];
+
+/**
+ * Distinct Gate / Verification / Test outcome metadata (SATYA 2.0 §03 line 83:
+ * PASS/FAIL/NOT_RUN/NA_JUSTIFIED are verification metadata, never epistemic states or operational statuses).
+ */
+export const VERIFICATION_OUTCOMES = [
+  'PASS',
+  'FAIL',
+  'INSUFFICIENT',
+  'CONFLICT',
+  'NOT_RUN',
+  'NA_JUSTIFIED',
+] as const;
+export type VerificationOutcome = (typeof VERIFICATION_OUTCOMES)[number];
+
+/**
+ * Legacy gate-outcome subset retained for transitional compatibility; never conflate with SATYA_OPERATIONAL_STATUSES.
+ */
 export const OPERATIONAL_STATUSES = [
   'PASS',
   'FAIL',
@@ -20,6 +48,154 @@ export const OPERATIONAL_STATUSES = [
   'CONFLICT',
 ] as const;
 export type OperationalStatus = (typeof OPERATIONAL_STATUSES)[number];
+
+/**
+ * Canonical SATYA 2.0 §03 Source Access axis (6 closed values).
+ */
+export const SATYA_SOURCE_ACCESS_STATES = [
+  'NÃO_ACESSADA',
+  'LOCALIZADA',
+  'ABERTA_PARCIAL',
+  'ABERTA_SUFICIENTE',
+  'ABERTA_INTEGRAL',
+  'INACESSÍVEL',
+] as const;
+export type SATYASourceAccessState = (typeof SATYA_SOURCE_ACCESS_STATES)[number];
+
+export const FALSIFIABILITY_STATES = [
+  'NÃO_APLICÁVEL',
+  'FALSEÁVEL_NÃO_TESTADO',
+  'TESTE_EXECUTADO_SOBREVIVEU',
+  'TESTE_EXECUTADO_REFUTADO',
+  'NÃO_FALSEÁVEL_COMO_FORMULADO',
+] as const;
+export type FalsifiabilityState = (typeof FALSIFIABILITY_STATES)[number];
+
+export const CORROBORATION_STATES = [
+  'FONTE_ÚNICA',
+  'MÚLTIPLAS_FONTES_DEPENDENTES',
+  'MÚLTIPLAS_FONTES_INDEPENDENTES',
+  'CORROBORAÇÃO_NÃO_AVALIADA',
+] as const;
+export type CorroborationState = (typeof CORROBORATION_STATES)[number];
+
+export const COVERAGE_STATES = [
+  'COBERTURA_ALTA',
+  'COBERTURA_PARCIAL',
+  'COBERTURA_INSUFICIENTE',
+] as const;
+export type CoverageState = (typeof COVERAGE_STATES)[number];
+
+export const CONSISTENCY_STATES = [
+  'CONSISTENTE',
+  'INCONSISTÊNCIA_INTERNA',
+  'CONFLITO_ENTRE_FONTES',
+] as const;
+export type ConsistencyState = (typeof CONSISTENCY_STATES)[number];
+
+export const COMPARABILITY_STATES = [
+  'COMPARÁVEL',
+  'COMPARABILIDADE_NÃO_VERIFICADA',
+] as const;
+export type ComparabilityState = (typeof COMPARABILITY_STATES)[number];
+
+export const SEMANTIC_STATES = [
+  'SEMANTICAMENTE_VALIDADO',
+  'SEMÂNTICA_NÃO_VERIFICADA',
+  'SEMANTICAMENTE_INCOMPATÍVEL',
+] as const;
+export type SemanticState = (typeof SEMANTIC_STATES)[number];
+
+export const MATHEMATICAL_STATES = [
+  'MATEMATICAMENTE_VALIDADO',
+  'MATEMATICAMENTE_NÃO_VALIDADO',
+  'OPERAÇÃO_INCOMPATÍVEL',
+] as const;
+export type MathematicalState = (typeof MATHEMATICAL_STATES)[number];
+
+export const ANALYSIS_INTENT_STATES = [
+  'PRESPECIFIED',
+  'AMENDED',
+  'EXPLORATORY',
+  'POST_HOC',
+] as const;
+export type AnalysisIntentState = (typeof ANALYSIS_INTENT_STATES)[number];
+
+export const RISK_LEVELS = [
+  'LOW',
+  'MODERATE',
+  'HIGH',
+  'CRITICAL',
+] as const;
+export type RiskLevel = (typeof RISK_LEVELS)[number];
+
+export const INFORMATION_ORIGINS = [
+  'INFORMAÇÃO_FORNECIDA_PELO_USUÁRIO',
+  'INFORMAÇÃO_CONTIDA_EM_ARQUIVO_FORNECIDO',
+  'INFORMAÇÃO_OBTIDA_POR_FONTE_ACESSADA',
+  'INFORMAÇÃO_CALCULADA_PELO_SISTEMA',
+  'INFORMAÇÃO_INFERIDA_PELO_SISTEMA',
+  'INFORMAÇÃO_RECUPERADA_DA_MEMÓRIA_PARAMÉTRICA',
+] as const;
+export type InformationOrigin = (typeof INFORMATION_ORIGINS)[number];
+
+export const CLAIM_CATEGORIES = [
+  'EMPÍRICO',
+  'ANALÍTICO',
+  'DEFINICIONAL',
+  'NORMATIVO',
+  'METODOLÓGICO',
+  'DECLARATIVO',
+] as const;
+export type ClaimCategory = (typeof CLAIM_CATEGORIES)[number];
+
+export const CLAIM_AUXILIARY_TYPES = [
+  'FACTUAL',
+  'NUMÉRICO',
+  'MÉTODO',
+  'RESULTADO',
+  'INTERPRETATIVO',
+  'CAUSAL',
+  'COMPARATIVO',
+  'RECOMENDAÇÃO',
+  'DECLARAÇÃO',
+] as const;
+export type ClaimAuxiliaryType = (typeof CLAIM_AUXILIARY_TYPES)[number];
+
+export const SATYA_TASK_MODES = ['LEVE', 'PADRÃO', 'CRÍTICO'] as const;
+export type SATYATaskMode = (typeof SATYA_TASK_MODES)[number];
+
+export const EXECUTION_PROFILES = [
+  'MANUAL_CONVERSACIONAL',
+  'INSTRUMENTADO',
+  'CONTROLADO',
+] as const;
+export type ExecutionProfile = (typeof EXECUTION_PROFILES)[number];
+
+export const WORKFLOW_PHASES = [
+  'REGISTERED',
+  'ACQUIRED',
+  'VALIDATED',
+  'TRANSFORMED',
+  'ANALYSIS_READY',
+  'EXECUTED',
+  'TESTED',
+  'AUDITED',
+  'AUTHORIZED',
+  'RELEASED',
+  'BLOCKED',
+  'REVOKED',
+] as const;
+export type WorkflowPhase = (typeof WORKFLOW_PHASES)[number];
+
+export const ENGINEERING_MATURITY_STATES = [
+  'CATALOGADO',
+  'ESPECIFICADO',
+  'IMPLEMENTADO',
+  'TESTADO',
+  'BLOQUEADO',
+] as const;
+export type EngineeringMaturityState = (typeof ENGINEERING_MATURITY_STATES)[number];
 
 export const SOURCE_ACCESS_LEVELS = [
   'INDIRECT',
@@ -30,6 +206,104 @@ export const SOURCE_ACCESS_LEVELS = [
   'ACCESS_DIRECT_VERIFIED',
 ] as const;
 export type SourceAccessLevel = (typeof SOURCE_ACCESS_LEVELS)[number];
+
+export function mapAccessLevelToSATYAAccess(level: SourceAccessLevel): SATYASourceAccessState {
+  switch (level) {
+    case 'ACCESS_FAILED':
+      return 'INACESSÍVEL';
+    case 'INDIRECT':
+      return 'LOCALIZADA';
+    case 'ACCESS_PARTIAL':
+      return 'ABERTA_PARCIAL';
+    case 'ACCESS_DIRECT_TEXT':
+    case 'ACCESS_DIRECT_STRUCTURED':
+      return 'ABERTA_SUFICIENTE';
+    case 'ACCESS_DIRECT_VERIFIED':
+      return 'ABERTA_INTEGRAL';
+  }
+}
+
+export interface SATYAAxesProfile {
+  epistemic_state: EpistemicState;
+  operational_status: SATYAOperationalStatus;
+  source_access: SATYASourceAccessState;
+  falsifiability: FalsifiabilityState;
+  corroboration: CorroborationState;
+  coverage: CoverageState;
+  consistency: ConsistencyState;
+  comparability: ComparabilityState;
+  semantics: SemanticState;
+  mathematics: MathematicalState;
+  analysis_intent: AnalysisIntentState;
+  risk: RiskLevel;
+  origin: InformationOrigin;
+  claim_category: ClaimCategory;
+}
+
+export interface TaskPremiseRecord {
+  id: string;
+  text: string;
+  addedByExecutor: boolean;
+  justification: string;
+}
+
+export interface TaskSnapshotSigma {
+  snapshot_id: string;
+  policy_version: string;
+  corpus_snapshot_hash: string | null;
+  code_version: string;
+  parameters_hash: string;
+  created_at: string;
+}
+
+/**
+ * Universal SATYA 2.0 §02 & MISUS-DATA §1.2 Task Contract:
+ * T = (Q, D, C, Γ, E, M, O, V, P, A, σ)
+ * Unknown fields remain null (never coerced to 0 or empty claims).
+ */
+export interface SATYATaskContract {
+  task_id: string;
+  version: number;
+  idempotency_key: string;
+  question_literal: string;
+  auxiliary_questions: string[];
+  purpose: string;
+  consumer: string;
+  decision_scope: string;
+  expected_output: string;
+  exclusions: string[];
+  object_identity: string;
+  domain: string;
+  population: string | null;
+  universe: string | null;
+  grain: string;
+  territory: string;
+  territory_version: string | null;
+  period_start: string;
+  period_end: string | null;
+  time_basis: string;
+  estimand: string;
+  comparators: string[];
+  outcomes: string[];
+  claim_category: ClaimCategory;
+  mode: SATYATaskMode;
+  risk: RiskLevel;
+  execution_profile: ExecutionProfile;
+  permissions: string[];
+  custodian: string | null;
+  review_required: boolean;
+  criteria: string[];
+  tolerances: string | null;
+  stop_rule: string;
+  premises_gamma: TaskPremiseRecord[];
+  required_sources: string[];
+  required_methods: string[];
+  allowed_actions: string[];
+  policy_version: string;
+  snapshot_sigma: TaskSnapshotSigma;
+  workflow_phase: WorkflowPhase;
+  satya_operational_status: SATYAOperationalStatus;
+}
 
 export const DATA_NATURES = [
   'REAL',
@@ -110,6 +384,7 @@ export interface ProvenanceRecord {
 
 export interface MISUSDataCell {
   cell_id: string;
+  version?: number;
   entity_id: string;
   matrix_id: string;
   variable_id: string;
@@ -126,7 +401,14 @@ export interface MISUSDataCell {
   system_to: string | null;
   epistemic_state: EpistemicState;
   operational_status: OperationalStatus;
+  satya_operational_status?: SATYAOperationalStatus;
   data_nature: DataNature;
+  /** MISUS-DATA §3.3 three distinct masks (never collapsed into one) */
+  observation_mask?: 0 | 1;
+  value_defined_mask?: 0 | 1;
+  admissibility_mask?: 0 | 1;
+  missing_reason?: string | null;
+  satya_axes?: Partial<SATYAAxesProfile>;
   provenance: ProvenanceRecord;
   lineage_ids: string[];
   formula_ref?: string;
@@ -140,6 +422,195 @@ export interface ValidationIssue {
   code: string;
   message: string;
   severity: 'ERROR' | 'WARNING';
+}
+
+export function validateSATYAAxesProfile(profile: unknown): {
+  valid: boolean;
+  issues: ValidationIssue[];
+} {
+  const issues: ValidationIssue[] = [];
+  if (!profile || typeof profile !== 'object') {
+    return {
+      valid: false,
+      issues: [{ field: 'axes', code: 'INVALID_OBJECT', message: 'SATYAAxesProfile ausente ou malformado.', severity: 'ERROR' }],
+    };
+  }
+  const p = profile as Partial<SATYAAxesProfile>;
+  const checkEnum = <T extends readonly string[]>(field: string, val: unknown, allowed: T) => {
+    if (typeof val !== 'string' || !allowed.includes(val)) {
+      issues.push({
+        field,
+        code: 'INVALID_CLOSED_AXIS',
+        message: `Valor inválido para eixo fechado ${field}: ${String(val)}. Permitidos: ${allowed.join(', ')}.`,
+        severity: 'ERROR',
+      });
+    }
+  };
+
+  checkEnum('epistemic_state', p.epistemic_state, EPISTEMIC_STATES);
+  checkEnum('operational_status', p.operational_status, SATYA_OPERATIONAL_STATUSES);
+  checkEnum('source_access', p.source_access, SATYA_SOURCE_ACCESS_STATES);
+  checkEnum('falsifiability', p.falsifiability, FALSIFIABILITY_STATES);
+  checkEnum('corroboration', p.corroboration, CORROBORATION_STATES);
+  checkEnum('coverage', p.coverage, COVERAGE_STATES);
+  checkEnum('consistency', p.consistency, CONSISTENCY_STATES);
+  checkEnum('comparability', p.comparability, COMPARABILITY_STATES);
+  checkEnum('semantics', p.semantics, SEMANTIC_STATES);
+  checkEnum('mathematics', p.mathematics, MATHEMATICAL_STATES);
+  checkEnum('analysis_intent', p.analysis_intent, ANALYSIS_INTENT_STATES);
+  checkEnum('risk', p.risk, RISK_LEVELS);
+  checkEnum('origin', p.origin, INFORMATION_ORIGINS);
+  checkEnum('claim_category', p.claim_category, CLAIM_CATEGORIES);
+
+  // Cross-axis SATYA §03 invariants
+  if (p.origin === 'INFORMAÇÃO_RECUPERADA_DA_MEMÓRIA_PARAMÉTRICA' && p.epistemic_state === 'OBSERVADO') {
+    issues.push({
+      field: 'origin',
+      code: 'PARAMETRIC_AS_OBSERVED',
+      message: 'SATYA §03: Memória paramétrica jamais pode receber estado OBSERVADO.',
+      severity: 'ERROR',
+    });
+  }
+  if (
+    (p.operational_status === 'NÃO_PROCESSADO' || p.operational_status === 'ACESSO_INDISPONÍVEL') &&
+    (p.epistemic_state === 'OBSERVADO' || p.epistemic_state === 'CALCULADO')
+  ) {
+    issues.push({
+      field: 'operational_status',
+      code: 'UNPROCESSED_AS_VERIFIED',
+      message: `SATYA §03: Status operacional ${p.operational_status} é incompatível com estado ${p.epistemic_state}.`,
+      severity: 'ERROR',
+    });
+  }
+  if (
+    p.origin === 'INFORMAÇÃO_OBTIDA_POR_FONTE_ACESSADA' &&
+    (p.source_access === 'NÃO_ACESSADA' || p.source_access === 'INACESSÍVEL') &&
+    p.epistemic_state === 'OBSERVADO'
+  ) {
+    issues.push({
+      field: 'source_access',
+      code: 'UNACCESSED_AS_OBSERVED',
+      message: `SATYA §03: Acesso ${p.source_access} não sustenta estado OBSERVADO.`,
+      severity: 'ERROR',
+    });
+  }
+  if (
+    (p.semantics === 'SEMANTICAMENTE_INCOMPATÍVEL' || p.mathematics === 'OPERAÇÃO_INCOMPATÍVEL') &&
+    p.consistency === 'CONSISTENTE' &&
+    p.epistemic_state === 'CALCULADO'
+  ) {
+    issues.push({
+      field: 'consistency',
+      code: 'INCOMPATIBLE_OPERATION_AS_CONSISTENT',
+      message: 'Operação ou semântica incompatível não pode coexistir com CONSISTENTE e CALCULADO.',
+      severity: 'ERROR',
+    });
+  }
+  if (p.falsifiability === 'TESTE_EXECUTADO_REFUTADO' && (p.epistemic_state === 'OBSERVADO' || p.epistemic_state === 'CALCULADO')) {
+    issues.push({
+      field: 'falsifiability',
+      code: 'REFUTED_AS_UNREFUTED',
+      message: 'Afirmação refutada em teste executado não pode permanecer OBSERVADO ou CALCULADO.',
+      severity: 'ERROR',
+    });
+  }
+
+  return { valid: issues.filter((i) => i.severity === 'ERROR').length === 0, issues };
+}
+
+export function validateSATYATaskContract(contract: unknown): {
+  valid: boolean;
+  issues: ValidationIssue[];
+} {
+  const issues: ValidationIssue[] = [];
+  if (!contract || typeof contract !== 'object') {
+    return {
+      valid: false,
+      issues: [{ field: 'root', code: 'INVALID_OBJECT', message: 'SATYATaskContract ausente ou malformado.', severity: 'ERROR' }],
+    };
+  }
+  const t = contract as Partial<SATYATaskContract>;
+
+  if (!t.task_id || typeof t.task_id !== 'string') {
+    issues.push({ field: 'task_id', code: 'MISSING_TASK_ID', message: 'task_id obrigatório.', severity: 'ERROR' });
+  }
+  if (typeof t.version !== 'number' || !Number.isInteger(t.version) || t.version < 1) {
+    issues.push({ field: 'version', code: 'INVALID_VERSION', message: 'version deve ser inteiro >= 1.', severity: 'ERROR' });
+  }
+  if (!t.idempotency_key || typeof t.idempotency_key !== 'string') {
+    issues.push({ field: 'idempotency_key', code: 'MISSING_IDEMPOTENCY', message: 'idempotency_key obrigatório (MISUS-DATA §2.3).', severity: 'ERROR' });
+  }
+  if (!t.question_literal || typeof t.question_literal !== 'string' || t.question_literal.trim().length < 5) {
+    issues.push({ field: 'question_literal', code: 'INVALID_QUESTION', message: 'Enunciado literal da pergunta (Q) obrigatório (>= 5 caracteres).', severity: 'ERROR' });
+  }
+  if (!t.purpose || !t.consumer || !t.decision_scope) {
+    issues.push({ field: 'scope', code: 'MISSING_PURPOSE_SCOPE', message: 'purpose, consumer e decision_scope são obrigatórios.', severity: 'ERROR' });
+  }
+  if (!t.object_identity || !t.domain || !t.grain) {
+    issues.push({ field: 'object', code: 'MISSING_OBJECT_GRAIN', message: 'object_identity, domain e grain são obrigatórios.', severity: 'ERROR' });
+  }
+  if (!t.territory || !t.period_start || !t.time_basis) {
+    issues.push({ field: 'spatiotemporal', code: 'MISSING_TERRITORY_PERIOD', message: 'territory, period_start e time_basis são obrigatórios.', severity: 'ERROR' });
+  }
+  if (!t.estimand || typeof t.estimand !== 'string') {
+    issues.push({ field: 'estimand', code: 'MISSING_ESTIMAND', message: 'estimand (alvo da análise) obrigatório.', severity: 'ERROR' });
+  }
+  if (!t.stop_rule || typeof t.stop_rule !== 'string') {
+    issues.push({ field: 'stop_rule', code: 'MISSING_STOP_RULE', message: 'stop_rule obrigatória.', severity: 'ERROR' });
+  }
+  if (!t.claim_category || !CLAIM_CATEGORIES.includes(t.claim_category)) {
+    issues.push({ field: 'claim_category', code: 'INVALID_CLAIM_CATEGORY', message: 'claim_category fora da taxonomia fechada §03.', severity: 'ERROR' });
+  }
+  if (!t.mode || !SATYA_TASK_MODES.includes(t.mode)) {
+    issues.push({ field: 'mode', code: 'INVALID_TASK_MODE', message: 'mode deve ser LEVE, PADRÃO ou CRÍTICO.', severity: 'ERROR' });
+  }
+  if (!t.risk || !RISK_LEVELS.includes(t.risk)) {
+    issues.push({ field: 'risk', code: 'INVALID_RISK', message: 'risk deve ser LOW, MODERATE, HIGH ou CRITICAL.', severity: 'ERROR' });
+  }
+  if (!t.execution_profile || !EXECUTION_PROFILES.includes(t.execution_profile)) {
+    issues.push({ field: 'execution_profile', code: 'INVALID_EXECUTION_PROFILE', message: 'execution_profile inválido.', severity: 'ERROR' });
+  }
+  if (!t.workflow_phase || !WORKFLOW_PHASES.includes(t.workflow_phase)) {
+    issues.push({ field: 'workflow_phase', code: 'INVALID_WORKFLOW_PHASE', message: 'workflow_phase fora do conjunto fechado MISUS-DATA §2.3.', severity: 'ERROR' });
+  }
+  if (!t.satya_operational_status || !SATYA_OPERATIONAL_STATUSES.includes(t.satya_operational_status)) {
+    issues.push({ field: 'satya_operational_status', code: 'INVALID_SATYA_OP_STATUS', message: 'satya_operational_status fora da taxonomia fechada SATYA §03.', severity: 'ERROR' });
+  }
+  if (!t.snapshot_sigma || !t.snapshot_sigma.snapshot_id || !t.snapshot_sigma.policy_version) {
+    issues.push({ field: 'snapshot_sigma', code: 'MISSING_SNAPSHOT', message: 'snapshot_sigma (σ) com snapshot_id e policy_version é obrigatório.', severity: 'ERROR' });
+  }
+  // §02 proportionality guard: HIGH/CRITICAL risk demands CRÍTICO mode and mandatory review
+  if ((t.risk === 'CRITICAL' || t.risk === 'HIGH') && t.mode !== 'CRÍTICO') {
+    issues.push({
+      field: 'mode',
+      code: 'PROPORTIONALITY_VIOLATION',
+      message: `Risco ${t.risk} exige modo CRÍTICO (§02), não ${String(t.mode)}.`,
+      severity: 'ERROR',
+    });
+  }
+  if ((t.risk === 'CRITICAL' || t.risk === 'HIGH') && t.review_required !== true) {
+    issues.push({
+      field: 'review_required',
+      code: 'MISSING_MANDATORY_REVIEW',
+      message: `Risco ${t.risk} exige review_required=true (§02).`,
+      severity: 'ERROR',
+    });
+  }
+  // Executor-added premises must be justified
+  if (Array.isArray(t.premises_gamma)) {
+    for (const p of t.premises_gamma) {
+      if (p.addedByExecutor && (!p.justification || p.justification.trim().length < 3)) {
+        issues.push({
+          field: `premises_gamma.${p.id}`,
+          code: 'UNJUSTIFIED_EXECUTOR_PREMISE',
+          message: 'Premissa acrescentada pelo executor exige justificativa explícita (§02).',
+          severity: 'ERROR',
+        });
+      }
+    }
+  }
+
+  return { valid: issues.filter((i) => i.severity === 'ERROR').length === 0, issues };
 }
 
 export function validateMISUSDataCell(cell: unknown): {
@@ -157,6 +628,9 @@ export function validateMISUSDataCell(cell: unknown): {
   if (!c.cell_id || typeof c.cell_id !== 'string') {
     issues.push({ field: 'cell_id', code: 'MISSING_ID', message: 'cell_id obrigatório.', severity: 'ERROR' });
   }
+  if (c.version !== undefined && (!Number.isInteger(c.version) || c.version < 1)) {
+    issues.push({ field: 'version', code: 'INVALID_VERSION', message: 'version deve ser inteiro >= 1.', severity: 'ERROR' });
+  }
   if (!c.matrix_id || !/^MI(0[1-9]|1[0-9]|20)$/.test(c.matrix_id)) {
     issues.push({ field: 'matrix_id', code: 'INVALID_MATRIX', message: 'matrix_id deve pertencer a MI01..MI20.', severity: 'ERROR' });
   }
@@ -172,7 +646,15 @@ export function validateMISUSDataCell(cell: unknown): {
     issues.push({
       field: 'operational_status',
       code: 'INVALID_OP_STATUS',
-      message: `Status operacional inválido. Permitidos: ${OPERATIONAL_STATUSES.join(', ')}.`,
+      message: `Status de verificação inválido. Permitidos: ${OPERATIONAL_STATUSES.join(', ')}.`,
+      severity: 'ERROR',
+    });
+  }
+  if (c.satya_operational_status !== undefined && !SATYA_OPERATIONAL_STATUSES.includes(c.satya_operational_status)) {
+    issues.push({
+      field: 'satya_operational_status',
+      code: 'INVALID_SATYA_OP_STATUS',
+      message: `Status operacional SATYA inválido. Taxonomia fechada §03: ${SATYA_OPERATIONAL_STATUSES.join(', ')}.`,
       severity: 'ERROR',
     });
   }
@@ -190,27 +672,112 @@ export function validateMISUSDataCell(cell: unknown): {
   if (!c.valid_from || !c.system_from) {
     issues.push({ field: 'bitemporal', code: 'MISSING_BITEMPORAL', message: 'Timestamps bitemporais valid_from e system_from são obrigatórios.', severity: 'ERROR' });
   }
+
+  // Value & non-real epistemic guards
+  if (c.value === null && c.epistemic_state === 'OBSERVADO') {
+    issues.push({
+      field: 'epistemic_state',
+      code: 'NULL_AS_OBSERVED',
+      message: 'Valor ausente (null) jamais pode ser classificado como OBSERVADO.',
+      severity: 'ERROR',
+    });
+  }
+  if (c.data_nature === 'SINTÉTICO' && c.epistemic_state === 'OBSERVADO') {
+    issues.push({
+      field: 'epistemic_state',
+      code: 'SYNTHETIC_AS_OBSERVED',
+      message: 'Dado sintético jamais pode ser rotulado como OBSERVADO.',
+      severity: 'ERROR',
+    });
+  }
+  if (c.data_nature === 'IMPUTADO' && c.epistemic_state === 'OBSERVADO') {
+    issues.push({
+      field: 'epistemic_state',
+      code: 'IMPUTED_AS_OBSERVED',
+      message: 'Dado imputado jamais pode ser rotulado como OBSERVADO.',
+      severity: 'ERROR',
+    });
+  }
+  if (c.data_nature === 'HÍBRIDO' && c.epistemic_state === 'OBSERVADO') {
+    issues.push({
+      field: 'epistemic_state',
+      code: 'HYBRID_AS_OBSERVED',
+      message: 'Dado híbrido contém componente não-real e não pode ser rotulado como OBSERVADO.',
+      severity: 'ERROR',
+    });
+  }
+
+  // MISUS-DATA §3.3 three-mask coherence guards
+  if (c.observation_mask !== undefined) {
+    if (c.observation_mask !== 0 && c.observation_mask !== 1) {
+      issues.push({ field: 'observation_mask', code: 'INVALID_MASK', message: 'observation_mask deve ser 0 ou 1.', severity: 'ERROR' });
+    } else if (c.observation_mask === 1 && (c.value === null || c.value === undefined || c.data_nature !== 'REAL')) {
+      issues.push({
+        field: 'observation_mask',
+        code: 'OBSERVATION_MASK_VIOLATION',
+        message: 'observation_mask=1 exige valor presente e data_nature=REAL (MISUS-DATA §3.3).',
+        severity: 'ERROR',
+      });
+    }
+  }
+  if (c.value_defined_mask !== undefined) {
+    if (c.value_defined_mask !== 0 && c.value_defined_mask !== 1) {
+      issues.push({ field: 'value_defined_mask', code: 'INVALID_MASK', message: 'value_defined_mask deve ser 0 ou 1.', severity: 'ERROR' });
+    } else {
+      const hasVal = c.value !== null && c.value !== undefined;
+      if ((c.value_defined_mask === 1) !== hasVal) {
+        issues.push({
+          field: 'value_defined_mask',
+          code: 'VALUE_MASK_MISMATCH',
+          message: 'value_defined_mask diverge da presença efetiva de value.',
+          severity: 'ERROR',
+        });
+      }
+    }
+  }
+  if (c.admissibility_mask !== undefined) {
+    if (c.admissibility_mask !== 0 && c.admissibility_mask !== 1) {
+      issues.push({ field: 'admissibility_mask', code: 'INVALID_MASK', message: 'admissibility_mask deve ser 0 ou 1.', severity: 'ERROR' });
+    } else if (
+      c.admissibility_mask === 1 &&
+      (c.operational_status === 'FAIL' ||
+        c.satya_operational_status === 'NÃO_PROCESSADO' ||
+        c.satya_operational_status === 'ACESSO_INDISPONÍVEL')
+    ) {
+      issues.push({
+        field: 'admissibility_mask',
+        code: 'ADMISSIBILITY_MASK_VIOLATION',
+        message: 'admissibility_mask=1 é inválido quando verificação falhou ou acesso/processamento está indisponível.',
+        severity: 'ERROR',
+      });
+    }
+  }
+
+  if (c.satya_axes) {
+    const partial = c.satya_axes;
+    if (partial.origin === 'INFORMAÇÃO_RECUPERADA_DA_MEMÓRIA_PARAMÉTRICA' && c.epistemic_state === 'OBSERVADO') {
+      issues.push({
+        field: 'satya_axes.origin',
+        code: 'PARAMETRIC_AS_OBSERVED',
+        message: 'Origem paramétrica jamais pode coexistir com OBSERVADO.',
+        severity: 'ERROR',
+      });
+    }
+    if (partial.operational_status !== undefined && !SATYA_OPERATIONAL_STATUSES.includes(partial.operational_status)) {
+      issues.push({
+        field: 'satya_axes.operational_status',
+        code: 'INVALID_SATYA_OP_STATUS',
+        message: 'satya_axes.operational_status fora da taxonomia fechada.',
+        severity: 'ERROR',
+      });
+    }
+  }
+
   if (!c.provenance || typeof c.provenance !== 'object') {
     issues.push({ field: 'provenance', code: 'MISSING_PROVENANCE', message: 'ProvenanceRecord obrigatório em toda célula.', severity: 'ERROR' });
   } else {
     if (c.data_nature !== 'REAL' && !c.provenance.susDisclaimer) {
       issues.push({ field: 'provenance.susDisclaimer', code: 'MISSING_DISCLAIMER', message: 'Aviso obrigatório do SUS ausente para dado não-real.', severity: 'ERROR' });
-    }
-    if (c.data_nature === 'SINTÉTICO' && c.epistemic_state === 'OBSERVADO') {
-      issues.push({
-        field: 'epistemic_state',
-        code: 'SYNTHETIC_AS_OBSERVED',
-        message: 'Dado sintético jamais pode ser rotulado como OBSERVADO.',
-        severity: 'ERROR',
-      });
-    }
-    if (c.data_nature === 'IMPUTADO' && c.epistemic_state === 'OBSERVADO') {
-      issues.push({
-        field: 'epistemic_state',
-        code: 'IMPUTED_AS_OBSERVED',
-        message: 'Dado imputado jamais pode ser rotulado como OBSERVADO.',
-        severity: 'ERROR',
-      });
     }
   }
   return { valid: issues.filter((i) => i.severity === 'ERROR').length === 0, issues };
@@ -255,12 +822,103 @@ export interface CorpusDeduplicationRecord {
   exactMatchVerified: boolean;
 }
 
+export interface CorpusCoverageMetric {
+  numerator: number;
+  denominator: number;
+  pct: number;
+  basis: string;
+  note: string;
+}
+
+export interface CorpusCoverageBreakdown {
+  coverage_bytes: CorpusCoverageMetric;
+  coverage_index: CorpusCoverageMetric;
+  coverage_semantic: CorpusCoverageMetric;
+  coverage_implementation: CorpusCoverageMetric;
+  coverage_test: CorpusCoverageMetric;
+}
+
+export interface NormativeAnchorWitness {
+  anchorId: string;
+  documentId: string;
+  label: string;
+  patternDescription: string;
+  found: boolean;
+  line: number | null;
+  sectionId: string | null;
+  sectionSha256: string | null;
+  excerpt: string | null;
+}
+
+export interface CrossDocReconciliationItem {
+  id: string;
+  sourceDocA: string;
+  sourceDocB: string;
+  relation: 'EXACT_EMBED' | 'EXACT_OVERLAP' | 'TEXTUAL_DIVERGENCE' | 'MISSING_REFERENCE';
+  details: string;
+  sha256A: string;
+  sha256B: string;
+  linesA: string;
+  linesB: string;
+}
+
+export interface CorpusIngestionReceipt {
+  receiptId: string;
+  phase: 'PHASE_1_DETERMINISTIC';
+  version: number;
+  corpusSnapshotHash: string;
+  allExpectedFilesPresent: boolean;
+  allExpectedHashesMatched: boolean;
+  allUtf8Valid: boolean;
+  anyTruncatedOrCorrupted: boolean;
+  totalBytesRead: number;
+  totalBytesOnDisk: number;
+  totalLinesRead: number;
+  documentHashes: Array<{
+    documentId: string;
+    fileName: string;
+    expectedSha256: string;
+    observedSha256: string | null;
+    matched: boolean;
+    byteLength: number;
+    lineCount: number;
+  }>;
+  issuedAt: string;
+}
+
+export interface CorpusReconciliationReceipt {
+  receiptId: string;
+  phase: 'PHASE_2_SEMANTIC_RECONCILIATION';
+  version: number;
+  basedOnIngestionReceiptId: string;
+  corpusSnapshotHash: string;
+  anchorsChecked: number;
+  anchorsVerified: number;
+  anchorsMissing: string[];
+  anchorWitnesses: NormativeAnchorWitness[];
+  crossDocReconciliations: CrossDocReconciliationItem[];
+  semanticReviewComplete: boolean;
+  coverage: CorpusCoverageBreakdown;
+  issuedAt: string;
+}
+
+export interface CorpusReceiptBundle {
+  ingestionReceipt: CorpusIngestionReceipt | null;
+  reconciliationReceipt: CorpusReconciliationReceipt | null;
+  verifiedForGovernance: boolean;
+  blockingReasons: string[];
+}
+
 export interface RuleEntry {
   ruleId: string;
   sourceDocId: string;
   sourceFileName: string;
+  sectionId: string;
   sectionTitle: string;
   lineStart: number;
+  lineEnd: number;
+  byteStart: number;
+  byteEnd: number;
   category:
     | 'SATYA_CORE'
     | 'MISUS_AXIOM'
@@ -272,6 +930,8 @@ export interface RuleEntry {
     | 'LOGIC_MATH'
     | 'SECURITY_GOVERNANCE';
   normativeText: string;
+  normativeLineCount: number;
+  truncated: boolean;
   contentClass: 'NORMATIVE' | 'FORMULA' | 'HISTORICAL_TEST' | 'EXAMPLE';
   crossReferences: string[];
   sha256: string;
@@ -284,17 +944,24 @@ export interface CorpusDocumentRecord {
   encodingUtf8Valid: boolean;
   truncatedOrCorrupted: boolean;
   byteLength: number;
+  bytesRead: number;
+  bytesIndexed: number;
   lineCount: number;
+  expectedSha256: string;
   sha256: string;
+  sha256Matched: boolean;
   versionDetected: string;
   sectionsCount: number;
+  sectionsTruncated: boolean;
   formulasCount: number;
+  formulasTruncated: boolean;
   tablesCount: number;
   codeBlocksCount: number;
   normativeRulesCount: number;
   historicalTestsSeparatedCount: number;
   externalReferences: string[];
   coveragePct: number;
+  coverage: CorpusCoverageBreakdown;
   gaps: string[];
   processedAt: string;
   sections: CorpusSection[];
@@ -303,12 +970,17 @@ export interface CorpusDocumentRecord {
 
 export interface CorpusReadReport {
   status: OperationalStatus;
+  phase1Status: OperationalStatus;
+  phase2Status: OperationalStatus;
   totalFiles: number;
   totalBytes: number;
   totalLines: number;
   totalRulesIndexed: number;
   exactDuplicatesCollapsed: number;
   originalsPreserved: boolean;
+  ingestionReceipt: CorpusIngestionReceipt;
+  reconciliationReceipt: CorpusReconciliationReceipt;
+  coverage: CorpusCoverageBreakdown;
   documents: CorpusDocumentRecord[];
   deduplications: CorpusDeduplicationRecord[];
   rules: RuleEntry[];
@@ -367,12 +1039,39 @@ export interface TokenBudgetState {
   }>;
 }
 
+export interface ObligationWitness {
+  witnessId: string;
+  targetId: string;
+  version: number;
+  artifactRef: string;
+  contentSummary: string;
+  scope: string;
+  verifiedAt: string;
+  isStale?: boolean;
+}
+
+export interface NAJustification {
+  targetId: string;
+  version: number;
+  reason: string;
+  ruleBasis: string;
+  verifierRef: string;
+}
+
 export interface ObligationRecord {
   id: string;
+  version?: number;
   domain: 'EVIDENCE' | 'MATH' | 'LOGIC' | 'DOMAIN' | 'SAFETY' | 'GOVERNANCE';
   description: string;
   status: OperationalStatus;
+  applicability?: TernaryValue;
+  resultValue?: TernaryValue;
   witness: string;
+  witnessRecord?: ObligationWitness | null;
+  witnessVerified?: 0 | 1;
+  naJustification?: NAJustification | null;
+  naJustificationVerified?: 0 | 1;
+  passFactor?: 0 | 1;
   refutationAttempted: boolean;
   refutationResult: string;
   epistemicState: EpistemicState;
@@ -392,14 +1091,61 @@ export interface AccessRecord {
   notes: string;
 }
 
+export type EvidenceRole =
+  | 'PRIMARY_OBSERVATION'
+  | 'COMPUTATIONAL_ARTIFACT'
+  | 'SIMULATION_ARTIFACT'
+  | 'NORMATIVE_RULE'
+  | 'SECONDARY_VALIDATION'
+  | 'CONTEXT'
+  | 'DISCOVERY';
+
+export type AdmissibilityFactorKey =
+  | 'ID'
+  | 'Access'
+  | 'Anchor'
+  | 'Role'
+  | 'Scope'
+  | 'Time'
+  | 'Context'
+  | 'Binding';
+
+export interface AdmissibilityFactorResult {
+  passed: 0 | 1;
+  reason: string;
+}
+
+export interface AdmissibilityEvaluation {
+  admissible: boolean;
+  admProduct: 0 | 1;
+  factors: Record<AdmissibilityFactorKey, AdmissibilityFactorResult>;
+  failedFactors: AdmissibilityFactorKey[];
+  reason: string;
+}
+
+export interface SupportEvaluation {
+  claimId: string;
+  supported: boolean;
+  admissibleEvidenceIds: string[];
+  rejectedEvidenceIds: string[];
+  evaluations: Record<string, AdmissibilityEvaluation>;
+  reason: string;
+}
+
 export interface EvidenceRecord {
   evidenceId: string;
+  sourceId?: string;
   accessId: string;
   locator: string;
   excerpt: string;
+  role?: EvidenceRole;
+  scope?: string;
+  period?: string;
+  context?: string;
   claimIds: string[];
   admissible: boolean;
   admissibilityReason: string;
+  admissibilityFactors?: Record<AdmissibilityFactorKey, AdmissibilityFactorResult>;
   epistemicState: EpistemicState;
   version: number;
   revoked: boolean;
@@ -408,9 +1154,20 @@ export interface EvidenceRecord {
 export interface ClaimRecord {
   claimId: string;
   statement: string;
+  formalization?: string | null;
+  category?: ClaimCategory;
+  auxiliaryType?: ClaimAuxiliaryType;
   matrixId: string;
+  domain?: string;
+  period?: string;
+  granularity?: string;
+  unit?: string | null;
+  premises?: string[];
+  methodRef?: string | null;
   epistemicState: EpistemicState;
   operationalStatus: OperationalStatus;
+  satyaOperationalStatus?: SATYAOperationalStatus;
+  satyaAxes?: SATYAAxesProfile;
   dataNature: DataNature;
   evidenceIds: string[];
   dependsOnClaimIds: string[];
@@ -419,10 +1176,56 @@ export interface ClaimRecord {
   revocationReason?: string;
 }
 
+export function validateClaimRecord(claim: unknown): {
+  valid: boolean;
+  issues: ValidationIssue[];
+} {
+  const issues: ValidationIssue[] = [];
+  if (!claim || typeof claim !== 'object') {
+    return {
+      valid: false,
+      issues: [{ field: 'root', code: 'INVALID_OBJECT', message: 'ClaimRecord ausente ou malformado.', severity: 'ERROR' }],
+    };
+  }
+  const cl = claim as Partial<ClaimRecord>;
+  if (!cl.claimId || typeof cl.claimId !== 'string') {
+    issues.push({ field: 'claimId', code: 'MISSING_ID', message: 'claimId obrigatório.', severity: 'ERROR' });
+  }
+  if (!cl.statement || typeof cl.statement !== 'string') {
+    issues.push({ field: 'statement', code: 'MISSING_STATEMENT', message: 'statement obrigatório.', severity: 'ERROR' });
+  }
+  if (!cl.epistemicState || !EPISTEMIC_STATES.includes(cl.epistemicState)) {
+    issues.push({ field: 'epistemicState', code: 'INVALID_EPISTEMIC_STATE', message: 'epistemicState fora da taxonomia fechada.', severity: 'ERROR' });
+  }
+  if (!cl.operationalStatus || !OPERATIONAL_STATUSES.includes(cl.operationalStatus)) {
+    issues.push({ field: 'operationalStatus', code: 'INVALID_OP_STATUS', message: 'operationalStatus inválido.', severity: 'ERROR' });
+  }
+  if (cl.satyaOperationalStatus !== undefined && !SATYA_OPERATIONAL_STATUSES.includes(cl.satyaOperationalStatus)) {
+    issues.push({ field: 'satyaOperationalStatus', code: 'INVALID_SATYA_OP_STATUS', message: 'satyaOperationalStatus fora da taxonomia fechada SATYA §03.', severity: 'ERROR' });
+  }
+  if (cl.category !== undefined && !CLAIM_CATEGORIES.includes(cl.category)) {
+    issues.push({ field: 'category', code: 'INVALID_CLAIM_CATEGORY', message: 'category fora da taxonomia fechada §03.', severity: 'ERROR' });
+  }
+  if (cl.dataNature && cl.dataNature !== 'REAL' && cl.epistemicState === 'OBSERVADO') {
+    issues.push({ field: 'epistemicState', code: 'NON_REAL_AS_OBSERVED', message: `Claim ${cl.dataNature} não pode ser OBSERVADO.`, severity: 'ERROR' });
+  }
+  if (cl.satyaAxes) {
+    const axCheck = validateSATYAAxesProfile(cl.satyaAxes);
+    if (!axCheck.valid) {
+      issues.push(...axCheck.issues);
+    }
+  }
+  return { valid: issues.filter((i) => i.severity === 'ERROR').length === 0, issues };
+}
+
 export interface AuditAxisResult {
   axis: 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L';
   name: string;
   status: OperationalStatus;
+  auditVerdict: 'OK' | 'FALHA' | 'N/A';
+  witnessPointers: string[];
+  diagnosticCode?: string | null;
+  naReason?: string | null;
   details: string;
   obligationsChecked: number;
 }
@@ -435,11 +1238,25 @@ export interface SATYAVerificationReport {
   gateF22Passed: boolean;
   gateProduct: 0 | 1;
   overallStatus: OperationalStatus;
+  satyaOperationalStatus: SATYAOperationalStatus;
   obligations: ObligationRecord[];
   auditAxes: AuditAxisResult[];
+  auditIntegrityPassed: boolean;
+  evidenceSupportSummary: {
+    claimsEvaluated: number;
+    claimsSupported: number;
+    unsupportedClaimIds: string[];
+  };
   revocationsCount: number;
   verifierDiscriminationChecked: boolean;
   outputCompositionConsistent: boolean;
+  corpusReceipts: {
+    ingestionReceiptId: string | null;
+    reconciliationReceiptId: string | null;
+    corpusSnapshotHash: string | null;
+    verified: boolean;
+    reason: string;
+  };
   timestamp: string;
 }
 
@@ -648,6 +1465,8 @@ export interface AnalysisTaskRecord {
   createdAt: string;
   completedAt: string;
   status: OperationalStatus;
+  satyaOperationalStatus?: SATYAOperationalStatus;
+  taskContract?: SATYATaskContract;
   epistemicState: EpistemicState;
   dataNature: DataNature;
   cells: MISUSDataCell[];

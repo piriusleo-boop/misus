@@ -48,6 +48,8 @@ export interface HealthResponse {
   kernelVersion: string;
   corpusImported: boolean;
   corpusFilesCount: number;
+  corpusSnapshotHash?: string | null;
+  corpusReceiptsVerified?: boolean;
   tasksExecutedCount: number;
   demoModeActive: boolean;
   geminiConfigured: boolean;
@@ -57,14 +59,17 @@ export interface HealthResponse {
 export const misusApi = {
   getHealth: () => requestJson<HealthResponse>('/api/health'),
   getCatalogs: () => requestJson<Record<string, unknown>>('/api/catalogs'),
-  getProtocolsStatus: () => requestJson<{ imported: boolean; report: CorpusReadReport | null }>('/api/protocols/status'),
+  getProtocolsStatus: () =>
+    requestJson<{ imported: boolean; receipts?: unknown; report: CorpusReadReport | null }>('/api/protocols/status'),
   importProtocols: () => requestJson<CorpusReadReport>('/api/protocols/import', { method: 'POST' }),
-  getRules: (params: { category?: string; docId?: string; search?: string }) => {
+  getRules: (params: { category?: string; docId?: string; search?: string; offset?: number; limit?: number }) => {
     const qs = new URLSearchParams();
     if (params.category) qs.set('category', params.category);
     if (params.docId) qs.set('docId', params.docId);
     if (params.search) qs.set('search', params.search);
-    return requestJson<{ total: number; rules: RuleEntry[] }>(`/api/protocols/rules?${qs.toString()}`);
+    if (params.offset !== undefined) qs.set('offset', String(params.offset));
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    return requestJson<{ total: number; totalMatched?: number; rules: RuleEntry[] }>(`/api/protocols/rules?${qs.toString()}`);
   },
   getSourceRecords: () => requestJson<{ records: AccessRecord[] }>('/api/sources/records'),
   resolveSource: (sourceId: string) =>
