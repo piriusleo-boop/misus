@@ -1,0 +1,140 @@
+/**
+ * MISUS — Frontend API Client
+ * Strict separation: read-only GETs never trigger analyses or external source queries.
+ * All executions happen only via explicit user-triggered POST requests.
+ */
+import type {
+  AccessRecord,
+  AnalysisTaskRecord,
+  CorpusReadReport,
+  DataLayer,
+  MISUSDataCell,
+  OECDCompositeInput,
+  OECDCompositeResult,
+  RuleEntry,
+  ScenarioEvaluationResult,
+  TokenBudgetState,
+  UnitTestResult,
+} from '../../shared/contracts/misus.ts';
+
+async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(options?.headers ?? {}) },
+    ...options,
+  });
+  const text = await resp.text();
+  let parsed: unknown;
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    throw new Error(`Resposta inválida do servidor (${resp.status}).`);
+  }
+  if (!resp.ok) {
+    const errMsg =
+      parsed && typeof parsed === 'object' && 'error' in parsed
+        ? String((parsed as { error: unknown }).error)
+        : `Erro HTTP ${resp.status}`;
+    throw new Error(errMsg);
+  }
+  return parsed as T;
+}
+
+export interface HealthResponse {
+  app: string;
+  status: string;
+  autoExecutionDisabled: boolean;
+  satyaActive: boolean;
+  releaseGlobal: boolean;
+  kernelVersion: string;
+  corpusImported: boolean;
+  corpusFilesCount: number;
+  tasksExecutedCount: number;
+  demoModeActive: boolean;
+  geminiConfigured: boolean;
+  freshnessMaxAgeDays: number;
+}
+
+export const misusApi = {
+  getHealth: () => requestJson<HealthResponse>('/api/health'),
+  getCatalogs: () => requestJson<Record<string, unknown>>('/api/catalogs'),
+  getProtocolsStatus: () => requestJson<{ imported: boolean; report: CorpusReadReport | null }>('/api/protocols/status'),
+  importProtocols: () => requestJson<CorpusReadReport>('/api/protocols/import', { method: 'POST' }),
+  getRules: (params: { category?: string; docId?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params.category) qs.set('category', params.category);
+    if (params.docId) qs.set('docId', params.docId);
+    if (params.search) qs.set('search', params.search);
+    return requestJson<{ total: number; rules: RuleEntry[] }>(`/api/protocols/rules?${qs.toString()}`);
+  },
+  getSourceRecords: () => requestJson<{ records: AccessRecord[] }>('/api/sources/records'),
+  resolveSource: (sourceId: string) =>
+    requestJson<{ record: AccessRecord; samplePayload: unknown }>('/api/sources/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ sourceId }),
+    }),
+  getDataCells: () =>
+    requestJson<{
+      layers: Record<DataLayer, MISUSDataCell[]>;
+      quarantine: Array<{ cell: Partial<MISUSDataCell>; reason: string; timestamp: string }>;
+    }>('/api/data/cells'),
+  generateSynthetic: (body: { territory: string; period: string; seed: number; method: string }) =>
+    requestJson<{ cells: MISUSDataCell[]; qualityGate: { passed: boolean; checks: string[] } }>(
+      '/api/data/generate-synthetic',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  executeMetamatrix: (body: { fromMatrix: string; toMatrix: string; leftKeys?: string[]; rightKeys?: string[] }) =>
+    requestJson<Record<string, unknown>>('/api/metamatrix/execute', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  evaluateScenarios: (body: { lambdaThreshold: number; omega0Only: boolean; dataNature: string; seed: number }) =>
+    requestJson<{ plans: ScenarioEvaluationResult[] }>('/api/scenarios/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  computeOECD: (body: OECDCompositeInput) =>
+    requestJson<OECDCompositeResult>('/api/indicators/compute', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  evaluateMath: (body: Record<string, unknown>) =>
+    requestJson<Record<string, unknown>>('/api/math/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listTasks: () => requestJson<{ tasks: AnalysisTaskRecord[] }>('/api/tasks'),
+  createTask: (body: Record<string, unknown>) =>
+    requestJson<AnalysisTaskRecord>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  revokeInTask: (taskId: string, rootId: string, reason: string) =>
+    requestJson<{
+      taskId: string;
+      revokedEvidenceIds: string[];
+      revokedClaimIds: string[];
+      updatedSatyaReport: AnalysisTaskRecord['satyaReport'];
+    }>(`/api/results/${encodeURIComponent(taskId)}/revoke`, {
+      method: 'POST',
+      body: JSON.stringify({ rootId, reason }),
+    }),
+  getUsage: () => requestJson<TokenBudgetState>('/api/usage'),
+  updateUsagePolicy: (body: Record<string, unknown>) =>
+    requestJson<{ usage: TokenBudgetState; freshnessMaxAgeDays: number }>('/api/usage/policy', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  runTests: () =>
+    requestJson<{
+      total: number;
+      passed: number;
+      failed: number;
+      executedAt: string;
+      results: UnitTestResult[];
+    }>('/api/tests/run', { method: 'POST' }),
+  fetchReportText: async (taskId: string, format: 'markdown' | 'csv' | 'json' | 'html'): Promise<string> => {
+    const resp = await fetch(`/api/reports/${encodeURIComponent(taskId)}?format=${format}`);
+    if (!resp.ok) throw new Error(`Erro ao gerar relatório (${resp.status})`);
+    return resp.text();
+  },
+};

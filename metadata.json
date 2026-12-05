@@ -1,0 +1,8 @@
+{
+  "name": "MISUS — Matriz Institucional do SUS",
+  "description": "Protótipo computacional híbrido, autoinstrucional, científico, lógico, matemático e metamatricial da Matriz Institucional do Sistema Único de Saúde (MISUS), governado pelo kernel SATYA IA / SATYA 2.0.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
