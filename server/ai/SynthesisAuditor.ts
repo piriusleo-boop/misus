@@ -399,9 +399,9 @@ export function auditGeneratedSynthesis(
 
   const originKeywordsByNature: Record<DataNature, RegExp> = {
     'SINTÉTICO': /\b(sint[ée]tic[ao]s?|simula[çc][ãa]o|simulad[ao]s?)\b/i,
-    'HÍBRIDO': /\b(h[íi]brid[ao]s?|sint[ée]tic[ao]s?|imputad[ao]s?|imputa[çc][ãa]o)\b/i,
+    'HÍBRIDO': /\b(h[íi]brid[ao]s?|sint[ée]tic[ao]s?|simulad[ao]s?|simula[çc][ãa]o|imputad[ao]s?|imputa[çc][ãa]o|estimad[ao]s?|combina[çc][ãa]o)\b/i,
     IMPUTADO: /\b(imputad[ao]s?|imputa[çc][ãa]o|estimad[ao]s?)\b/i,
-    REAL: /\b(real|reais|bloquead[ao]|indispon[íi]vel|aus[êe]ncia)\b/i,
+    REAL: /\b(real|reais|observad[ao]s?|oficial|oficiais|bloquead[ao]|indispon[íi]vel|aus[êe]ncia)\b/i,
   };
   const originExplicitlyPreserved =
     !claimedOfficialSUS && originKeywordsByNature[groundTruth.dataNature].test(trimmed);

@@ -55,3 +55,174 @@ export function buildProvenance24Fields(provenance: ProvenanceRecord): Provenanc
     { index: 24, key: 'susDisclaimer', label: '24. Aviso institucional SUS', value: provenance.susDisclaimer },
   ];
 }
+
+export interface HumanProvenanceSection {
+  key: string;
+  question: string;
+  answer: string;
+}
+
+function cleanHumanText(raw: string | undefined | null, fallback: string): string {
+  if (!raw || !raw.trim()) return fallback;
+  const cleaned = raw
+    .replace(/\bDS-STN-SICONFI-RREO-SAUDE\b/g, 'SICONFI / Tesouro Nacional (saúde)')
+    .replace(/\bDS-STN-SICONFI-ENTES\b/g, 'SICONFI / Tesouro Nacional (entes federativos)')
+    .replace(/\bDS-MS-SIOPS-FNS\b/g, 'SIOPS / Fundo Nacional de Saúde')
+    .replace(/\bDS-IBGE-POPULACAO-SIDRA\b/g, 'IBGE / Estimativas Populacionais')
+    .replace(/\bDS-IBGE-IPCA-SIDRA\b/g, 'IBGE / IPCA')
+    .replace(/\bDS-IBGE-MALHA-TERRITORIAL\b/g, 'IBGE / Divisão Territorial do Brasil')
+    .replace(/\bDS-DATASUS-CNES\b/g, 'CNES / Ministério da Saúde')
+    .replace(/\bDS-DATASUS-SIH\b/g, 'SIH-SUS / Ministério da Saúde')
+    .replace(/\bDS-DATASUS-SIA\b/g, 'SIA-SUS / Ministério da Saúde')
+    .replace(/\bDS-DATASUS-SIM\b/g, 'SIM / Ministério da Saúde')
+    .replace(/\bDS-MS-SISAB-APS\b/g, 'SISAB / Atenção Primária à Saúde')
+    .replace(/\bDS-[A-Z0-9-]+\b/g, 'base pública oficial')
+    .replace(/\b(?:PROV|SYN|RUN|TASK|CHK|WIT|EV|CLM)-[A-Z0-9-]+\b/gi, '')
+    .replace(/\b(?:MI(?:S)?-?\d{1,2}|F\d{1,2}|AX\d{1,2}|NC\d{1,2}|ED\d{1,2}|OBL-\d{1,2})\b/g, '')
+    .replace(/\(\s*[A-Z]+(?:_[A-Z0-9]+)+\s*\)/g, '')
+    .replace(/\b[A-Z]+(?:_[A-Z0-9]+){2,}\b/g, '')
+    .replace(/\bFallback sintético contextualizado\b/gi, 'Estimativa simulada contextualizada ao território')
+    .replace(/\bpolítica HÍBRIDA\/AUTOMÁTICA\b/gi, 'combinação de informações oficiais com simulações sinalizadas')
+    .replace(/\bmodo SINTÉTICO isolado\b/gi, 'modo demonstrativo com informações simuladas')
+    .replace(/\bSATYA\s*2\.0\b/gi, 'critérios de verificação')
+    .replace(/\bSATYA\b/gi, 'critérios de verificação')
+    .replace(/\brelease_global\s*[:=]\s*false\b/gi, 'uso restrito ao apoio analítico')
+    .replace(/\bACCESS_FAILED\b/g, 'consulta indisponível no momento')
+    .replace(/\bLIVE_VERIFIED\b/g, 'consulta realizada em fonte pública oficial')
+    .replace(/\bCACHE_REUSED\b/g, 'informação oficial recente reutilizada')
+    .replace(/\bUNASSESSED\b/g, 'não avaliado')
+    .replace(/\bSyntheticRun\b/gi, 'simulação controlada')
+    .replace(/\bPRNG\b/gi, 'geração controlada')
+    .replace(
+      /\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]\s*(R\$|%|[a-zA-Z/]+)?/g,
+      (_, aStr: string, bStr: string, unit?: string) => {
+        const a = Number(aStr);
+        const b = Number(bStr);
+        if (!Number.isFinite(a) || !Number.isFinite(b)) return _;
+        const fmt = (n: number) =>
+          n.toLocaleString('pt-BR', {
+            minimumFractionDigits: unit === 'R$' ? 2 : 0,
+            maximumFractionDigits: 2,
+          });
+        if (unit === 'R$') return `entre R$ ${fmt(a)} e R$ ${fmt(b)}`;
+        if (unit === '%') return `entre ${fmt(a)}% e ${fmt(b)}%`;
+        return unit ? `entre ${fmt(a)} e ${fmt(b)} ${unit}` : `entre ${fmt(a)} e ${fmt(b)}`;
+      },
+    )
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .trim();
+  return cleaned || fallback;
+}
+
+function formatIsoDatePtBr(raw: string | undefined | null): string {
+  if (!raw) return 'Período conforme o recorte selecionado na análise.';
+  const isoMatch = raw.match(/(\d{4}-\d{2}-\d{2})/);
+  if (isoMatch) {
+    const [y, m, d] = isoMatch[1].split('-');
+    return `Registrada ou consultada em ${d}/${m}/${y}.`;
+  }
+  return cleanHumanText(raw, 'Período conforme o recorte selecionado na análise.');
+}
+
+/**
+ * Organiza a proveniência para leitura humana clara nas 7 perguntas essenciais (§14),
+ * sem exibir hashes, códigos internos, JSON ou caminhos de pipeline.
+ */
+export function buildHumanProvenanceSections(provenance: ProvenanceRecord): HumanProvenanceSection[] {
+  const originNatureMap: Record<ProvenanceRecord['origin'], string> = {
+    REAL: 'Informação observada em fonte oficial pública.',
+    'SINTÉTICO': 'Informação simulada exclusivamente para fins demonstrativos ou analíticos (não é registro real do SUS).',
+    'HÍBRIDO': 'Combinação de informações reais de fontes oficiais com valores simulados ou estimados para lacunas sinalizadas.',
+    IMPUTADO: 'Informação estimada por método estatístico para preencher lacunas de dados.',
+  };
+
+  const epistemicMap: Record<ProvenanceRecord['epistemicState'], string> = {
+    OBSERVADO: 'Informação observada diretamente em fonte oficial.',
+    CALCULADO: 'Valor calculado a partir de informações disponíveis.',
+    ESTIMADO: 'Valor estimado a partir de método estatístico ou de preenchimento.',
+    'NÃO_VERIFICADO': 'Informação ainda não verificada em fonte primária.',
+    CONFLITANTE: 'Há divergência entre as fontes consultadas.',
+    INSUFICIENTE: 'As informações disponíveis são insuficientes para conclusão.',
+  };
+
+  const sourceOrigin =
+    provenance.origin === 'REAL'
+      ? cleanHumanText(provenance.realSourceAttempted, 'Fonte pública oficial do setor saúde ou estatística nacional.')
+      : `${cleanHumanText(provenance.realSourceAttempted, 'Fontes públicas oficiais do SUS')}. ${cleanHumanText(provenance.whyNotReal, 'Sem acesso direto aos microdados reais neste momento, utilizou-se referência simulada ou estimada devidamente sinalizada.')}`;
+
+  const proportionsNote =
+    provenance.ancestryStats && provenance.ancestryStats.totalAncestors > 0
+      ? ` Composição dos dados utilizados: ${provenance.ancestryStats.realRatioPct}% de fontes oficiais, ${provenance.ancestryStats.imputationRatioPct}% estimados e ${provenance.ancestryStats.syntheticRatioPct}% simulados.`
+      : provenance.syntheticRatioPct > 0 || provenance.imputationRatioPct > 0
+        ? ` Proporção estimada: ${provenance.imputationRatioPct}%; proporção simulada: ${provenance.syntheticRatioPct}%.`
+        : '';
+
+  const howObtained = [
+    cleanHumanText(provenance.generationOrImputationMethod, 'Coleta e organização padronizada de informações.'),
+    provenance.modelAssumptions ? `Premissas adotadas: ${cleanHumanText(provenance.modelAssumptions, '')}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const limitations = [
+    provenance.uncertaintyAndInterval
+      ? `Margem de incerteza: ${cleanHumanText(provenance.uncertaintyAndInterval, 'não informada')}.`
+      : '',
+    provenance.sensitivitySummary
+      ? `Sensibilidade: ${cleanHumanText(provenance.sensitivitySummary, '')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join(' ') || 'Os valores devem ser interpretados junto ao contexto territorial e verificados antes de qualquer decisão.';
+
+  const allowedUses =
+    provenance.allowedUses.length > 0
+      ? provenance.allowedUses.map((u) => cleanHumanText(u, u)).join('; ')
+      : 'Apoio analítico, exploração de cenários e compreensão de tendências no SUS.';
+
+  const prohibitedUses =
+    provenance.prohibitedUses.length > 0
+      ? provenance.prohibitedUses.map((u) => cleanHumanText(u, u)).join('; ')
+      : 'Uso como estatística oficial do SUS ou base única para decisões clínicas, administrativas ou orçamentárias.';
+
+  return [
+    {
+      key: 'source',
+      question: 'De onde veio esta informação?',
+      answer: sourceOrigin,
+    },
+    {
+      key: 'nature',
+      question: 'A informação foi observada, estimada ou simulada?',
+      answer: `${originNatureMap[provenance.origin]} ${epistemicMap[provenance.epistemicState]}${proportionsNote}`,
+    },
+    {
+      key: 'period',
+      question: 'A que período ela se refere?',
+      answer: formatIsoDatePtBr(provenance.realAccessTimestamp || provenance.versionAndTimestamp),
+    },
+    {
+      key: 'method',
+      question: 'Como foi obtida?',
+      answer: howObtained,
+    },
+    {
+      key: 'limitations',
+      question: 'Quais são suas limitações?',
+      answer: limitations,
+    },
+    {
+      key: 'allowed',
+      question: 'Para quais finalidades pode ser utilizada?',
+      answer: allowedUses,
+    },
+    {
+      key: 'prohibited',
+      question: 'Para quais finalidades não deve ser utilizada?',
+      answer: prohibitedUses,
+    },
+  ];
+}
+

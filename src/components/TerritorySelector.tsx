@@ -1,17 +1,16 @@
 /**
- * MISUS — Accessible Hierarchical Brazilian Territory Selector (MISUS-AUTO-DATA-1.0 §05)
+ * MISUS — Seletor Acessível de Territórios do Brasil
  *
- * - Explicit default: Brasil (BR) — never requests browser geolocation.
- * - Supports filtering by territorial type (Brasil, Grandes Regiões, UF/DF, Municípios,
- *   Regiões Imediatas/Intermediárias, Regiões/Macrorregiões de Saúde) and live search by
- *   name or official IBGE code (6 or 7 digits, preserved as string).
- * - Explicit user-triggered sync button loads all 5,570 IBGE municipalities + DEMAS health regions
- *   (zero external fetches on component mount).
+ * - Padrão explícito: Brasil (nunca solicita geolocalização do navegador).
+ * - Permite filtrar por nível territorial (País, Regiões, Estados, Distrito Federal,
+ *   Municípios e Regiões de Saúde) e pesquisar por nome, sigla do estado ou código do IBGE.
+ * - Botão explícito para carregar a lista completa de municípios brasileiros sob demanda.
  */
 import React, { useEffect, useState } from 'react';
 import { Globe, MapPin, RefreshCw, Search } from 'lucide-react';
 import type { Territory, TerritoryType } from '../../shared/contracts/misus.ts';
 import { misusApi } from '../lib/api.ts';
+import { formatTerritoryTypeHuman, sanitizeUserError } from '../lib/naturalLanguage.ts';
 
 interface TerritorySelectorProps {
   selected: Territory | null;
@@ -20,14 +19,14 @@ interface TerritorySelectorProps {
 }
 
 const TYPE_OPTIONS: Array<{ value: TerritoryType | 'ALL'; label: string }> = [
-  { value: 'ALL', label: 'Todos os níveis' },
+  { value: 'ALL', label: 'Todos os níveis territoriais' },
   { value: 'BRASIL', label: 'Brasil' },
-  { value: 'GRANDE_REGIAO', label: 'Grandes Regiões (5)' },
-  { value: 'UF', label: 'Estados (UF)' },
+  { value: 'GRANDE_REGIAO', label: 'Grandes Regiões' },
+  { value: 'UF', label: 'Estados' },
   { value: 'DISTRITO_FEDERAL', label: 'Distrito Federal' },
-  { value: 'MUNICIPIO', label: 'Municípios (IBGE 7)' },
+  { value: 'MUNICIPIO', label: 'Municípios' },
   { value: 'MACRORREGIAO_SAUDE', label: 'Macrorregiões de Saúde' },
-  { value: 'REGIAO_SAUDE', label: 'Regiões de Saúde (CIR)' },
+  { value: 'REGIAO_SAUDE', label: 'Regiões de Saúde' },
   { value: 'REGIAO_INTERMEDIARIA', label: 'Regiões Intermediárias' },
   { value: 'REGIAO_IMEDIATA', label: 'Regiões Imediatas' },
 ];
@@ -41,10 +40,8 @@ export const TerritorySelector: React.FC<TerritorySelectorProps> = ({
   const [typeFilter, setTypeFilter] = useState<TerritoryType | 'ALL'>('ALL');
   const [options, setOptions] = useState<Territory[]>([]);
   const [stats, setStats] = useState<{
-    catalogVersion: string;
     totalTerritories: number;
     fullNationalMunicipalitiesLoaded: boolean;
-    lastSyncedAt: string | null;
   } | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
@@ -56,17 +53,15 @@ export const TerritorySelector: React.FC<TerritorySelectorProps> = ({
       const res = await misusApi.getTerritories({ q: q.trim() || undefined, type: tp, limit: 80 });
       setOptions(res.territories);
       setStats({
-        catalogVersion: res.stats.catalogVersion,
         totalTerritories: res.stats.totalTerritories,
         fullNationalMunicipalitiesLoaded: res.stats.fullNationalMunicipalitiesLoaded,
-        lastSyncedAt: res.stats.lastSyncedAt,
       });
       if (!selected) {
         const br = res.territories.find((t) => t.territory_id === 'BR') ?? res.territories[0];
         if (br) onSelect(br);
       }
     } catch {
-      // keep existing list if offline
+      // mantém a lista local atual
     } finally {
       setLoadingList(false);
     }
@@ -89,45 +84,46 @@ export const TerritorySelector: React.FC<TerritorySelectorProps> = ({
       const liveOk = res.syncReport.datasets_synced_live > 0;
       setSyncMsg(
         liveOk
-          ? `Catálogo territorial sincronizado com APIs IBGE/DEMAS (${res.syncReport.total_real_cells_ingested} registro(s) oficial(is)).`
-          : 'APIs externas indisponíveis neste ambiente; mantida base oficial local (Brasil, 5 Regiões, 27 UFs/DF e capitais).',
+          ? 'Lista oficial de municípios e regiões de saúde atualizada com sucesso.'
+          : 'Não foi possível consultar a lista externa agora. Permanecem disponíveis Brasil, Grandes Regiões, estados, Distrito Federal e capitais.',
       );
     } catch (err: unknown) {
-      setSyncMsg(err instanceof Error ? err.message : 'Falha ao sincronizar catálogo IBGE/DEMAS.');
+      setSyncMsg(
+        sanitizeUserError(
+          err,
+          'Não foi possível atualizar a lista completa de municípios no momento.',
+        ),
+      );
     } finally {
       setSyncing(false);
     }
   };
 
   return (
-    <div className="space-y-2 border border-[#D3DEE8] bg-[#F7FAFC] p-3">
+    <div className="space-y-2.5 rounded-sm border border-[#D3DEE8] bg-[#F7FAFC] p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label htmlFor={`${idPrefix}-search`} className="flex items-center gap-1.5 text-xs font-semibold text-[#25364A]">
-          <MapPin className="h-3.5 w-3.5 text-[#245784]" />
-          2. Território oficial (IBGE / SUS)
+        <label htmlFor={`${idPrefix}-search`} className="flex items-center gap-1.5 text-xs font-semibold text-[#1E2F42]">
+          <MapPin className="h-3.5 w-3.5 text-[#1D4E7A]" />
+          2. Qual território deseja conhecer?
         </label>
         <button
           type="button"
           onClick={handleSyncCatalog}
           disabled={syncing}
-          className="inline-flex items-center gap-1 border border-[#D3DEE8] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#245784] hover:bg-[#DCEBFA] disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#1D4E7A] transition-colors hover:bg-[#E8F2FC] disabled:opacity-60"
         >
           <RefreshCw className={`h-3 w-3 ${syncing ? 'animate-spin' : ''}`} />
-          {syncing ? 'Sincronizando IBGE...' : 'Carregar 5.570 municípios (IBGE)'}
+          {syncing ? 'Carregando municípios...' : 'Carregar todos os municípios'}
         </button>
       </div>
 
       {selected && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border border-[#245784] bg-[#DCEBFA]/60 px-2.5 py-1.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#9EC0DE] bg-[#E8F2FC] px-3 py-2 text-xs">
           <div className="min-w-0">
-            <span className="font-semibold text-[#25364A]">{selected.name}</span>
-            <span className="ml-2 font-mono text-[11px] text-[#245784]">
-              {selected.scheme}:{selected.official_code}
-              {selected.code_ibge6 ? ` · IBGE6:${selected.code_ibge6}` : ''}
-            </span>
+            <span className="font-semibold text-[#1E2F42]">{selected.name}</span>
           </div>
-          <span className="font-mono text-[10px] text-[#52657A]">
-            {selected.type === 'DISTRITO_FEDERAL' ? 'DF (distinto de município)' : selected.type}
+          <span className="text-xs font-medium text-[#1D4E7A]">
+            {formatTerritoryTypeHuman(selected.type, selected.uf_sigla ?? undefined)}
           </span>
         </div>
       )}
@@ -135,13 +131,13 @@ export const TerritorySelector: React.FC<TerritorySelectorProps> = ({
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
         <div className="sm:col-span-5">
           <label htmlFor={`${idPrefix}-type`} className="sr-only">
-            Nível territorial
+            Tipo de território
           </label>
           <select
             id={`${idPrefix}-type`}
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value as TerritoryType | 'ALL')}
-            className="w-full border border-[#D3DEE8] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#25364A]"
+            className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#1E2F42]"
           >
             {TYPE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -157,22 +153,22 @@ export const TerritorySelector: React.FC<TerritorySelectorProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar por nome, UF ou código IBGE (ex.: SP, 3550308, Recife)..."
-            className="w-full border border-[#D3DEE8] bg-[#FFFFFF] py-1.5 pl-8 pr-2.5 text-xs text-[#25364A]"
+            placeholder="Digite o nome do estado, município ou região (ex.: São Paulo, Recife)..."
+            className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] py-1.5 pl-8 pr-2.5 text-xs text-[#1E2F42]"
           />
         </div>
       </div>
 
       <div
         role="listbox"
-        aria-label="Lista de territórios oficiais"
-        className="max-h-36 overflow-y-auto border border-[#D3DEE8] bg-[#FFFFFF]"
+        aria-label="Lista de territórios do Brasil"
+        className="max-h-40 overflow-y-auto rounded-sm border border-[#CBD8E4] bg-[#FFFFFF]"
       >
         {loadingList && options.length === 0 ? (
-          <div className="p-2.5 text-xs text-[#52657A]">Carregando catálogo territorial...</div>
+          <div className="p-3 text-xs text-[#52657A]">Carregando territórios disponíveis...</div>
         ) : options.length === 0 ? (
-          <div className="p-2.5 text-xs text-[#52657A]">
-            Nenhum território encontrado para &ldquo;{query}&rdquo;. Se busca um município não capital, clique em &ldquo;Carregar 5.570 municípios (IBGE)&rdquo;.
+          <div className="p-3 text-xs text-[#52657A]">
+            Nenhum território encontrado para &ldquo;{query}&rdquo;. Se procura um município do interior, clique em &ldquo;Carregar todos os municípios&rdquo;.
           </div>
         ) : (
           options.map((t) => {
@@ -184,13 +180,13 @@ export const TerritorySelector: React.FC<TerritorySelectorProps> = ({
                 role="option"
                 aria-selected={isSel}
                 onClick={() => onSelect(t)}
-                className={`flex w-full items-center justify-between gap-2 border-b border-[#E7EDF2] px-2.5 py-1.5 text-left text-xs transition-colors ${
-                  isSel ? 'bg-[#DCEBFA] font-semibold text-[#25364A]' : 'text-[#25364A] hover:bg-[#F7FAFC]'
+                className={`flex w-full items-center justify-between gap-2 border-b border-[#EDF2F7] px-3 py-1.5 text-left text-xs transition-colors last:border-b-0 ${
+                  isSel ? 'bg-[#E8F2FC] font-semibold text-[#1E2F42]' : 'text-[#25364A] hover:bg-[#F7FAFC]'
                 }`}
               >
                 <span className="truncate">{t.name}</span>
-                <span className="shrink-0 font-mono text-[10px] text-[#52657A]">
-                  {t.scheme}:{t.official_code}
+                <span className="shrink-0 text-[11px] text-[#52657A]">
+                  {formatTerritoryTypeHuman(t.type, t.uf_sigla ?? undefined)}
                 </span>
               </button>
             );
@@ -199,17 +195,17 @@ export const TerritorySelector: React.FC<TerritorySelectorProps> = ({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#52657A]">
-        <span className="inline-flex items-center gap-1">
+        <span className="inline-flex items-center gap-1.5">
           <Globe className="h-3 w-3" />
-          Catálogo {stats?.catalogVersion ?? 'IBGE-DGC-2024.1'} · {stats?.totalTerritories ?? options.length} territórios carregados (sem geolocalização pessoal)
+          {(stats?.totalTerritories ?? options.length).toLocaleString('pt-BR')} territórios disponíveis para escolha (sem uso da sua localização pessoal)
         </span>
         {stats?.fullNationalMunicipalitiesLoaded && (
-          <span className="font-mono text-[#166534]">5.570 municípios sincronizados</span>
+          <span className="font-medium text-[#185C37]">Todos os 5.570 municípios carregados</span>
         )}
       </div>
 
       {syncMsg && (
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] px-2.5 py-1.5 text-[11px] text-[#25364A]">
+        <div className="rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-3 py-2 text-xs text-[#25364A]">
           {syncMsg}
         </div>
       )}

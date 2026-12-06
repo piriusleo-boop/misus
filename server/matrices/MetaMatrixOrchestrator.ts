@@ -943,25 +943,45 @@ export class MetaMatrixOrchestrator {
       isolationReport,
     });
 
-    const summaryLines = [
-      `Síntese MISUS/SATYA (${taskId}) — Território: ${params.territory} | Período: ${params.period} | Rota: ${route.id} | Modo solicitado: ${params.mode}.`,
-      `Natureza efetiva: ${getOriginDisplayLabel(dataNature)} (reais=${isolationReport.realCellsCount} [${isolationReport.realRatioPct}%], sintéticas=${isolationReport.syntheticCellsCount} [${isolationReport.syntheticRatioPct}%], fallback sintético bloqueado=${String(isolationReport.syntheticFallbackBlocked)}).`,
-      `Execução seletiva (NC20): matrizes=[${targetMatrices.join(', ')}]; executados=[${executionPlan.executedModuleIds.join(', ')}]; dispensados=[${executionPlan.skippedModuleIds.join(', ') || 'nenhum'}]; bloqueados=[${executionPlan.blockedModuleIds.join(', ') || 'nenhum'}].`,
+    const originDescriptionByNature: Record<DataNature, string> = {
+      REAL: 'informações reais obtidas de fontes oficiais',
+      'SINTÉTICO': 'informações simuladas exclusivamente para fins demonstrativos ou analíticos',
+      'HÍBRIDO': 'combinação de informações reais e informações simuladas ou estimadas',
+      IMPUTADO: 'informações estimadas para preencher lacunas nos dados',
+    };
+
+    const summaryLines: string[] = [
+      `Resumo da análise para ${params.territory} (${params.period}): ${params.question}`,
+      `Origem das informações: esta análise utiliza ${originDescriptionByNature[dataNature]} (${isolationReport.realCellsCount} registro(s) de fontes oficiais [${isolationReport.realRatioPct}%] e ${isolationReport.syntheticCellsCount} registro(s) simulado(s) ou estimado(s) [${isolationReport.syntheticRatioPct}%]).`,
     ];
-    if (scenarios.length > 0) {
+
+    if (isolationReport.syntheticFallbackBlocked) {
       summaryLines.push(
-        `Avaliação de carteira (Planos A–G): Admissíveis = [${scenarios.filter((s) => s.admissible).map((s) => s.planId).join(', ')}]; Fronteira de Pareto = [${scenarios.filter((s) => s.paretoEfficient).map((s) => s.planId).join(', ')}].`,
+        'Por escolha de uso exclusivo de dados reais, não houve preenchimento com simulações para as informações indisponíveis.',
+      );
+    }
+
+    if (scenarios.length > 0) {
+      const admissiblePlans = scenarios.filter((s) => s.admissible).map((s) => `Plano ${s.planId}`);
+      const paretoPlans = scenarios.filter((s) => s.paretoEfficient).map((s) => `Plano ${s.planId}`);
+      const vetoedPlans = scenarios.filter((s) => !s.admissible).map((s) => `Plano ${s.planId}`);
+      summaryLines.push(
+        `Alternativas analisadas: ${admissiblePlans.length > 0 ? `alternativas viáveis (${admissiblePlans.join(', ')})` : 'nenhuma alternativa sem restrições'}; ${paretoPlans.length > 0 ? `melhores combinações de equilíbrio entre resultados (${paretoPlans.join(', ')})` : 'sem combinação dominante destacada'}${vetoedPlans.length > 0 ? `; alternativas com impedimento obrigatório (${vetoedPlans.join(', ')})` : ''}.`,
       );
     } else if (executionPlan.blockedModuleIds.includes('SCENARIO_OPTIMIZER')) {
-      summaryLines.push('Avaliação de carteira bloqueada em modo REAL estrito por ausência de planos reais fornecidos.');
-    }
-    if (oecdResult) {
       summaryLines.push(
-        `Indicador composto OCDE/JRC executado (${oecdResult.scores.length} unidades, imputação=${oecdResult.imputationApplied}).`,
+        'A comparação de alternativas não foi realizada porque não havia propostas reais informadas para o recorte.',
       );
     }
+
+    if (oecdResult) {
+      summaryLines.push(
+        `Indicador composto calculado para ${oecdResult.scores.length} faixa(s) comparativa(s), permitindo observar a posição relativa dos indicadores reunidos.`,
+      );
+    }
+
     summaryLines.push(
-      `Gate F22 = ${preSatyaReport.gateProduct} (${preSatyaReport.overallStatus}) | Status operacional SATYA = ${preSatyaReport.satyaOperationalStatus} | release_global = false (revisão humana obrigatória).`,
+      'Limitações e uso: os resultados servem apenas como apoio analítico e exigem conferência humana antes de qualquer decisão sobre serviços, gestão ou orçamento.',
       MANDATORY_SUS_DISCLAIMER,
     );
     const deterministicSummary = summaryLines.join('\n');
@@ -984,10 +1004,18 @@ export class MetaMatrixOrchestrator {
       claimsCount: claims.length,
     });
 
+    const compactFacts =
+      allCells.length > 0
+        ? allCells
+            .slice(0, 4)
+            .map((c) => `${c.variable_name}: ${c.value ?? 'sem dado'}${c.unit ? ` ${c.unit}` : ''}`)
+            .join('; ')
+        : 'nenhum indicador numérico calculado para este recorte';
+
     const aiSynthesis = await tokenBudgetManager.generateGovernedSynthesis({
       taskId,
       operation: `TASK_SYNTHESIS_${route.id}`,
-      prompt: `Resuma com rigor técnico SATYA (em até 6 frases) a análise seletiva MISUS para "${params.question}" no recorte ${params.territory} (${params.period}). Natureza efetiva: ${getOriginDisplayLabel(dataNature)} (modo=${params.mode}). Módulos executados: ${executionPlan.executedModuleIds.join(', ')}. Use apenas números do contexto, reafirme release_global=false e inclua o aviso DADOS NÃO OFICIAIS DO SUS.`,
+      prompt: `Resuma em português claro (até 5 frases), sem códigos internos, a análise "${params.question}" em ${params.territory} (${params.period}). Origem: ${originDescriptionByNature[dataNature]}. Indicadores apurados: ${compactFacts}. Use só esses dados, recomende revisão humana e inclua o aviso DADOS NÃO OFICIAIS DO SUS.`,
       model: params.model,
       highThinking: params.highThinking,
       forceDemoMode: params.forceDemoMode,
@@ -1406,15 +1434,50 @@ export class MetaMatrixOrchestrator {
       };
     }
 
+    const humanEpistemic = (state: EpistemicState): string => {
+      switch (state) {
+        case 'OBSERVADO':
+          return 'Observado em fonte oficial';
+        case 'CALCULADO':
+          return 'Calculado a partir de dados disponíveis';
+        case 'ESTIMADO':
+          return 'Estimado por método estatístico';
+        case 'CONFLITANTE':
+          return 'Divergência entre fontes';
+        case 'INSUFICIENTE':
+          return 'Informações insuficientes';
+        default:
+          return 'Não verificado';
+      }
+    };
+
+    const humanNature = (nature: DataNature): string => {
+      switch (nature) {
+        case 'REAL':
+          return 'Informações reais obtidas de fontes oficiais';
+        case 'SINTÉTICO':
+          return 'Informações simuladas exclusivamente para fins demonstrativos ou analíticos';
+        case 'HÍBRIDO':
+          return 'Combinação de informações reais e informações simuladas ou estimadas';
+        case 'IMPUTADO':
+          return 'Informações estimadas para preencher lacunas nos dados';
+        default:
+          return originTag;
+      }
+    };
+
+    const matrixHumanLabel = (id: string): string =>
+      MATRICES_MI.find((m) => m.id === id)?.name ?? id;
+
     if (format === 'html') {
       const escHtml = (s: unknown) => escapeHtmlStrict(s);
       const rowsHtml = task.cells
         .map(
           (c) =>
-            `<tr><td>${escHtml(c.matrix_id)}</td><td>${escHtml(c.variable_name)}</td><td>${escHtml(String(c.value ?? '⊥'))} ${escHtml(c.unit)}</td><td>${escHtml(c.epistemic_state)}</td><td><strong>${escHtml(c.provenance.originLabel)}</strong></td></tr>`,
+            `<tr><td>${escHtml(matrixHumanLabel(c.matrix_id))}</td><td>${escHtml(c.variable_name)}</td><td>${escHtml(c.value === null ? 'Sem dado disponível' : `${c.value} ${c.unit}`.trim())}</td><td>${escHtml(humanEpistemic(c.epistemic_state))}</td><td><strong>${escHtml(humanNature(c.data_nature))}</strong></td></tr>`,
         )
         .join('');
-      const body = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Dossiê MISUS ${escHtml(task.taskId)}</title><style>body{font-family:sans-serif;color:#25364A;max-width:960px;margin:24px auto;padding:16px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #D3DEE8;padding:8px;text-align:left;font-size:13px}th{background:#DCEBFA}.banner{background:#FFF0D3;border:1px solid #D3DEE8;padding:12px;margin:16px 0}</style></head><body><h1>Dossiê Institucional MISUS — ${escHtml(task.title)}</h1><p><strong>ID:</strong> ${escHtml(task.taskId)} | <strong>SATYA:</strong> ATIVO | <strong>release_global:</strong> false | <strong>Gate F22:</strong> ${escHtml(task.satyaReport.gateProduct)} | <strong>ED16 SHA-256:</strong> <code>${escHtml(reportPayloadDigest)}</code></p><div class="banner"><strong>NATUREZA DOS DADOS: ${escHtml(originTag)}</strong><br/>${escHtml(MANDATORY_SUS_DISCLAIMER)}</div><h2>Síntese</h2><p>${escHtml(task.aiSynthesis?.summary ?? '')}</p><h2>Células e Proveniência</h2><table><thead><tr><th>Matriz</th><th>Variável</th><th>Valor</th><th>Estado Epistêmico</th><th>Origem</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
+      const body = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><meta name="misus-report-sha256" content="${escHtml(reportPayloadDigest)}"><title>Relatório MISUS — ${escHtml(task.title)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;color:#1E293B;max-width:960px;margin:28px auto;padding:20px;line-height:1.55}h1{font-size:22px;margin-bottom:6px}h2{font-size:17px;margin-top:24px;color:#0F172A}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #CBD5E1;padding:10px;text-align:left;font-size:13px}th{background:#F1F5F9;font-weight:600}.banner{background:#FEF3C7;border:1px solid #F59E0B;border-radius:8px;padding:14px;margin:16px 0;font-size:13px}.meta{color:#475569;font-size:13px;margin-bottom:16px}</style></head><body><h1>Relatório de Análise do SUS — ${escHtml(task.title)}</h1><p class="meta"><strong>Território:</strong> ${escHtml(task.territory)} &middot; <strong>Período:</strong> ${escHtml(task.period)} &middot; <strong>Uso:</strong> Apoio analítico (exige revisão humana)</p><div class="banner"><strong>Origem das informações:</strong> ${escHtml(humanNature(task.dataNature))} (${escHtml(originTag)})<br/>${escHtml(MANDATORY_SUS_DISCLAIMER)}</div><h2>Síntese dos resultados</h2><p style="white-space:pre-line">${escHtml(task.aiSynthesis?.summary ?? '')}</p><h2>Principais informações utilizadas</h2><table><thead><tr><th>Dimensão do SUS</th><th>Indicador</th><th>Valor</th><th>Situação da informação</th><th>Origem</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
       return {
         contentType: 'text/html; charset=utf-8',
         fileName: `${taskId}_misus_report.html`,
@@ -1422,69 +1485,61 @@ export class MetaMatrixOrchestrator {
       };
     }
 
-    // Markdown default (sanitized against embedded HTML/script/event vectors)
+    // Markdown default (human-readable Brazilian Portuguese + compact governance traceability line)
     const mdLines = [
-      `# Dossiê Institucional MISUS — ${sanitizeMarkdownText(task.title)}`,
+      `# Relatório de Análise do SUS — ${sanitizeMarkdownText(task.title)}`,
       '',
-      `> **NATUREZA DOS DADOS:** ${originTag}`,
-      `> **GOVERNANÇA:** Kernel ${task.satyaReport.kernelVersion} | SATYA ATIVO | \`release_global=false\` | Gate F22 = \`${task.satyaReport.gateProduct}\` (${task.satyaReport.overallStatus}) | \`reportSha256=${reportPayloadDigest}\``,
-      `> **AVISO OBRIGATÓRIO:** ${MANDATORY_SUS_DISCLAIMER}`,
+      `> **Origem das informações:** ${humanNature(task.dataNature)} (${originTag})`,
+      `> **Aviso institucional obrigatório:** ${MANDATORY_SUS_DISCLAIMER}`,
+      `> **Condição de uso:** Resultado de apoio analítico; exige revisão humana e não substitui avaliação técnica ou decisão oficial (\`release_global=false\`).`,
       '',
-      `## 1. Identificação da Tarefa`,
-      `- **ID:** ${sanitizeMarkdownText(task.taskId)}`,
-      `- **Pergunta:** ${sanitizeMarkdownText(task.question)}`,
-      `- **Território / Período:** ${sanitizeMarkdownText(task.territory)} / ${sanitizeMarkdownText(task.period)}`,
-      `- **Rota Metamatricial:** ${task.routeId} (${task.targetMatrices.join(', ')})`,
-      `- **Modo de Execução:** ${task.mode} | **Modelo:** ${sanitizeMarkdownText(task.modelUsed)}`,
-      ...(task.executionPlan
-        ? [
-            `- **Execução Seletiva (NC20):** Executados = \`${task.executionPlan.executedModuleIds.join(', ')}\` | Dispensados = \`${task.executionPlan.skippedModuleIds.join(', ') || 'nenhum'}\` | Bloqueados = \`${task.executionPlan.blockedModuleIds.join(', ') || 'nenhum'}\``,
-          ]
-        : []),
+      `## 1. Sobre esta análise`,
+      `- **Pergunta investigada:** ${sanitizeMarkdownText(task.question)}`,
+      `- **Território analisado:** ${sanitizeMarkdownText(task.territory)}`,
+      `- **Período de referência:** ${sanitizeMarkdownText(task.period)}`,
+      `- **Dimensões analisadas:** ${task.targetMatrices.map((m) => matrixHumanLabel(m)).join('; ')}`,
       ...(task.isolationReport
         ? [
-            `- **Isolamento de Modos (NC05):** Reais = ${task.isolationReport.realCellsCount} (${task.isolationReport.realRatioPct}%) | Sintéticas = ${task.isolationReport.syntheticCellsCount} (${task.isolationReport.syntheticRatioPct}%) | Fallback sintético bloqueado = \`${String(task.isolationReport.syntheticFallbackBlocked)}\``,
+            `- **Composição das informações:** ${task.isolationReport.realCellsCount} registro(s) de fontes oficiais (${task.isolationReport.realRatioPct}%) e ${task.isolationReport.syntheticCellsCount} registro(s) simulado(s) ou estimado(s) (${task.isolationReport.syntheticRatioPct}%).`,
           ]
         : []),
       ...(task.coverageBreakdown
         ? [
-            `- **Cobertura por Chave Lógica (AUTO-21):** Real = ${task.coverageBreakdown.real_keys_count}/${task.coverageBreakdown.total_required_keys} (${task.coverageBreakdown.cobertura_real_pct}%) | Sintética = ${task.coverageBreakdown.synthetic_keys_count}/${task.coverageBreakdown.total_required_keys} (${task.coverageBreakdown.cobertura_sintetica_pct}%) | Lacunas bloqueadas = ${task.coverageBreakdown.blocked_keys_count}/${task.coverageBreakdown.total_required_keys} (${task.coverageBreakdown.lacunas_pct}%)`,
-          ]
-        : []),
-      ...(task.syntheticRun
-        ? [
-            `- **Execução Sintética Formal (NC10):** Spec \`${task.syntheticRun.spec.specId}\` (SHA-256 \`${task.syntheticRun.spec.specSha256.slice(0, 12)}\`) | Run \`${task.syntheticRun.runId}\` | Validação UNECE/ONS = \`${task.syntheticRun.validation.passed ? 'PASS' : 'FAIL'}\` | Reprodutibilidade = \`${String(task.syntheticRun.validation.reproducibilityVerified)}\``,
+            `- **Cobertura por Chave Lógica:** ${task.coverageBreakdown.real_keys_count} de ${task.coverageBreakdown.total_required_keys} itens com informações oficiais (${task.coverageBreakdown.cobertura_real_pct}%), ${task.coverageBreakdown.synthetic_keys_count} com informações simuladas (${task.coverageBreakdown.cobertura_sintetica_pct}%) e ${task.coverageBreakdown.blocked_keys_count} lacunas sem preenchimento (${task.coverageBreakdown.lacunas_pct}%).`,
           ]
         : []),
       '',
-      `## 2. Síntese Analítica`,
+      `## 2. Síntese dos resultados`,
       sanitizeMarkdownText(task.aiSynthesis?.summary ?? ''),
       '',
-      `## 3. Avaliação de Cenários e Carteira (Planos A–G)`,
+      `## 3. Alternativas analisadas`,
       ...(task.scenarios.length > 0
         ? [
-            `| Plano | Admissível | Pareto | Orçamento (MI14) | Caixa Mín. (MI15) | Piso (MI10) | Vetos |`,
+            `| Alternativa | Viabilidade | Destaque de equilíbrio | Saldo orçamentário | Caixa mínimo | Piso assistencial | Restrições ou impedimentos |`,
             `|---|---|---|---|---|---|---|`,
             ...task.scenarios.map(
               (s) =>
-                `| ${s.planId} — ${sanitizeMarkdownText(s.name)} | ${s.admissible ? 'SIM' : 'NÃO (VETADO)'} | ${s.paretoEfficient ? 'SIM' : 'NÃO'} | ${s.metrics.budgetBalance} | ${s.metrics.cashFlowMin} | ${s.metrics.careFloorDelta}% | ${sanitizeMarkdownText(s.vetos.join('; ') || 'Nenhum')} |`,
+                `| Plano ${s.planId} — ${sanitizeMarkdownText(s.name)} | ${s.admissible ? 'Viável' : 'Com impedimento'} | ${s.paretoEfficient ? 'Sim' : 'Não'} | ${s.metrics.budgetBalance} | ${s.metrics.cashFlowMin} | ${s.metrics.careFloorDelta}% | ${sanitizeMarkdownText(s.vetos.join('; ') || 'Nenhum impedimento')} |`,
             ),
           ]
-        : ['*Módulo de avaliação de carteira não executado nesta tarefa (fora do escopo seletivo ou bloqueado por ausência de planos reais).*']),
+        : ['*Nenhuma comparação de alternativas foi executada para este recorte.*']),
       '',
-      `## 4. Células de Dados e Proveniência (MI01–MI20)`,
-      `| Matriz | Variável | Valor | Estado Epistêmico | Origem / Marcação | Método |`,
-      `|---|---|---|---|---|---|`,
+      `## 4. Principais dados utilizados e origem`,
+      `| Dimensão do SUS | Indicador | Valor | Situação da informação | Origem |`,
+      `|---|---|---|---|---|`,
       ...task.cells.map(
         (c) =>
-          `| ${c.matrix_id} | ${sanitizeMarkdownText(c.variable_name)} | ${c.value ?? '⊥'} ${sanitizeMarkdownText(c.unit)} | ${c.epistemic_state} | ${c.provenance.originLabel} | ${sanitizeMarkdownText(c.provenance.methodReference)} |`,
+          `| ${sanitizeMarkdownText(matrixHumanLabel(c.matrix_id))} | ${sanitizeMarkdownText(c.variable_name)} | ${c.value === null ? 'Sem dado disponível' : `${c.value} ${sanitizeMarkdownText(c.unit)}`.trim()} | ${humanEpistemic(c.epistemic_state)} | ${humanNature(c.data_nature)} |`,
       ),
       '',
-      `## 5. Auditoria SATYA (Eixos A–L)`,
-      ...task.satyaReport.auditAxes.map((ax) => `- **Eixo ${ax.axis} (${ax.name}):** ${ax.status} — ${ax.details}`),
+      `## 5. Verificação de consistência e limitações`,
+      ...task.satyaReport.auditAxes.map(
+        (ax) =>
+          `- **${sanitizeMarkdownText(ax.name)}:** ${ax.status === 'PASS' ? 'Confirmado' : ax.status === 'FAIL' ? 'Ressalva ou impedimento identificado' : 'Não pôde ser verificado'} — ${sanitizeMarkdownText(ax.details)}`,
+      ),
       '',
       `---`,
-      `*Exportado por MISUS ReportAssembler (ED16) em ${new Date().toISOString()} · SHA-256: \`${reportPayloadDigest}\`. ${MANDATORY_SUS_DISCLAIMER}*`,
+      `*Relatório gerado pela ferramenta MISUS em ${new Date().toISOString()} · Referência de rastreabilidade: ${sanitizeMarkdownText(task.taskId)} · \`release_global=false\` · Integridade: \`${reportPayloadDigest}\`. ${MANDATORY_SUS_DISCLAIMER}*`,
     ];
 
     return {

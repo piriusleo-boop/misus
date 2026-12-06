@@ -1,13 +1,14 @@
 /**
- * MISUS — Mandatory Accessible ProvenanceTooltip (P17, §17.3 + NC10)
- * Accessible via hover, click, keyboard focus (Enter/Space/Escape), and touch.
- * Never relies solely on color: uses explicit text prefixes and geometric symbols.
- * Displays all 24 mandatory provenance fields plus the permanent SUS disclaimer.
+ * MISUS — Painel Acessível de Origem da Informação (§14)
+ * Acessível por clique, foco de teclado (Enter/Espaço/Escape) e toque.
+ * Nunca depende apenas de cor: combina símbolo, contraste e rótulo textual claro.
+ * Apresenta as 7 perguntas essenciais de origem e limitações em português natural.
  */
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Info, ShieldAlert, X } from 'lucide-react';
 import type { DataNature, ProvenanceRecord } from '../../shared/contracts/misus.ts';
-import { buildProvenance24Fields } from '../lib/provenanceFields.ts';
+import { buildHumanProvenanceSections } from '../lib/provenanceFields.ts';
+import { formatDataNatureShort, formatEpistemicStateShort } from '../lib/naturalLanguage.ts';
 
 interface ProvenanceTooltipProps {
   provenance: ProvenanceRecord;
@@ -17,14 +18,14 @@ interface ProvenanceTooltipProps {
 function getMarkerStyle(origin: DataNature): { bg: string; glyph: string } {
   switch (origin) {
     case 'SINTÉTICO':
-      return { bg: 'bg-[#FFF0D3] text-[#25364A] border-[#D3DEE8]', glyph: '▲' };
+      return { bg: 'bg-[#FFF5E0] text-[#7A4B00] border-[#E6C98B]', glyph: '◈' };
     case 'IMPUTADO':
-      return { bg: 'bg-[#EDE8F7] text-[#25364A] border-[#D3DEE8]', glyph: '◆' };
+      return { bg: 'bg-[#F3EEFA] text-[#4C2C7A] border-[#D4C5EA]', glyph: '▲' };
     case 'HÍBRIDO':
-      return { bg: 'bg-[#DCEBFA] text-[#25364A] border-[#D3DEE8]', glyph: '◈' };
+      return { bg: 'bg-[#E8F2FC] text-[#1D4E7A] border-[#BBD5EE]', glyph: '◐' };
     case 'REAL':
     default:
-      return { bg: 'bg-[#E2F1E7] text-[#25364A] border-[#D3DEE8]', glyph: '●' };
+      return { bg: 'bg-[#E7F4EC] text-[#185C37] border-[#B7DFC5]', glyph: '●' };
   }
 }
 
@@ -59,7 +60,9 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
     };
   }, [open, pinned]);
 
-  const fields = buildProvenance24Fields(provenance);
+  const sections = buildHumanProvenanceSections(provenance);
+  const shortNature = formatDataNatureShort(provenance.origin);
+  const shortEpistemic = formatEpistemicStateShort(provenance.epistemicState);
 
   return (
     <span
@@ -84,33 +87,33 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
           }
         }}
         onFocus={() => setOpen(true)}
-        className={`inline-flex max-w-full items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors hover:border-[#245784] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245784] ${style.bg}`}
-        title="Clique ou pressione Enter para inspecionar os 24 campos obrigatórios de proveniência"
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-colors hover:border-[#245784] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245784] ${style.bg}`}
+        title="Clique para saber de onde veio esta informação e quais são suas limitações"
       >
-        <span aria-hidden="true" className="font-mono text-[11px]">
+        <span aria-hidden="true" className="text-[11px]">
           {style.glyph}
         </span>
         <span className="text-left leading-tight">
-          {compact ? provenance.origin : provenance.originLabel}
+          {compact ? shortNature : `${shortNature}`}
         </span>
-        <Info className="h-3.5 w-3.5 shrink-0 text-[#245784]" aria-hidden="true" />
+        <Info className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
       </button>
 
       {open && (
         <div
           id={dialogId}
           role="dialog"
-          aria-label="ProvenanceTooltip — 24 campos obrigatórios de proveniência"
+          aria-label="Origem e confiabilidade desta informação"
           data-testid="provenance-tooltip-dialog"
-          className="fixed inset-x-4 top-10 z-50 mx-auto max-h-[86vh] w-auto max-w-3xl overflow-y-auto border border-[#D3DEE8] bg-[#FFFFFF] p-4 text-left text-xs text-[#25364A] shadow-lg sm:inset-x-auto sm:right-6"
+          className="fixed inset-x-4 top-12 z-50 mx-auto max-h-[84vh] w-auto max-w-2xl overflow-y-auto rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-5 text-left text-xs text-[#1E2F42] shadow-xl sm:inset-x-auto sm:right-6"
         >
-          <div className="mb-3 flex items-start justify-between gap-3 border-b border-[#D3DEE8] pb-2">
+          <div className="mb-3 flex items-start justify-between gap-3 border-b border-[#E3ECF3] pb-3">
             <div>
-              <div className="font-display text-sm font-semibold text-[#25364A]">
-                ProvenanceTooltip — {provenance.originLabel} ({fields.length} campos)
+              <div className="font-display text-sm font-semibold text-[#1E2F42]">
+                Origem e confiabilidade desta informação
               </div>
-              <div className="font-mono text-[11px] text-[#52657A]">
-                ID: {provenance.id} · Estado: {provenance.epistemicState} · Status: {provenance.operationalStatus}
+              <div className="mt-0.5 text-xs text-[#4F647A]">
+                {shortNature} · {shortEpistemic}
               </div>
             </div>
             <button
@@ -120,23 +123,23 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
                 setPinned(false);
                 triggerRef.current?.focus();
               }}
-              aria-label="Fechar painel de proveniência"
-              className="border border-[#D3DEE8] bg-[#F7FAFC] p-1.5 text-[#25364A] hover:bg-[#E7EDF2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245784]"
+              aria-label="Fechar detalhes da origem"
+              className="rounded-sm border border-[#D3DEE8] bg-[#F7FAFC] p-1.5 text-[#1E2F42] hover:bg-[#E7EDF2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245784]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <div className="mb-3 flex items-start gap-2 border border-[#D3DEE8] bg-[#FFF0D3] p-2.5 text-[#25364A]">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#25364A]" aria-hidden="true" />
-            <p className="text-xs font-medium leading-snug">{provenance.susDisclaimer}</p>
+          <div className="mb-4 flex items-start gap-2.5 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-[#5C3A00]">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <p className="text-xs font-medium leading-relaxed">{provenance.susDisclaimer}</p>
           </div>
 
-          <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
-            {fields.map((field) => (
-              <div key={field.key} className="border-b border-[#E7EDF2] pb-1.5">
-                <dt className="font-semibold text-[#245784]">{field.label}</dt>
-                <dd className="break-words text-[#25364A]">{field.value}</dd>
+          <dl className="space-y-3">
+            {sections.map((section) => (
+              <div key={section.key} className="border-b border-[#EDF2F7] pb-2.5 last:border-b-0 last:pb-0">
+                <dt className="font-semibold text-[#1D4E7A]">{section.question}</dt>
+                <dd className="mt-0.5 leading-relaxed text-[#25364A]">{section.answer}</dd>
               </div>
             ))}
           </dl>

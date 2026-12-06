@@ -1010,7 +1010,7 @@ export class TokenBudgetManager {
       } else if (client) {
         const config: Record<string, unknown> = {
           systemInstruction:
-            'Você opera estritamente sob o kernel soberano SATYA IA / SATYA 2.0 da MISUS (Matriz Institucional do SUS). Nunca invente números ou estatísticas ausentes do contexto, nunca oculte a natureza sintética/imputada/híbrida dos dados, preserve release_global=false, mantenha o aviso DADOS NÃO OFICIAIS DO SUS, respeite vetos não-compensatórios (AX01–AX12) e responda em português técnico conciso.',
+            'REGRA PERMANENTE DE COMUNICAÇÃO: Comunique-se sempre em português brasileiro claro, natural, direto e didático, voltado à realidade do Sistema Único de Saúde (SUS) e compreensível por qualquer pessoa, sem exigir conhecimentos de programação, inteligência artificial, estatística avançada ou engenharia de dados. Nunca utilize jargões computacionais, códigos internos de sistema (como MI01-MI20, MIS-01-MIS-16, F01-F23, AX01-AX12, SATYA, release_global, Gate F22, SHA-256, JSON, API ou pipeline), termos em inglês desnecessários ou explicações técnicas sobre a arquitetura interna do software. Nunca invente números ou estatísticas ausentes do contexto fornecido, nunca oculte quando os dados forem simulados, estimados ou combinados, respeite integralmente restrições e impedimentos das alternativas analisadas, deixe clara a necessidade de revisão humana antes de qualquer decisão e inclua o aviso de que os dados não constituem registro oficial do SUS.',
         };
 
         if (params.highThinking && selectedModel === 'gemini-4-hydrogen') {
@@ -1045,7 +1045,8 @@ export class TokenBudgetManager {
 
         if (!candidateAudit.passed) {
           const violationCodes = candidateAudit.findings.map((f) => f.code).join(', ');
-          const rejectionBanner = `[Auditoria Pós-Geração SATYA/NC08 rejeitou candidato Gemini: ${violationCodes}. Fallback determinístico aplicado.]`;
+          const rejectionBanner =
+            'Nota de verificação: o texto automático inicial não atendeu integralmente aos critérios de conferência dos dados e foi substituído por esta síntese verificada.';
           const finalFallbackSummary = `${params.deterministicFallbackText}\n\n${rejectionBanner}`;
           const checkpoint = this.createCheckpoint({
             taskId: params.taskId,

@@ -551,7 +551,7 @@ export class AutoDataOrchestrator {
 
         this.updateJob(tracked, {
           progress_pct: Math.min(88, 30 + Math.round(((i + 1) / Math.max(1, datasetIds.length)) * 55)),
-          message: `Sincronizado ${dsMeta.dataset_id} (${result.status}).`,
+          message: `Consultando informações de ${dsMeta.title}...`,
         });
       }
 
@@ -590,8 +590,8 @@ export class AutoDataOrchestrator {
         completed_at: completedAt,
         sync_report: report,
         message: tracked.controller.signal.aborted
-          ? 'Sincronização cancelada.'
-          : `Sincronização concluída: ${newlyIngestedRealCells.length} célula(s) real(is) ingerida(s) em ${outcomes.length} dataset(s) sem executar análise.`,
+          ? 'Atualização de dados interrompida antes da conclusão.'
+          : `Atualização concluída: ${newlyIngestedRealCells.length} registro(s) atualizado(s) a partir de ${outcomes.length} fonte(s) pública(s).`,
       });
 
       return { job: { ...tracked.progress }, report, reusedIdempotent: false };
@@ -663,7 +663,7 @@ export class AutoDataOrchestrator {
       this.updateJob(tracked, {
         stage: 'RESOLVING_TERRITORY',
         progress_pct: 15,
-        message: 'Resolvendo perfil analítico, dimensão territorial oficial e competência temporal...',
+        message: 'Identificando o tema, o território e o período escolhidos...',
       });
 
       const resolvedProfileId: ProfileId =
@@ -696,13 +696,13 @@ export class AutoDataOrchestrator {
 
       const effectiveQuestion =
         rawQuestion ||
-        `Diagnóstico institucional MISUS (${profileSpec?.name ?? resolvedProfileId}) para ${territory.name} na competência ${period.canonical_period}.`;
+        `Análise institucional (${profileSpec?.name ?? 'Visão integrada do SUS'}) para ${territory.name} (${period.canonical_period}).`;
 
       // 3. Compile key-level RequiredCellSpec[]
       this.updateJob(tracked, {
         stage: 'PLANNING_REQUIREMENTS',
         progress_pct: 25,
-        message: `Compilando chaves lógicas RequiredCellSpec para ${targetMatrices.join(', ')}...`,
+        message: 'Organizando as informações necessárias para a análise...',
       });
       const requiredSpecs = compileRequiredCellSpecs({
         targetMatrices,
@@ -809,7 +809,7 @@ export class AutoDataOrchestrator {
       this.updateJob(tracked, {
         stage: 'SELECTIVE_SYNTHETIC_FALLBACK',
         progress_pct: 65,
-        message: 'Resolvendo lacunas por chave lógica (real prioritário; simulação apenas em lacunas admissíveis)...',
+        message: 'Organizando os dados disponíveis e sinalizando eventuais lacunas...',
       });
 
       const priorSynthInStore = (misusDataStore.getAllByLayer().ANALYSIS_READY ?? [])
@@ -832,7 +832,7 @@ export class AutoDataOrchestrator {
       this.updateJob(tracked, {
         stage: 'RUNNING_ENGINES_AND_SATYA',
         progress_pct: 80,
-        message: 'Executando motores analíticos e auditoria SATYA / Gate F22...',
+        message: 'Calculando os resultados e verificando a consistência das informações...',
       });
 
       const { bindings, economicInput, oecdInput } = buildEngineBindingsFromCells({
@@ -889,7 +889,7 @@ export class AutoDataOrchestrator {
         completed_at: new Date().toISOString(),
         task_id: task.taskId,
         sync_report: syncReport,
-        message: `Análise ${task.taskId} concluída (${resolution.coverageBreakdown.cobertura_real_pct}% real, ${resolution.coverageBreakdown.cobertura_sintetica_pct}% sintético, ${resolution.coverageBreakdown.lacunas_pct}% lacunas).`,
+        message: 'Análise concluída. Os resultados estão prontos para consulta.',
       });
 
       return { job: { ...tracked.progress }, task, reusedIdempotent: false };
@@ -901,7 +901,7 @@ export class AutoDataOrchestrator {
           stage: 'FAILED',
           completed_at: new Date().toISOString(),
           error: msg,
-          message: `Falha na análise automatizada: ${msg}`,
+          message: 'Não foi possível concluir a análise neste momento. Verifique os dados informados e tente novamente.',
         });
       }
       throw err;

@@ -1,57 +1,42 @@
 /**
- * MISUS — Science, Institutions, Audit, Reports, Settings & Guide Pages (11–18):
- * 11. Indicadores (OCDE/JRC S01–S10 interactive workbench)
- * 12. Métodos e fórmulas (MathematicalKernel workbench + CONITEC/CIPI/TDM/MAPP/NAYA/LVCRETIVS)
- * 13. Evidências (ACCESS_RECORD, EVIDENCE_LEDGER, CLAIM_LEDGER, F23 DAG Revocation)
- * 14. Instituições ("INSTITUIÇÕES E FONTES" — 25 candidate institutions explicitly non-pactuated)
- * 15. Auditoria SATYA (Auditoria A–L, F22 Gate, live MP01–MP22 + SATYA test suite runner)
- * 16. Relatórios (Full dossier preview + Markdown, CSV, JSON, print-HTML export)
- * 17. Configurações (Token budget bounds, freshness, Gemini model routing — no API key UI, SATYA locked)
- * 18. Guia de utilização (Complete manual, glossary, counterexamples, implementation manifesto)
+ * MISUS — Páginas de Apoio Científico, Verificação, Instituições, Relatórios e Guia (§12–§14, §22)
+ *
+ * - IndicadoresPage ("Indicadores")
+ * - MetodosPage ("Como os resultados foram obtidos")
+ * - EvidenciasPage ("Informações que sustentam os resultados")
+ * - InstituicoesPage ("Instituições")
+ * - AuditoriaPage ("Verificação dos resultados" — sem exposição de suítes internas de software §22)
+ * - RelatoriosPage ("Relatórios")
+ * - GuiaPage ("Guia de utilização")
  */
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   Building2,
   Calculator,
   CheckCircle2,
   Download,
   ExternalLink,
-  FileCode2,
-  Lock,
+  FileText,
   Play,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
-  Sliders,
 } from 'lucide-react';
 import type {
   AnalysisTaskRecord,
-  CrossAuditDossierReport,
-  FinalAcceptanceReport,
   FormulaExplanation,
-  FullVerificationSuiteReport,
   OECDCompositeInput,
   OECDCompositeResult,
   ScientificMethodCatalogSummary,
-  TestSuiteGroup,
   TokenBudgetState,
-  TokenCheckpoint,
 } from '../../shared/contracts/misus.ts';
 import { MANDATORY_SUS_DISCLAIMER } from '../../shared/contracts/misus.ts';
 import {
   CANDIDATE_INSTITUTIONS,
   CANDIDATE_SUS_SOURCES,
-  LVCRETIVS_CONTROLS,
-  MAPP_RUBRIC_ITEMS,
-  NAYA_PRINCIPLES,
-  NAYA_PROTOCOL_NOTE,
-  OCDE_AGGREGATION_CATALOG,
   OCDE_CAVEATS_D,
-  OCDE_IMPUTATION_CATALOG,
   OCDE_STEPS,
-  OCDE_WEIGHTING_CATALOG,
   SECTOR_METHODS_SUMMARY,
-  SELF_INSTRUCTIONAL_GLOSSARY,
 } from '../../shared/registry/catalogs.ts';
 import {
   ContextualGuide,
@@ -61,8 +46,19 @@ import {
 import { FormulaExplainer } from '../components/FormulaExplainer.tsx';
 import { ProvenanceTooltip } from '../components/ProvenanceTooltip.tsx';
 import { misusApi } from '../lib/api.ts';
+import {
+  cleanInternalCodes,
+  formatAuditAxisHuman,
+  formatDataNatureShort,
+  formatEpistemicStateShort,
+  formatMatrixNameHuman,
+  formatPeriodHuman,
+  formatProfileNameHuman,
+  formatVerificationStatusHuman,
+  sanitizeUserError,
+} from '../lib/naturalLanguage.ts';
 
-/* ========================= 11. INDICADORES (OCDE/JRC) ========================= */
+/* ========================= INDICADORES ========================= */
 export const IndicadoresPage: React.FC = () => {
   const [normalization, setNormalization] = useState<OECDCompositeInput['normalization']>('MIN_MAX');
   const [weighting, setWeighting] = useState<OECDCompositeInput['weighting']>('PCA');
@@ -77,12 +73,12 @@ export const IndicadoresPage: React.FC = () => {
     setErrorMsg(null);
     try {
       const res = await misusApi.computeOECD({
-        units: ['Macrorregião Norte', 'Macrorregião Sul', 'Macrorregião Leste', 'Macrorregião Oeste', 'Macrorregião Centro'],
+        units: ['Região Norte (exemplo)', 'Região Sul (exemplo)', 'Região Leste (exemplo)', 'Região Oeste (exemplo)', 'Região Centro (exemplo)'],
         indicators: [
-          { id: 'COB_APS', name: 'Cobertura APS (%)', polarity: 1 },
-          { id: 'CAP_SEG', name: 'Capacidade Segura (%)', polarity: 1 },
-          { id: 'ESPERA', name: 'Tempo de Espera (dias)', polarity: -1 },
-          { id: 'ESTQ_MED', name: 'Disponibilidade Insumos (%)', polarity: 1 },
+          { id: 'COB_APS', name: 'Cobertura de Atenção Primária (%)', polarity: 1 },
+          { id: 'CAP_SEG', name: 'Capacidade segura de atendimento (%)', polarity: 1 },
+          { id: 'ESPERA', name: 'Tempo médio de espera (dias)', polarity: -1 },
+          { id: 'ESTQ_MED', name: 'Disponibilidade de medicamentos (%)', polarity: 1 },
         ],
         matrix: [
           [74.2, 81.0, 24.5, 88.0],
@@ -97,11 +93,13 @@ export const IndicadoresPage: React.FC = () => {
         imputation,
         seed: 20260401,
         dataNature: 'SINTÉTICO',
-        sourceNote: 'Fixture delimitada OCDE/JRC com 2 células ausentes para demonstração de imputação e sensibilidade',
+        sourceNote: 'Exemplo demonstrativo com dados simulados e duas lacunas para ilustrar o cálculo comparativo de indicadores',
       });
       setResult(res);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao calcular indicador composto OCDE/JRC.');
+      setErrorMsg(
+        sanitizeUserError(err, 'Não foi possível calcular o indicador comparativo neste momento.'),
+      );
     } finally {
       setLoading(false);
     }
@@ -110,64 +108,62 @@ export const IndicadoresPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="Indicadores Compostos — Metodologia OCDE/JRC (Etapas S01–S10)"
-        purpose="Executa imputação (incluindo Imputação Múltipla com regras de Rubin), Alfa de Cronbach, PCA, normalização, agregação linear/geométrica/MCA Condorcet e análise de sensibilidade."
+        title="Indicadores síntese comparativos"
+        purpose="Combina vários indicadores de saúde (como cobertura, capacidade de atendimento, tempo de espera e acesso a medicamentos) em uma nota comparativa transparente, mostrando como o método escolhido afeta a classificação."
         howToUse={[
-          'Configure método de imputação (S03), normalização (S05), ponderação (S06) e agregação (A03, A04 ou A05).',
-          'Teste Agregação Geométrica com Min-Max para verificar o acionamento automático da ressalva D05 (domínio x > 0).',
-          'Clique em Calcular Indicador Composto OCDE/JRC e inspecione o ProvenanceTooltip (24 campos) e as fórmulas detalhadas.',
+          'Escolha como lidar com dados ausentes, como colocar os indicadores na mesma escala e como atribuir pesos.',
+          'Clique em Calcular indicador comparativo para ver a pontuação, a sensibilidade da classificação e o passo a passo do cálculo.',
         ]}
-        expectedOutput="Tabela comparativa Linear × Geométrica × Condorcet com desvio de posto (S07), resumo Rubin MI (M=5) e ProvenanceTooltip."
-        caution="Matriz de demonstração marcada explicitamente como SINTÉTICO; colunas com variância ou amplitude nula bloqueiam Z-Score/Min-Max sem divisão por zero."
+        caution="Este simulador utiliza um conjunto de exemplo com informações simuladas para demonstrar o método de cálculo."
       />
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div>
-            <label className="mb-1 block text-xs font-semibold">S03 · Imputação</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Tratamento de dados ausentes</label>
             <select
               value={imputation}
               onChange={(e) => setImputation(e.target.value as OECDCompositeInput['imputation'])}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-2 text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-2 text-xs text-[#1E2F42]"
             >
-              <option value="MULTIPLE_IMPUTATION">IMP09 — Imputação Múltipla (Rubin)</option>
-              <option value="HOT_DECK">IMP01 — Hot Deck (doador próximo)</option>
-              <option value="MEAN">IMP04 — Média incondicional (D15)</option>
-              <option value="NONE">IMP00 — Sem imputação</option>
+              <option value="MULTIPLE_IMPUTATION">Estimativa múltipla com incerteza (recomendado)</option>
+              <option value="HOT_DECK">Uso de unidade semelhante como referência</option>
+              <option value="MEAN">Substituição pela média simples</option>
+              <option value="NONE">Manter sem preenchimento</option>
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">S05 · Normalização</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Padronização da escala</label>
             <select
               value={normalization}
               onChange={(e) => setNormalization(e.target.value as OECDCompositeInput['normalization'])}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-2 text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-2 text-xs text-[#1E2F42]"
             >
-              <option value="MIN_MAX">Min-Max [0, 1]</option>
-              <option value="Z_SCORE">Z-Score (padronização)</option>
+              <option value="MIN_MAX">Escala proporcional de 0 a 1</option>
+              <option value="Z_SCORE">Desvio em relação à média</option>
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">S06 · Ponderação</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Peso dos indicadores</label>
             <select
               value={weighting}
               onChange={(e) => setWeighting(e.target.value as OECDCompositeInput['weighting'])}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-2 text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-2 text-xs text-[#1E2F42]"
             >
-              <option value="PCA">W02 — PCA (cargas 1º componente)</option>
-              <option value="EQUAL">W01 — Ponderação igual (EW)</option>
+              <option value="PCA">Pesos derivados da relação entre indicadores</option>
+              <option value="EQUAL">Peso igual para todos os indicadores</option>
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">S06 · Agregação</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Forma de combinação</label>
             <select
               value={aggregation}
               onChange={(e) => setAggregation(e.target.value as OECDCompositeInput['aggregation'])}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-2 text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-2 text-xs text-[#1E2F42]"
             >
-              <option value="LINEAR">A03 — Linear ponderada (LIN)</option>
-              <option value="GEOMETRIC">A04 — Geométrica (GME, exige x &gt; 0)</option>
-              <option value="MCA_CONDORCET">A05 — Condorcet–Kemeny (MCA não compens.)</option>
+              <option value="LINEAR">Média ponderada linear</option>
+              <option value="GEOMETRIC">Média geométrica (exige valores positivos)</option>
+              <option value="MCA_CONDORCET">Comparação direta sem compensação</option>
             </select>
           </div>
         </div>
@@ -177,14 +173,14 @@ export const IndicadoresPage: React.FC = () => {
             type="button"
             onClick={handleCompute}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b]"
+            className="inline-flex items-center gap-1.5 rounded-sm bg-[#1D4E7A] px-4 py-2 text-xs font-semibold text-[#FFFFFF] hover:bg-[#163D61]"
           >
-            <Play className="h-4 w-4" /> {loading ? 'Calculando...' : 'Calcular Indicador Composto OCDE/JRC'}
+            <Play className="h-4 w-4" /> {loading ? 'Calculando...' : 'Calcular indicador comparativo'}
           </button>
         </div>
 
         {errorMsg && (
-          <div className="mt-4 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+          <div className="mt-4 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs font-medium text-[#7A4B00]">
             {errorMsg}
           </div>
         )}
@@ -192,10 +188,9 @@ export const IndicadoresPage: React.FC = () => {
         {!result && (
           <div className="mt-5 border-t border-[#E7EDF2] pt-4">
             <HonestEmptyState
-              title="Nenhum indicador composto OCDE/JRC calculado nesta sessão"
-              description="Os escores S01–S10 (Rubin MI, Cronbach α, PCA, Linear/Geométrica/MCA Condorcet e sensibilidade de postos) permanecem não avaliados até você clicar em Calcular Indicador Composto OCDE/JRC."
-              reason="UNASSESSED · ZERO_AUTOEXECUTION"
-              actionLabel={loading ? 'Calculando...' : 'Calcular Indicador Composto agora'}
+              title="Nenhum indicador comparativo calculado ainda"
+              description="Escolha as opções desejadas acima e clique em Calcular indicador comparativo para ver o resultado de demonstração e o detalhamento do cálculo."
+              actionLabel={loading ? 'Calculando...' : 'Calcular agora'}
               onAction={handleCompute}
             />
           </div>
@@ -203,25 +198,21 @@ export const IndicadoresPage: React.FC = () => {
 
         {result && (
           <div className="mt-5 space-y-4 border-t border-[#E7EDF2] pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="font-mono text-xs text-[#25364A]">
-                Cronbach α = <strong>{result.cronbachAlpha ?? 'N/A'}</strong> · Ausentes: {result.missingCellsCount}/{result.totalCellsCount} · Pesos: [{result.weightsUsed.map((w) => w.toFixed(3)).join(', ')}]
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#25364A]">
+              <div>
+                Consistência interna entre indicadores:{' '}
+                <strong>{result.cronbachAlpha !== null ? result.cronbachAlpha.toLocaleString('pt-BR') : 'Não aplicável'}</strong>{' '}
+                · Valores ausentes tratados: {result.missingCellsCount} de {result.totalCellsCount}
               </div>
               <ProvenanceTooltip provenance={result.provenance} />
             </div>
 
-            {result.rubinSummary && (
-              <div className="border border-[#D3DEE8] bg-[#EDE8F7] p-3 font-mono text-xs text-[#25364A]">
-                <strong>Regras de Rubin (IMP09, M={result.rubinSummary.m}):</strong> θ̄ = {result.rubinSummary.pooledMean} · Ū = {result.rubinSummary.withinVarianceU} · B = {result.rubinSummary.betweenVarianceB} · Variância Total T = {result.rubinSummary.totalVarianceT} · FMI = {(result.rubinSummary.fractionMissingInfo * 100).toFixed(1)}%
-              </div>
-            )}
-
             {result.caveatsTriggered.length > 0 && (
-              <div className="border border-[#D3DEE8] bg-[#FFF0D3] p-3 text-xs text-[#25364A]">
-                <div className="font-semibold">Ressalvas Metodológicas Acionadas (OCDE D01–D15):</div>
-                <ul className="mt-1 list-disc pl-4">
+              <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs text-[#5C3A00]">
+                <div className="font-semibold">Ressalvas importantes sobre este cálculo:</div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
                   {result.caveatsTriggered.map((c, i) => (
-                    <li key={i}>{c}</li>
+                    <li key={i}>{cleanInternalCodes(c)}</li>
                   ))}
                 </ul>
               </div>
@@ -230,28 +221,32 @@ export const IndicadoresPage: React.FC = () => {
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                    <th className="px-2.5 py-2">Unidade</th>
-                    <th className="px-2.5 py-2 text-right">Escore Primário</th>
-                    <th className="px-2.5 py-2 text-right">Posto</th>
-                    <th className="px-2.5 py-2 text-right">Linear (A03)</th>
-                    <th className="px-2.5 py-2 text-right">Geométrica (A04)</th>
-                    <th className="px-2.5 py-2 text-right">MCA Condorcet (A05)</th>
-                    <th className="px-2.5 py-2 text-right">Δ Posto (S07)</th>
-                    <th className="px-2.5 py-2">Proveniência</th>
+                  <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                    <th className="px-3 py-2 font-semibold">Território de exemplo</th>
+                    <th className="px-3 py-2 text-right font-semibold">Pontuação principal</th>
+                    <th className="px-3 py-2 text-right font-semibold">Posição</th>
+                    <th className="px-3 py-2 text-right font-semibold">Média linear</th>
+                    <th className="px-3 py-2 text-right font-semibold">Média geométrica</th>
+                    <th className="px-3 py-2 text-right font-semibold">Variação de posição</th>
+                    <th className="px-3 py-2 font-semibold">Origem</th>
                   </tr>
                 </thead>
                 <tbody>
                   {result.scores.map((s) => (
-                    <tr key={s.unit} className="border-b border-[#E7EDF2]">
-                      <td className="px-2.5 py-2 font-medium text-[#25364A]">{s.unit}</td>
-                      <td className="px-2.5 py-2 text-right font-mono font-semibold tabular-nums">{s.score ?? 'BLOQUEADO'}</td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">{s.rank ?? '—'}</td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">{s.linearScore ?? '—'}</td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">{s.geometricScore ?? 'BLOQ (D05)'}</td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">{s.mcaScore ?? '—'}</td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">{s.rankShiftSensitivity}</td>
-                      <td className="px-2.5 py-2">
+                    <tr key={s.unit} className="border-b border-[#EDF2F7]">
+                      <td className="px-3 py-2.5 font-medium text-[#1E2F42]">{s.unit}</td>
+                      <td className="px-3 py-2.5 text-right font-semibold tabular-nums">
+                        {s.score !== null ? s.score.toLocaleString('pt-BR', { maximumFractionDigits: 3 }) : 'Indisponível'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{s.rank ? `${s.rank}º` : '—'}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">
+                        {s.linearScore !== null ? s.linearScore.toLocaleString('pt-BR', { maximumFractionDigits: 3 }) : '—'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">
+                        {s.geometricScore !== null ? s.geometricScore.toLocaleString('pt-BR', { maximumFractionDigits: 3 }) : 'Não aplicável'}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{s.rankShiftSensitivity}</td>
+                      <td className="px-3 py-2.5">
                         <ProvenanceTooltip provenance={s.provenance} compact />
                       </td>
                     </tr>
@@ -261,9 +256,9 @@ export const IndicadoresPage: React.FC = () => {
             </div>
 
             <InstitutionalBarChart
-              title="Comparativo de Escores Compostos OCDE/JRC"
-              unit="escala normalizada"
-              originNotice={result.provenance.originLabel}
+              title="Comparativo visual das pontuações calculadas"
+              unit="escala comparativa padronizada"
+              originNotice={formatDataNatureShort(result.provenance.origin)}
               data={result.scores.map((s) => ({
                 label: s.unit,
                 value: s.score ?? 0,
@@ -279,25 +274,28 @@ export const IndicadoresPage: React.FC = () => {
       </section>
 
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4 text-xs">
-          <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">Etapas S01–S10 & Catálogos IMP/W/A</h3>
+        <div className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-4 text-xs">
+          <h3 className="mb-2 font-display text-sm font-semibold text-[#1E2F42]">
+            Etapas seguidas na construção de indicadores compostos
+          </h3>
           <div className="max-h-60 space-y-1.5 overflow-y-auto">
-            {OCDE_STEPS.map((st) => (
-              <div key={st.id} className="border-b border-[#E7EDF2] pb-1">
-                <span className="font-mono font-semibold text-[#245784]">{st.id} · {st.name}:</span> {st.summary}
+            {OCDE_STEPS.map((st, idx) => (
+              <div key={st.id} className="border-b border-[#EDF2F7] pb-1.5 last:border-b-0">
+                <span className="font-semibold text-[#1D4E7A]">{idx + 1}. {st.name}:</span>{' '}
+                <span className="text-[#25364A]">{cleanInternalCodes(st.summary)}</span>
               </div>
             ))}
           </div>
-          <div className="mt-2 font-mono text-[11px] text-[#52657A]">
-            Imputação: {OCDE_IMPUTATION_CATALOG.map((i) => i.id).join(', ')} · Pesos: {OCDE_WEIGHTING_CATALOG.map((w) => w.id).join(', ')} · Agregação: {OCDE_AGGREGATION_CATALOG.map((a) => a.id).join(', ')}
-          </div>
         </div>
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4 text-xs">
-          <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">Ressalvas Documentais OCDE/JRC (D01–D15)</h3>
+        <div className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-4 text-xs">
+          <h3 className="mb-2 font-display text-sm font-semibold text-[#1E2F42]">
+            Cuidados metodológicos observados
+          </h3>
           <div className="max-h-60 space-y-1.5 overflow-y-auto">
-            {OCDE_CAVEATS_D.map((d) => (
-              <div key={d.id} className="border-b border-[#E7EDF2] pb-1">
-                <span className="font-mono font-semibold text-[#245784]">{d.id}:</span> {d.note}
+            {OCDE_CAVEATS_D.map((d, idx) => (
+              <div key={d.id} className="border-b border-[#EDF2F7] pb-1.5 last:border-b-0">
+                <span className="font-semibold text-[#1D4E7A]">Cuidado {idx + 1}:</span>{' '}
+                <span className="text-[#25364A]">{cleanInternalCodes(d.note)}</span>
               </div>
             ))}
           </div>
@@ -307,7 +305,7 @@ export const IndicadoresPage: React.FC = () => {
   );
 };
 
-/* ========================= 12. MÉTODOS E FÓRMULAS ========================= */
+/* ========================= COMO OS RESULTADOS FORAM OBTIDOS ========================= */
 export const MetodosPage: React.FC = () => {
   const [deltaE, setDeltaE] = useState(0);
   const [deltaC, setDeltaC] = useState(180000);
@@ -321,9 +319,7 @@ export const MetodosPage: React.FC = () => {
     misusApi
       .getMethodCatalog()
       .then((res) => setCatalogInfo(res))
-      .catch(() => {
-        /* Read-only catalog failure stays isolated from interactive workbench */
-      });
+      .catch(() => {});
   }, []);
 
   const runMathTool = async (kind: 'ECONOMIC' | 'DET' | 'COMB' | 'TERNARY' | 'CALCULUS') => {
@@ -374,93 +370,115 @@ export const MetodosPage: React.FC = () => {
         setFormulasOut([res.explanation as FormulaExplanation]);
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro de cálculo.');
+      setErrorMsg(sanitizeUserError(err, 'Não foi possível executar este cálculo demonstrativo.'));
     }
   };
 
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="Bancada MathematicalKernel (ED11) e Protocolos Epistemológicos e Setoriais"
-        purpose="Permite testar interativamente fórmulas econômicas do SUS (incluindo bloqueio MP08 para ΔE=0), determinantes Bareiss×Leibniz, combinatória exata, lógica ternária {1,0,⊥} e quadratura com cota de erro."
+        title="Como os resultados foram obtidos"
+        purpose="Permite testar e compreender, passo a passo, os principais cálculos econômicos, estatísticos e lógicos usados nas análises do SUS."
         howToUse={[
-          'Mantenha ΔE = 0 e clique em Avaliar Economia SUS para verificar o bloqueio de divisão por zero na RCEI.',
-          'Teste Bareiss × Leibniz, Combinatória C(20,3), Lógica Ternária e Cálculo Numérico.',
-          'Consulte os catálogos NAYA B1–B7, LVCRETIVS M01–M15, CONITEC, CIPI, TDM e MAPP (com lacunas preservadas).',
+          'Ajuste os valores de exemplo ou clique diretamente em um dos cálculos abaixo.',
+          'Observe o passo a passo, as unidades utilizadas e as limitações de cada método.',
         ]}
       />
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <h2 className="mb-3 flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
-          <Calculator className="h-4 w-4 text-[#245784]" /> Bancada Interativa do MathematicalKernel (ED11)
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+        <h2 className="mb-3 flex items-center gap-2 font-display text-base font-semibold text-[#1E2F42]">
+          <Calculator className="h-4 w-4 text-[#1D4E7A]" /> Demonstração interativa dos cálculos
         </h2>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
           <div>
-            <label className="mb-1 block text-xs font-semibold">ΔC (R$)</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Diferença de custo (R$)</label>
             <input
               type="number"
               value={deltaC}
               onChange={(e) => setDeltaC(Number(e.target.value))}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1.5 font-mono text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1.5 text-xs tabular-nums"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">ΔE (QALY — 0 aciona bloqueio MP08)</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Ganho em saúde (0 bloqueia divisão)</label>
             <input
               type="number"
               step="0.5"
               value={deltaE}
               onChange={(e) => setDeltaE(Number(e.target.value))}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1.5 font-mono text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1.5 text-xs tabular-nums"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Combinatória n</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Total de itens (n)</label>
             <input
               type="number"
               value={combN}
               onChange={(e) => setCombN(Number(e.target.value))}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1.5 font-mono text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1.5 text-xs tabular-nums"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Combinatória k</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Tamanho do grupo (k)</label>
             <input
               type="number"
               value={combK}
               onChange={(e) => setCombK(Number(e.target.value))}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1.5 font-mono text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1.5 text-xs tabular-nums"
             />
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" onClick={() => runMathTool('ECONOMIC')} className="border border-[#245784] bg-[#245784] px-3 py-1.5 text-xs font-semibold text-white">
-            Avaliar Economia SUS (RCEI/BML/Caixa)
+        <div className="mt-3.5 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => runMathTool('ECONOMIC')}
+            className="rounded-sm bg-[#1D4E7A] px-3.5 py-1.5 text-xs font-semibold text-[#FFFFFF] hover:bg-[#163D61]"
+          >
+            Avaliação econômica em saúde
           </button>
-          <button type="button" onClick={() => runMathTool('DET')} className="border border-[#D3DEE8] bg-[#DCEBFA] px-3 py-1.5 text-xs font-semibold text-[#25364A]">
-            Reconciliar Bareiss × Leibniz
+          <button
+            type="button"
+            onClick={() => runMathTool('DET')}
+            className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-1.5 text-xs font-semibold text-[#1E2F42] hover:bg-[#E8F2FC]"
+          >
+            Conferência exata de matrizes
           </button>
-          <button type="button" onClick={() => runMathTool('COMB')} className="border border-[#D3DEE8] bg-[#E2F1E7] px-3 py-1.5 text-xs font-semibold text-[#25364A]">
-            Combinatória Exata C(n,k)
+          <button
+            type="button"
+            onClick={() => runMathTool('COMB')}
+            className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-1.5 text-xs font-semibold text-[#1E2F42] hover:bg-[#E8F2FC]"
+          >
+            Combinações exatas
           </button>
-          <button type="button" onClick={() => runMathTool('TERNARY')} className="border border-[#D3DEE8] bg-[#EDE8F7] px-3 py-1.5 text-xs font-semibold text-[#25364A]">
-            Lógica Ternária &#123;1,0,⊥&#125;
+          <button
+            type="button"
+            onClick={() => runMathTool('TERNARY')}
+            className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-1.5 text-xs font-semibold text-[#1E2F42] hover:bg-[#E8F2FC]"
+          >
+            Tratamento de dados ausentes
           </button>
-          <button type="button" onClick={() => runMathTool('CALCULUS')} className="border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-1.5 text-xs font-semibold text-[#25364A]">
-            Diferença Central & Simpson
+          <button
+            type="button"
+            onClick={() => runMathTool('CALCULUS')}
+            className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-1.5 text-xs font-semibold text-[#1E2F42] hover:bg-[#E8F2FC]"
+          >
+            Variação e acumulação numérica
           </button>
         </div>
 
-        {errorMsg && <div className="mt-3 border border-[#D3DEE8] bg-[#FFF0D3] p-2.5 text-xs">{errorMsg}</div>}
+        {errorMsg && (
+          <div className="mt-3 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs text-[#7A4B00]">
+            {errorMsg}
+          </div>
+        )}
 
         <div className="mt-4 space-y-3">
           {formulasOut.length === 0 ? (
             <HonestEmptyState
-              title="Nenhuma fórmula executada ainda na bancada ED11"
-              description="Escolha uma das cinco operações matemáticas acima (Economia SUS, Bareiss × Leibniz, Combinatória Exata C(n,k), Lógica Ternária {1,0,⊥} ou Cálculo Numérico) para visualizar passos exatos e bloqueios de domínio."
-              reason="AWAITING_USER_EXECUTION"
+              title="Nenhum cálculo demonstrativo selecionado"
+              description="Escolha um dos botões acima para ver o passo a passo completo, os valores usados e os limites de cada cálculo."
             />
           ) : (
             formulasOut.map((f) => <FormulaExplainer key={f.formulaId} formula={f} />)
@@ -468,114 +486,57 @@ export const MetodosPage: React.FC = () => {
         </div>
       </section>
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5 text-xs">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="font-display text-sm font-semibold text-[#25364A]">
-              Catálogo Científico e Institucional (NC19 — Separação Estrita TESTADO vs CATALOGADO)
-            </h3>
-            <p className="text-[#52657A]">
-              Classificação auditável separando estritamente métodos com implementador executável e teste verificado daqueles apenas catalogados ou bloqueados por lacuna no corpus.
-            </p>
-          </div>
-          {catalogInfo && (
-            <div className="flex flex-wrap gap-2 font-mono text-[11px]">
-              <span className="border border-[#D3DEE8] bg-[#E2F1E7] px-2.5 py-1 text-[#166534]">
-                TESTADO: {catalogInfo.executableCount}/{catalogInfo.totalMethods} ({catalogInfo.executableRatioPct}%)
-              </span>
-              <span className="border border-[#D3DEE8] bg-[#DCEBFA] px-2.5 py-1 text-[#245784]">
-                CATALOGADO: {catalogInfo.catalogOnlyCount}
-              </span>
-              <span className="border border-[#D3DEE8] bg-[#FFF0D3] px-2.5 py-1 text-[#92400E]">
-                BLOQUEADO LACUNA: {catalogInfo.blockedByCorpusGapCount}
-              </span>
-            </div>
-          )}
-        </div>
-
-        {!catalogInfo ? (
-          <HonestEmptyState
-            title="Catálogo científico aguardando consulta somente-leitura"
-            description="Quando conectado ao servidor local, exibe todos os métodos classificados entre IMPLEMENTADO_E_TESTADO, CATALOGADO e BLOQUEADO_LACUNA_CORPUS."
-            reason="READ_ONLY_STATUS"
-          />
-        ) : (
-          <div className="max-h-64 overflow-y-auto border border-[#E7EDF2]">
+      {catalogInfo && (
+        <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5 text-xs">
+          <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
+            Referências metodológicas utilizadas na ferramenta
+          </h3>
+          <p className="mb-3 text-[#52657A]">
+            Separa claramente os métodos disponíveis para execução direta daqueles registrados apenas como referência de leitura.
+          </p>
+          <div className="max-h-64 overflow-y-auto rounded-sm border border-[#E7EDF2]">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                  <th className="px-2.5 py-1.5">ID</th>
-                  <th className="px-2.5 py-1.5">Nome / Família</th>
-                  <th className="px-2.5 py-1.5">Status NC19</th>
-                  <th className="px-2.5 py-1.5">Implementação / Ressalva</th>
+                <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                  <th className="px-3 py-2 font-semibold">Método</th>
+                  <th className="px-3 py-2 font-semibold">Disponibilidade</th>
+                  <th className="px-3 py-2 font-semibold">Observação</th>
                 </tr>
               </thead>
               <tbody>
                 {catalogInfo.methods.map((m) => (
-                  <tr key={m.methodId} className="border-b border-[#E7EDF2]">
-                    <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold text-[#245784]">{m.methodId}</td>
-                    <td className="px-2.5 py-1.5 font-medium text-[#25364A]">
-                      {m.name} <span className="font-mono text-[10px] text-[#52657A]">({m.namespace} · {m.domain})</span>
-                    </td>
-                    <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] font-semibold">
+                  <tr key={m.methodId} className="border-b border-[#EDF2F7]">
+                    <td className="px-3 py-2 font-medium text-[#1E2F42]">{cleanInternalCodes(m.name)}</td>
+                    <td className="whitespace-nowrap px-3 py-2 font-medium">
                       {m.maturity === 'TESTADO' ? (
-                        <span className="text-[#166534]">● TESTADO</span>
+                        <span className="text-[#185C37]">● Disponível para cálculo</span>
                       ) : m.maturity === 'BLOQUEADO_LACUNA_CORPUS' ? (
-                        <span className="text-[#9A3412]">■ BLOQUEADO_LACUNA_CORPUS</span>
+                        <span className="text-[#7A4B00]">◌ Indisponível por falta de especificação</span>
                       ) : (
-                        <span className="text-[#245784]">◆ {m.maturity}</span>
+                        <span className="text-[#1D4E7A]">◆ Referência metodológica</span>
                       )}
                     </td>
-                    <td className="px-2.5 py-1.5 text-[#52657A]">{m.blockingNote || m.corpusReference}</td>
+                    <td className="px-3 py-2 text-[#52657A]">{cleanInternalCodes(m.blockingNote || m.corpusReference)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4 text-xs">
-          <h3 className="mb-1.5 font-display text-sm font-semibold text-[#25364A]">NAYA (B1–B7)</h3>
-          <p className="mb-2 border border-[#D3DEE8] bg-[#FFF0D3] p-2 font-medium">{NAYA_PROTOCOL_NOTE}</p>
-          <div className="space-y-1.5">
-            {NAYA_PRINCIPLES.map((n) => (
-              <div key={n.id} className="border-b border-[#E7EDF2] pb-1">
-                <span className="font-mono font-semibold text-[#245784]">{n.id} · {n.name}:</span> {n.rule}
-              </div>
-            ))}
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5 text-xs">
+        <h3 className="mb-2 font-display text-sm font-semibold text-[#1E2F42]">
+          Referências de avaliação em saúde pública
+        </h3>
+        <div className="space-y-2 leading-relaxed text-[#25364A]">
+          <div>
+            <strong>Avaliação de tecnologias em saúde (CONITEC):</strong>{' '}
+            {cleanInternalCodes(`${SECTOR_METHODS_SUMMARY.CONITEC.protocolCount}; ${SECTOR_METHODS_SUMMARY.CONITEC.decisionCount}; ${SECTOR_METHODS_SUMMARY.CONITEC.economicCount}`)}
           </div>
-        </div>
-
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4 text-xs">
-          <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">LVCRETIVS (M01–M15)</h3>
-          <div className="max-h-72 space-y-1.5 overflow-y-auto">
-            {LVCRETIVS_CONTROLS.map((m) => (
-              <div key={m.id} className="border-b border-[#E7EDF2] pb-1">
-                <span className="font-mono font-semibold text-[#245784]">{m.id} · {m.name}:</span> {m.focus}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4 text-xs">
-          <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">CONITEC, CIPI e TDM</h3>
-          <div className="space-y-2">
-            <div><strong>CONITEC:</strong> {SECTOR_METHODS_SUMMARY.CONITEC.protocolCount}; {SECTOR_METHODS_SUMMARY.CONITEC.decisionCount}; {SECTOR_METHODS_SUMMARY.CONITEC.economicCount}</div>
-            <div><strong>CIPI:</strong> {SECTOR_METHODS_SUMMARY.CIPI.principles}; {SECTOR_METHODS_SUMMARY.CIPI.methods}; {SECTOR_METHODS_SUMMARY.CIPI.factors}</div>
-            <div><strong>TDM:</strong> {SECTOR_METHODS_SUMMARY.TDM.join(' → ')}</div>
-          </div>
-        </div>
-
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4 text-xs">
-          <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">MAPP-01..MAPP-10 (Lacunas Preservadas)</h3>
-          <div className="max-h-56 space-y-1.5 overflow-y-auto">
-            {MAPP_RUBRIC_ITEMS.map((m) => (
-              <div key={m.id} className="border-b border-[#E7EDF2] pb-1">
-                <span className="font-mono font-semibold text-[#245784]">{m.id}</span> [{m.status}] — {m.title}: {m.gapNote}
-              </div>
-            ))}
+          <div>
+            <strong>Análise de impacto regulatório e econômico:</strong>{' '}
+            {cleanInternalCodes(`${SECTOR_METHODS_SUMMARY.CIPI.principles}; ${SECTOR_METHODS_SUMMARY.CIPI.methods}`)}
           </div>
         </div>
       </section>
@@ -583,7 +544,7 @@ export const MetodosPage: React.FC = () => {
   );
 };
 
-/* ========================= 13. EVIDÊNCIAS & REVOGAÇÃO F23 ========================= */
+/* ========================= INFORMAÇÕES QUE SUSTENTAM OS RESULTADOS ========================= */
 export const EvidenciasPage: React.FC<{
   latestTask: AnalysisTaskRecord | null;
   onTaskUpdated: (taskId: string) => void;
@@ -600,14 +561,14 @@ export const EvidenciasPage: React.FC<{
       const res = await misusApi.revokeInTask(
         latestTask.taskId,
         rootId,
-        'Simulação de revogação F23 pelo usuário para testar invalidação transitiva no DAG',
+        'Informação marcada como invalidada pelo usuário para revisão dos resultados dependentes',
       );
       setRevocationMsg(
-        `Revogação F23 (${res.revocationId}) sobre ${rootId}: ${res.revokedNodeIds.length} nó(s) no DAG invalidados [evidências=${res.revokedEvidenceIds.length}, células=${res.revokedCellIds.length}, operações=${res.revokedOperationIds.length}, matrizes=${res.revokedMatrixIds.length}, claims=${res.revokedClaimIds.length}, indicadores=${res.revokedIndicatorIds.length}, sínteses=${res.revokedSynthesisIds.length}, relatórios=${res.revokedReportIds.length}]. Exportação bloqueada=${res.exportBlocked ? 'SIM' : 'NÃO'}. Gate F22 = ${res.updatedSatyaReport.gateProduct} (${res.updatedSatyaReport.overallStatus}).`,
+        `A informação foi invalidada e ${res.revokedNodeIds.length} item(ns) dependente(s) nesta análise foram automaticamente sinalizados para revisão. A exportação de relatórios desta análise fica temporariamente suspensa até nova análise.`,
       );
       onTaskUpdated(latestTask.taskId);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao executar revogação F23.');
+      setErrorMsg(sanitizeUserError(err, 'Não foi possível invalidar esta informação no momento.'));
     } finally {
       setLoading(false);
     }
@@ -616,76 +577,94 @@ export const EvidenciasPage: React.FC<{
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="Evidências, Admissibilidade Adm(e,c) e Revogação em Cascata F23"
-        purpose="Exibe ACCESS_RECORD, EVIDENCE_LEDGER e CLAIM_LEDGER vinculados à análise e permite acionar revogação versionada no DAG (F23)."
+        title="Informações que sustentam os resultados"
+        purpose="Mostra quais registros e conclusões sustentam a análise atual e permite sinalizar uma informação como inválida para ver automaticamente o que depende dela."
         howToUse={[
-          'Execute uma tarefa em Nova análise para popular os registros de evidência e claims.',
-          'Clique em Revogar evidência (F23) para verificar a invalidação imediata de todos os descendentes dependentes.',
+          'Realize uma análise na tela inicial para visualizar as informações que sustentam os resultados.',
+          'Caso identifique algum dado incorreto ou desatualizado, utilize o botão Invalidar informação para sinalizar todos os resultados dependentes.',
         ]}
-        expectedOutput="Lista de evidências e claims vinculados com cálculo Adm(e,c) de 8 fatores e impacto transitivo F23."
       />
 
       {!latestTask ? (
         <HonestEmptyState
-          title="Nenhuma evidência ou claim registrado nesta sessão"
-          description="Crie uma análise em Nova análise para popular ACCESS_RECORD, EVIDENCE_LEDGER, CLAIM_LEDGER e habilitar testes interativos de revogação transitiva no grafo DAG (F23)."
-          reason="NO_TASK_EXECUTED_IN_SESSION"
+          title="Nenhuma informação registrada nesta sessão"
+          description="Realize uma análise para visualizar os registros que sustentam cada conclusão e acompanhar eventuais revisões."
         />
       ) : (
         <div className="space-y-4">
           {errorMsg && (
-            <div className="border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+            <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs font-medium text-[#7A4B00]">
               {errorMsg}
             </div>
           )}
           {revocationMsg && (
-            <div className="border border-[#D3DEE8] bg-[#FFF0D3] p-3 text-xs font-medium text-[#25364A]">
+            <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs font-medium text-[#5C3A00]">
               {revocationMsg}
             </div>
           )}
 
-          <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-            <h2 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-              EVIDENCE_LEDGER — Tarefa {latestTask.taskId}
+          <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+            <h2 className="mb-3 font-display text-sm font-semibold text-[#1E2F42]">
+              Registros utilizados — {formatProfileNameHuman(latestTask.profileId, latestTask.title)} ({latestTask.territory})
             </h2>
-            <div className="space-y-2 text-xs">
-              {latestTask.evidences.map((ev) => (
-                <div key={ev.evidenceId} className="flex flex-wrap items-center justify-between gap-2 border border-[#E7EDF2] bg-[#F7FAFC] p-3">
-                  <div>
-                    <div className="font-mono font-semibold text-[#245784]">
-                      {ev.evidenceId} (v{ev.version}) · {ev.revoked ? 'REVOGADA (F23)' : 'ATIVA'} · {ev.epistemicState}
+            <div className="space-y-2.5 text-xs">
+              {latestTask.evidences.map((ev, idx) => (
+                <div
+                  key={ev.evidenceId}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-[#1E2F42]">
+                      Registro {idx + 1} ·{' '}
+                      <span className={ev.revoked ? 'text-[#9A3412]' : 'text-[#185C37]'}>
+                        {ev.revoked ? 'Invalidado para revisão' : 'Ativo'}
+                      </span>{' '}
+                      · <span className="text-[#4F647A]">{formatEpistemicStateShort(ev.epistemicState)}</span>
                     </div>
-                    <p className="mt-0.5 text-[#25364A]">{ev.excerpt}</p>
-                    <div className="font-mono text-[11px] text-[#52657A]">Adm(e,c): {ev.admissibilityReason}</div>
+                    <p className="mt-1 text-[#25364A]">{cleanInternalCodes(ev.excerpt)}</p>
+                    <p className="mt-0.5 text-[11px] text-[#52657A]">
+                      Critério de aceitação: {cleanInternalCodes(ev.admissibilityReason)}
+                    </p>
                   </div>
                   <button
                     type="button"
                     disabled={loading || ev.revoked}
                     onClick={() => handleRevoke(ev.evidenceId)}
-                    className="inline-flex items-center gap-1 border border-[#D3DEE8] bg-[#FFF0D3] px-3 py-1.5 text-xs font-semibold text-[#25364A] disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] px-3 py-1.5 text-xs font-semibold text-[#5C3A00] hover:bg-[#FCEFC7] disabled:opacity-50"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" /> {ev.revoked ? 'Já revogada' : 'Revogar (F23)'}
+                    <RotateCcw className="h-3.5 w-3.5" /> {ev.revoked ? 'Já invalidado' : 'Invalidar informação'}
                   </button>
                 </div>
               ))}
             </div>
           </section>
 
-          <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-            <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-              CLAIM_LEDGER e Dependências no Grafo DAG
+          <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+            <h3 className="mb-3 font-display text-sm font-semibold text-[#1E2F42]">
+              Conclusões derivadas nesta análise
             </h3>
-            <div className="space-y-2 text-xs">
-              {latestTask.claims.map((cl) => (
-                <div key={cl.claimId} className={`border p-3 ${cl.revoked ? 'border-[#D97706] bg-[#FFF0D3]' : 'border-[#E7EDF2] bg-[#F7FAFC]'}`}>
-                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
-                    <span className="font-semibold text-[#245784]">
-                      {cl.claimId} (v{cl.version}) · {cl.matrixId} · {cl.epistemicState} · {cl.operationalStatus}
+            <div className="space-y-2.5 text-xs">
+              {latestTask.claims.map((cl, idx) => (
+                <div
+                  key={cl.claimId}
+                  className={`rounded-sm border p-3.5 ${
+                    cl.revoked ? 'border-[#E6C98B] bg-[#FFF8E6]' : 'border-[#E7EDF2] bg-[#F7FAFC]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#1D4E7A]">
+                      Conclusão {idx + 1} · {formatMatrixNameHuman(cl.matrixId)}
                     </span>
-                    <span>Depende de: {cl.dependsOnClaimIds.length > 0 ? cl.dependsOnClaimIds.join(', ') : 'Raiz'}</span>
+                    <span className="text-[11px] text-[#52657A]">
+                      {formatEpistemicStateShort(cl.epistemicState)}
+                    </span>
                   </div>
-                  <p className="mt-1 text-[#25364A]">{cl.statement}</p>
-                  {cl.revocationReason && <p className="mt-1 font-semibold text-[#9A3412]">{cl.revocationReason}</p>}
+                  <p className="mt-1 leading-relaxed text-[#1E2F42]">{cleanInternalCodes(cl.statement)}</p>
+                  {cl.revocationReason && (
+                    <p className="mt-1 font-semibold text-[#9A3412]">
+                      Motivo da invalidação: {cleanInternalCodes(cl.revocationReason)}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -696,7 +675,7 @@ export const EvidenciasPage: React.FC<{
   );
 };
 
-/* ========================= 14. INSTITUIÇÕES E FONTES (§20) ========================= */
+/* ========================= INSTITUIÇÕES ========================= */
 export const InstituicoesPage: React.FC = () => {
   const [filterCat, setFilterCat] = useState('ALL');
   const filtered = CANDIDATE_INSTITUTIONS.filter((i) => filterCat === 'ALL' || i.category === filterCat);
@@ -704,52 +683,52 @@ export const InstituicoesPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="INSTITUIÇÕES E FONTES — 25 Instituições Candidatas (Não Pactuadas)"
-        purpose="Apresenta o ecossistema institucional de referência do SUS e organismos metodológicos internacionais, deixando explícito que nenhuma parceria, convênio ou integração formal está pactuada."
-        howToUse={['Filtre por categoria institucional para localizar órgãos federais, reguladores, controle fiscal ou organismos internacionais.']}
-        caution="Todas as 25 instituições constam estritamente como CANDIDATA — NÃO PACTUADA. O protótipo não alega vínculo institucional oficial."
+        title="Instituições de referência do SUS"
+        purpose="Apresenta os 25 órgãos públicos, conselhos, entidades reguladoras e organismos internacionais relacionados às informações sobre o Sistema Único de Saúde."
+        howToUse={['Filtre por área de atuação para conhecer o papel de cada instituição e acessar seu portal público oficial.']}
+        caution="Nenhuma das instituições listadas possui convênio, homologação ou vínculo formal com esta ferramenta."
       />
 
-      <section className="border border-[#D3DEE8] bg-[#FFF0D3] p-4 text-xs text-[#25364A]">
-        <strong>Declaração de não pactuação (§20):</strong> As 25 instituições e {CANDIDATE_SUS_SOURCES.length} fontes abaixo são listadas exclusivamente como referências candidatas de arquitetura e domínio do SUS. Não há convênio, credenciamento, homologação ou acesso institucional privado ativo neste protótipo.
+      <section className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-4 text-xs leading-relaxed text-[#5C3A00]">
+        <strong>Esclarecimento institucional:</strong> As 25 instituições e {CANDIDATE_SUS_SOURCES.length} fontes públicas listadas abaixo servem apenas como referência informativa sobre o ecossistema do SUS. Não há convênio, credenciamento, parceria oficial ou acesso institucional restrito ativo nesta ferramenta.
       </section>
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
-            <Building2 className="h-4 w-4 text-[#245784]" /> 25 Instituições Candidatas
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#1E2F42]">
+            <Building2 className="h-4 w-4 text-[#1D4E7A]" /> 25 instituições de referência
           </h2>
           <select
             value={filterCat}
             onChange={(e) => setFilterCat(e.target.value)}
-            className="border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1.5 text-xs"
+            className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1.5 text-xs text-[#1E2F42]"
           >
-            <option value="ALL">Todas as categorias (25)</option>
-            <option value="FEDERAL_SUS">Gestão Federal SUS</option>
-            <option value="REGULACAO_CTI">Regulação e ATS</option>
-            <option value="CONTROLE_FISCAL">Controle e Finanças Públicas</option>
-            <option value="ESTATISTICA_PESQUISA">Estatística e Pesquisa</option>
-            <option value="GESTAO_FEDERATIVA">Gestão Federativa e Controle Social</option>
-            <option value="INTERNACIONAL">Organismos Internacionais</option>
+            <option value="ALL">Todas as áreas (25)</option>
+            <option value="FEDERAL_SUS">Gestão federal do SUS</option>
+            <option value="REGULACAO_CTI">Regulação e avaliação de tecnologias</option>
+            <option value="CONTROLE_FISCAL">Controle e finanças públicas</option>
+            <option value="ESTATISTICA_PESQUISA">Estatística e pesquisa</option>
+            <option value="GESTAO_FEDERATIVA">Gestão federativa e controle social</option>
+            <option value="INTERNACIONAL">Organismos internacionais</option>
           </select>
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
           {filtered.map((inst) => (
-            <div key={inst.id} className="border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-xs">
+            <div key={inst.id} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="font-mono font-semibold text-[#245784]">{inst.acronym}</span>
-                <span className="font-mono text-[10px] font-semibold text-[#92400E]">{inst.status}</span>
+                <span className="font-semibold text-[#1D4E7A]">{inst.acronym}</span>
+                <span className="text-[11px] font-medium text-[#7A4B00]">Sem vínculo formal</span>
               </div>
-              <div className="mt-0.5 font-semibold text-[#25364A]">{inst.name}</div>
-              <p className="mt-1 text-[#52657A]">{inst.roleDescription}</p>
+              <div className="mt-1 font-semibold text-[#1E2F42]">{inst.name}</div>
+              <p className="mt-1 leading-relaxed text-[#52657A]">{inst.roleDescription}</p>
               <a
                 href={inst.officialUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-1.5 inline-flex items-center gap-1 font-mono text-[11px] text-[#245784] hover:underline"
+                className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[#1D4E7A] hover:underline"
               >
-                Portal oficial <ExternalLink className="h-3 w-3" />
+                Acessar portal oficial <ExternalLink className="h-3 w-3" />
               </a>
             </div>
           ))}
@@ -759,678 +738,142 @@ export const InstituicoesPage: React.FC = () => {
   );
 };
 
-/* ========================= 15. AUDITORIA SATYA & SUÍTES EXECUTÁVEIS (NC15) ========================= */
+/* ========================= VERIFICAÇÃO DOS RESULTADOS (§22) ========================= */
 export const AuditoriaPage: React.FC<{
   latestTask: AnalysisTaskRecord | null;
   onSuiteCompleted?: () => void;
-}> = ({ latestTask, onSuiteCompleted }) => {
-  const [suite, setSuite] = useState<FullVerificationSuiteReport | null>(null);
-  const [selectedGroup, setSelectedGroup] = useState<'ALL' | TestSuiteGroup>('ALL');
-  const [running, setRunning] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+}> = ({ latestTask }) => {
+  if (!latestTask) {
+    return (
+      <div className="space-y-4">
+        <ContextualGuide
+          title="Verificação dos resultados"
+          purpose="Mostra de forma clara o que foi confirmado, o que apresentou ressalvas ou divergências e o que não pôde ser verificado em cada análise realizada."
+          howToUse={['Realize uma análise na tela inicial para visualizar o resumo completo de verificação dos resultados.']}
+        />
+        <HonestEmptyState
+          title="Nenhuma análise disponível para verificação"
+          description="Após realizar uma análise, esta seção apresentará os critérios verificados, eventuais limitações encontradas e se houve alguma informação invalidada."
+        />
+      </div>
+    );
+  }
 
-  const [crossAudit, setCrossAudit] = useState<CrossAuditDossierReport | null>(null);
-  const [crossRunning, setCrossRunning] = useState(false);
-  const [crossErrorMsg, setCrossErrorMsg] = useState<string | null>(null);
-  const [crossExportPreview, setCrossExportPreview] = useState('');
-  const [crossExportFmt, setCrossExportFmt] = useState<'markdown' | 'json'>('markdown');
-
-  const [closure, setClosure] = useState<FinalAcceptanceReport | null>(null);
-  const [closureRunning, setClosureRunning] = useState(false);
-  const [closureErrorMsg, setClosureErrorMsg] = useState<string | null>(null);
-  const [closureExportPreview, setClosureExportPreview] = useState('');
-  const [closureExportFmt, setClosureExportFmt] = useState<'markdown' | 'json'>('markdown');
-
-  useEffect(() => {
-    misusApi
-      .getCrossAuditStatus()
-      .then((res) => {
-        if (res.executed && res.report) {
-          setCrossAudit(res.report);
-        }
-      })
-      .catch(() => {
-        /* Read-only poll keeps honest empty state when server restarts */
-      });
-
-    misusApi
-      .getClosureStatus()
-      .then((res) => {
-        if (res.executed && res.report) {
-          setClosure(res.report);
-        }
-      })
-      .catch(() => {
-        /* Read-only poll keeps honest empty state when server restarts */
-      });
-  }, []);
-
-  const handleRunTests = async () => {
-    setRunning(true);
-    setErrorMsg(null);
-    try {
-      const res = await misusApi.runTests();
-      setSuite(res);
-      setSelectedGroup('ALL');
-      onSuiteCompleted?.();
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao executar suíte verificável.');
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  const handleRunCrossAudit = async () => {
-    setCrossRunning(true);
-    setCrossErrorMsg(null);
-    setCrossExportPreview('');
-    try {
-      const res = await misusApi.runCrossAudit();
-      setCrossAudit(res);
-      onSuiteCompleted?.();
-    } catch (err: unknown) {
-      setCrossErrorMsg(err instanceof Error ? err.message : 'Falha ao executar auditoria cruzada P19.');
-    } finally {
-      setCrossRunning(false);
-    }
-  };
-
-  const handleExportCrossAudit = async (fmt: 'markdown' | 'json', download = false) => {
-    setCrossErrorMsg(null);
-    setCrossExportFmt(fmt);
-    try {
-      const text = await misusApi.fetchCrossAuditExport(fmt);
-      setCrossExportPreview(text);
-      if (download && crossAudit) {
-        const ext = fmt === 'markdown' ? 'md' : 'json';
-        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${crossAudit.auditId}_cross_audit.${ext}`;
-        a.click();
-        URL.revokeObjectURL(url);
-      }
-    } catch (err: unknown) {
-      setCrossErrorMsg(err instanceof Error ? err.message : 'Falha ao exportar auditoria cruzada.');
-    }
-  };
-
-  const handleRunClosure = async () => {
-    setClosureRunning(true);
-    setClosureErrorMsg(null);
-    setClosureExportPreview('');
-    try {
-      const res = await misusApi.runAcceptanceClosure();
-      setClosure(res);
-      onSuiteCompleted?.();
-    } catch (err: unknown) {
-      setClosureErrorMsg(err instanceof Error ? err.message : 'Falha ao executar aceitação final P20.');
-    } finally {
-      setClosureRunning(false);
-    }
-  };
-
-  const handleExportClosure = async (fmt: 'markdown' | 'json', download = false) => {
-    setClosureErrorMsg(null);
-    setClosureExportFmt(fmt);
-    try {
-      const text = await misusApi.fetchClosureExport(fmt);
-      setClosureExportPreview(text);
-      if (download && closure) {
-        const ext = fmt === 'markdown' ? 'md' : 'json';
-        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${closure.closureId}_acceptance_closure.${ext}`;
-        a.click();
-        URL.revokeObjectURL(url);
-      }
-    } catch (err: unknown) {
-      setClosureErrorMsg(err instanceof Error ? err.message : 'Falha ao exportar termo de aceitação P20.');
-    }
-  };
-
-  const visibleResults =
-    suite?.results.filter((r) => selectedGroup === 'ALL' || r.group === selectedGroup) ?? [];
+  const axes = latestTask.satyaReport.auditAxes;
+  const confirmedCount = axes.filter((a) => a.status === 'PASS').length;
+  const caveatOrIssueCount = axes.filter((a) => a.status === 'FAIL').length;
+  const unverifiedCount = axes.length - confirmedCount - caveatOrIssueCount;
+  const exportBlocked = Boolean(latestTask.revocationState?.exportBlocked);
 
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="Auditoria SATYA (Eixos A–L, Gate F22) e Suítes Executáveis T01–T34 / IA-T01–IA-T18 / MP01–MP22 / RC01–RC40"
-        purpose="Exibe a auditoria dos 12 eixos A–L sobre a última análise e executa ao vivo, no servidor, os 126 testes individualizados e verificadores discriminativos (NC15, §28–§30)."
+        title="Verificação dos resultados"
+        purpose="Apresenta em linguagem clara o que foi conferido na análise atual, eventuais ressalvas encontradas e os limites de uso dos resultados."
         howToUse={[
-          'Clique em Executar Suíte Completa (126 testes) para rodar asserções positivas e adversariais no backend.',
-          'Filtre pelos blocos T01–T34, IA-T01–IA-T18, MP01–MP22, RC01–RC40 ou Verificadores Discriminativos.',
-          'Confira o painel de discriminação que comprova a rejeição de verificadores degenerados (sempre verdadeiro, sempre falso e circular).',
+          'Confira o resumo dos critérios confirmados, pontos de atenção e itens que não puderam ser verificados.',
+          'Antes de utilizar qualquer resultado em decisões de gestão ou atendimento, realize sempre uma revisão humana com as fontes oficiais.',
         ]}
-        expectedOutput="Tabela individualizada com código, grupo, esperado vs observado, veredito PASS/FAIL e auditoria dos verificadores."
-        caution="Nenhum resultado de teste é simulado na inicialização e nenhum registro histórico de documento é contado como teste executado."
       />
 
-      <section className="min-w-0 border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-[#245784]" /> Suíte Executável Completa (T01–T34, IA-T01–IA-T18, MP01–MP22, RC01–RC40 & Verificadores)
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EDF2F7] pb-4">
+          <div>
+            <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#1E2F42]">
+              <ShieldCheck className="h-4 w-4 text-[#1D4E7A]" /> Verificação dos resultados
             </h2>
-            <p className="mt-0.5 text-xs text-[#52657A]">
-              Executa asserções reais positivas e negativas sobre SATYA 2.0 (§20), SATYA IA (§IA-14), MP01–MP22 (§25), Contratos RC01–RC40 (§28) e Discriminação de Verificadores (§29–§30).
+            <p className="mt-1 text-xs text-[#52657A]">
+              Análise verificada: <strong className="text-[#1E2F42]">{formatProfileNameHuman(latestTask.profileId, latestTask.title)}</strong> — {latestTask.territory} ({formatPeriodHuman(latestTask.period)})
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleRunTests}
-            disabled={running}
-            className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b] sm:w-auto"
-          >
-            <Play className="h-4 w-4 shrink-0" /> {running ? 'Executando suíte...' : 'Executar Suíte Completa (126 testes)'}
-          </button>
+          <span className="text-xs font-medium text-[#7A4B00]">
+            Revisão humana obrigatória antes de qualquer decisão
+          </span>
         </div>
 
-        {errorMsg && (
-          <div className="mt-4 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
-            {errorMsg}
+        {/* Resumo claro em 3 pilares (§22) */}
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-sm border border-[#CDE6D6] bg-[#EFF8F2] p-3.5">
+            <div className="text-xs font-medium text-[#185C37]">Critérios confirmados</div>
+            <div className="mt-1 text-xl font-bold tabular-nums text-[#185C37]">{confirmedCount}</div>
+            <div className="mt-0.5 text-[11px] text-[#185C37]">Itens conferidos sem impedimentos</div>
           </div>
-        )}
-
-        {!suite && (
-          <div className="mt-4">
-            <HonestEmptyState
-              title="Suíte verificável T01–T34 / IA-T01–IA-T18 / MP01–MP22 / RC01–RC40 ainda não executada"
-              description="Nenhum teste é disparado automaticamente na inicialização e nenhum registro histórico de documento é contado como teste executado. Acione o botão acima para rodar os 126 testes ao vivo no servidor."
-              reason="NOT_YET_RUN · ZERO_HISTORICAL_PROXY"
-              actionLabel={running ? 'Executando...' : 'Executar Suíte Completa (126 testes)'}
-              onAction={handleRunTests}
-            />
+          <div className="rounded-sm border border-[#EBD5A7] bg-[#FFF8E6] p-3.5">
+            <div className="text-xs font-medium text-[#7A4B00]">Ressalvas ou impedimentos</div>
+            <div className="mt-1 text-xl font-bold tabular-nums text-[#7A4B00]">{caveatOrIssueCount}</div>
+            <div className="mt-0.5 text-[11px] text-[#7A4B00]">Pontos que exigem atenção ou revisão</div>
           </div>
-        )}
-
-        {suite && (
-          <div className="mt-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border border-[#D3DEE8] bg-[#E2F1E7] px-3.5 py-2 font-mono text-xs text-[#25364A]">
-              <span>
-                Resultado ao vivo ({suite.version}): <strong>{suite.passed}/{suite.total} PASS</strong> · Falhas: <strong>{suite.failed}</strong> · Discriminação:{' '}
-                <strong>{suite.allVerifiersDiscriminative && suite.allDegenerateVerifiersCaught ? 'ÍNTEGRA' : 'FALHA'}</strong>
-              </span>
-              <span>Executado em: {suite.executedAt}</span>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-              {suite.groups.map((grp) => (
-                <button
-                  key={grp.group}
-                  type="button"
-                  onClick={() => setSelectedGroup((prev) => (prev === grp.group ? 'ALL' : grp.group))}
-                  className={`border p-2.5 text-left text-xs transition-colors ${
-                    selectedGroup === grp.group
-                      ? 'border-[#245784] bg-[#DCEBFA]'
-                      : 'border-[#E7EDF2] bg-[#F7FAFC] hover:bg-[#EDF3F8]'
-                  }`}
-                >
-                  <div className="font-mono text-[11px] font-semibold text-[#245784]">{grp.label}</div>
-                  <div className="mt-1 font-mono text-xs font-semibold text-[#25364A]">
-                    {grp.passed}/{grp.total} PASS {grp.failed > 0 ? `(${grp.failed} FAIL)` : ''}
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setSelectedGroup('ALL')}
-                className={`border px-2.5 py-1 font-mono font-semibold ${
-                  selectedGroup === 'ALL'
-                    ? 'border-[#245784] bg-[#245784] text-white'
-                    : 'border-[#D3DEE8] bg-[#F7FAFC] text-[#25364A]'
-                }`}
-              >
-                Todos ({suite.total})
-              </button>
-              {suite.groups.map((grp) => (
-                <button
-                  key={grp.group}
-                  type="button"
-                  onClick={() => setSelectedGroup(grp.group)}
-                  className={`border px-2.5 py-1 font-mono font-semibold ${
-                    selectedGroup === grp.group
-                      ? 'border-[#245784] bg-[#245784] text-white'
-                      : 'border-[#D3DEE8] bg-[#F7FAFC] text-[#25364A]'
-                  }`}
-                >
-                  {grp.group} ({grp.total})
-                </button>
-              ))}
-            </div>
-
-            <div className="max-w-full overflow-x-auto border border-[#E7EDF2]">
-              <table className="w-full min-w-[680px] border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                    <th className="px-2.5 py-2">Código</th>
-                    <th className="px-2.5 py-2">Grupo</th>
-                    <th className="px-2.5 py-2">Verificação</th>
-                    <th className="px-2.5 py-2">Status</th>
-                    <th className="px-2.5 py-2 text-right">Tempo</th>
-                    <th className="px-2.5 py-2">Esperado vs Observado</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleResults.map((r) => (
-                    <tr key={r.id} className="border-b border-[#E7EDF2] align-top">
-                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold text-[#245784]">{r.id}</td>
-                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-[#52657A]">{r.group}</td>
-                      <td className="min-w-[180px] px-2.5 py-1.5 font-medium text-[#25364A]">{r.name}</td>
-                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold">
-                        {r.status === 'PASS' ? (
-                          <span className="text-[#166534]">● PASS</span>
-                        ) : (
-                          <span className="text-[#9A3412]">✖ FAIL</span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-1.5 text-right font-mono tabular-nums text-[#52657A]">{r.durationMs} ms</td>
-                      <td className="max-w-[340px] px-2.5 py-1.5 text-[#52657A] [overflow-wrap:anywhere]">
-                        <div>{r.assertionSummary}</div>
-                        {r.expected && (
-                          <div className="mt-0.5 font-mono text-[10px] text-[#25364A]">
-                            Esp: {r.expected} · Obs: {r.observed ?? '—'}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="border border-[#D3DEE8] bg-[#F7FAFC] p-4">
-              <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">
-                Painel de Verificadores Discriminativos (§29–§30 · Auditoria de Controles Degenerados)
-              </h3>
-              <p className="mb-3 text-xs text-[#52657A]">
-                Todo verificador real deve aceitar entradas válidas e rejeitar entradas inválidas; controles degenerados (sempre verdadeiro, sempre falso ou circular) devem falhar na discriminação e serem capturados pelo harness.
-              </p>
-              <div className="max-w-full overflow-x-auto border border-[#E7EDF2] bg-[#FFFFFF]">
-                <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                      <th className="px-2.5 py-2">Verificador</th>
-                      <th className="px-2.5 py-2">Tipo</th>
-                      <th className="px-2.5 py-2">Aceita Válido</th>
-                      <th className="px-2.5 py-2">Rejeita Inválido</th>
-                      <th className="px-2.5 py-2">Discriminativo</th>
-                      <th className="px-2.5 py-2">Auditoria</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {suite.verifiersDiscrimination.map((v) => (
-                      <tr key={v.verifierId} className="border-b border-[#E7EDF2]">
-                        <td className="px-2.5 py-1.5">
-                          <div className="font-mono font-semibold text-[#245784]">{v.verifierId}</div>
-                          <div className="text-[11px] text-[#25364A]">{v.verifierName}</div>
-                        </td>
-                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px]">
-                          {v.isDegenerateControl ? 'Controle Degenerado' : 'Verificador Real'}
-                        </td>
-                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono">
-                          {v.validInputAccepted ? 'SIM' : 'NÃO'}
-                        </td>
-                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono">
-                          {v.invalidInputRejected ? 'SIM' : 'NÃO'}
-                        </td>
-                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono">
-                          {v.discriminating ? 'SIM' : 'NÃO (não discriminativo)'}
-                        </td>
-                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold">
-                          {v.discriminationPass ? (
-                            <span className="text-[#166534]">● PASS</span>
-                          ) : (
-                            <span className="text-[#9A3412]">✖ FAIL</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+          <div className="rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] p-3.5">
+            <div className="text-xs font-medium text-[#4F647A]">Não puderam ser verificados</div>
+            <div className="mt-1 text-xl font-bold tabular-nums text-[#1E2F42]">{unverifiedCount}</div>
+            <div className="mt-0.5 text-[11px] text-[#52657A]">Itens sem evidência suficiente para conferência</div>
           </div>
-        )}
-      </section>
-
-      <section className="min-w-0 border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#245784]" /> Auditoria Cruzada Normativa & Inventário de Lacunas (P19 · ED16)
-            </h2>
-            <p className="mt-0.5 text-xs text-[#52657A]">
-              Verifica simultaneamente integridade §02/XDOC-001, ledger NC01–NC20, contratos ED01–ED16, 20 matrizes, K 20×20, axiomas AX01–AX12, catálogo NC19, checkpoints SHA-256, trava HTTP NC18 e lacunas semânticas declaradas (&lt;100%).
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleRunCrossAudit}
-            disabled={crossRunning}
-            className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b] sm:w-auto"
-          >
-            <Play className="h-4 w-4 shrink-0" /> {crossRunning ? 'Auditando sistema...' : 'Executar Auditoria Cruzada (P19)'}
-          </button>
         </div>
 
-        {crossErrorMsg && (
-          <div className="mt-4 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
-            {crossErrorMsg}
+        {exportBlocked && (
+          <div className="mt-4 flex items-start gap-2 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3.5 text-xs text-[#7A4B00]">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <strong>Informação invalidada nesta análise:</strong> parte dos dados utilizados foi marcada para revisão. A emissão de relatórios permanece suspensa até que uma nova análise seja realizada com informações atualizadas.
+            </div>
           </div>
         )}
 
-        {!crossAudit ? (
-          <div className="mt-4">
-            <HonestEmptyState
-              title="Auditoria cruzada normativa P19 ainda não executada nesta sessão"
-              description="Nenhum cruzamento intermodular ou leitura automática é executado na inicialização. Clique em Executar Auditoria Cruzada (P19) para gerar o dossiê criptográfico SHA-256 e o inventário honesto de lacunas semânticas."
-              reason="NOT_YET_RUN · ZERO_AUTOEXECUTION"
-              actionLabel={crossRunning ? 'Auditando...' : 'Executar Auditoria Cruzada (P19)'}
-              onAction={handleRunCrossAudit}
-            />
-          </div>
-        ) : (
-          <div className="mt-4 space-y-4">
-            <div
-              className={`flex flex-wrap items-center justify-between gap-2 border border-[#D3DEE8] px-3.5 py-2 font-mono text-xs text-[#25364A] ${
-                crossAudit.overallVerdict === 'INTEGRO_COM_LACUNAS_DECLARADAS' ? 'bg-[#E2F1E7]' : 'bg-[#FFF0D3]'
-              }`}
-            >
-              <span className="min-w-0 [overflow-wrap:anywhere]">
-                Veredito P19 (<strong>{crossAudit.auditId}</strong>): <strong>{crossAudit.overallVerdict}</strong> · Checagens:{' '}
-                <strong>{crossAudit.checksPassed}/{crossAudit.totalChecks} PASS</strong> · Lacunas declaradas: <strong>{crossAudit.gapsDeclaredCount}</strong> · release_global=false
-              </span>
-              <span className="shrink-0">SHA-256: {crossAudit.dossierSha256.slice(0, 16)}…</span>
-            </div>
-
-            <div className="max-w-full overflow-x-auto border border-[#E7EDF2]">
-              <table className="w-full min-w-[680px] border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                    <th className="px-2.5 py-2">Código</th>
-                    <th className="px-2.5 py-2">Domínio</th>
-                    <th className="px-2.5 py-2">Verificação Cruzada</th>
-                    <th className="px-2.5 py-2">Status</th>
-                    <th className="px-2.5 py-2">Observado & Testemunho</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {crossAudit.checks.map((chk) => (
-                    <tr key={chk.id} className="border-b border-[#E7EDF2] align-top">
-                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold text-[#245784]">{chk.id}</td>
-                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-[#52657A]">{chk.domain}</td>
-                      <td className="min-w-[200px] px-2.5 py-1.5 font-medium text-[#25364A]">{chk.title}</td>
-                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold">
-                        {chk.status === 'PASS' ? (
-                          <span className="text-[#166534]">● PASS</span>
-                        ) : (
-                          <span className="text-[#9A3412]">✖ FAIL</span>
-                        )}
-                      </td>
-                      <td className="max-w-[360px] px-2.5 py-1.5 text-[#52657A] [overflow-wrap:anywhere]">
-                        <div className="text-[#25364A]">{chk.observed}</div>
-                        <div className="mt-0.5 font-mono text-[10px]">
-                          Esp: {chk.expected} · Ref: {chk.witnessRef}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="border border-[#D3DEE8] bg-[#FFF0D3] p-4 text-xs text-[#25364A]">
-              <div className="font-display text-sm font-semibold text-[#9A3412]">
-                Inventário Honesto de Lacunas Semânticas e Institucionais
-              </div>
-              <div className="mt-1 font-mono text-[11px]">
-                Seções totais: {crossAudit.semanticGapInventory.totalSections} · HISTORICAL_TEST separados: {crossAudit.semanticGapInventory.historicalTestsSeparated} · Reconciliadas por âncora (Fase 2): {crossAudit.semanticGapInventory.anchorReconciledCount}/{crossAudit.semanticGapInventory.normativeSectionsTotal} ({crossAudit.semanticGapInventory.coverageSemanticPct}%) · Referências tipadas: {crossAudit.semanticGapInventory.crossRefIndexedCount} · Revisão integral completa: {crossAudit.semanticGapInventory.semanticReviewComplete ? 'SIM' : 'NÃO (lacuna preservada)'}
-              </div>
-              <ul className="mt-2 list-disc space-y-1 pl-5">
-                {crossAudit.semanticGapInventory.preservedInstitutionalGaps.map((g) => (
-                  <li key={g.gapId}>
-                    <strong>{g.gapId} ({g.title}):</strong> {g.honestyNote}
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E7EDF2] pt-3">
-              <span className="font-mono text-[11px] text-[#52657A]">
-                Exportação ED16 auditável (com SHA-256 e aviso SUS obrigatório):
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {(['markdown', 'json'] as const).map((fmt) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    onClick={() => handleExportCrossAudit(fmt, false)}
-                    className={`inline-flex items-center gap-1 border px-3 py-1.5 font-mono text-xs font-semibold uppercase ${
-                      crossExportFmt === fmt && crossExportPreview
-                        ? 'border-[#245784] bg-[#245784] text-white'
-                        : 'border-[#D3DEE8] bg-[#DCEBFA] text-[#25364A]'
-                    }`}
-                  >
-                    <FileCode2 className="h-3.5 w-3.5" /> Pré-visualizar {fmt}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => handleExportCrossAudit(crossExportFmt, true)}
-                  className="inline-flex items-center gap-1 border border-[#245784] bg-[#FFFFFF] px-3 py-1.5 text-xs font-semibold text-[#245784] hover:bg-[#F7FAFC]"
-                >
-                  <Download className="h-3.5 w-3.5" /> Baixar {crossExportFmt.toUpperCase()}
-                </button>
-              </div>
-            </div>
-
-            {crossExportPreview && (
-              <pre className="max-h-64 overflow-auto border border-[#D3DEE8] bg-[#F7FAFC] p-3 font-mono text-[11px] text-[#25364A]">
-                {crossExportPreview}
-              </pre>
-            )}
-          </div>
-        )}
-      </section>
-
-      <section className="min-w-0 border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1">
-            <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
-              <Lock className="h-4 w-4 shrink-0 text-[#245784]" /> Termo de Aceitação Final & Fechamento (P20 · P00–P20)
-            </h2>
-            <p className="mt-0.5 text-xs text-[#52657A]">
-              Consolida ao vivo a verificação das 21 etapas (P00–P20), os 126 testes executáveis, o dossiê cruzado XAUD-01..08 e as 20 não-conformidades TESTADAS, mantendo trava permanente release_global = false.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleRunClosure}
-            disabled={closureRunning}
-            className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b] sm:w-auto"
-          >
-            <Play className="h-4 w-4 shrink-0" /> {closureRunning ? 'Validando P00–P20...' : 'Executar Aceitação Final (P20)'}
-          </button>
+        <div className="mt-4 rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] p-3.5 text-xs leading-relaxed text-[#25364A]">
+          <strong>Condição de uso:</strong> {MANDATORY_SUS_DISCLAIMER} Os resultados não têm liberação automática para decisões clínicas, administrativas ou orçamentárias e dependem sempre de avaliação humana qualificada.
         </div>
 
-        {closureErrorMsg && (
-          <div className="mt-4 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
-            {closureErrorMsg}
-          </div>
-        )}
-
-        {!closure ? (
-          <div className="mt-4">
-            <HonestEmptyState
-              title="Aceitação final P20 ainda não executada nesta sessão"
-              description="Nenhum fechamento ou verificação de aceitação é executado automaticamente na inicialização. Clique em Executar Aceitação Final (P20) para consolidar ao vivo as 21 etapas (P00–P20) com trava release_global = false."
-              reason="NOT_YET_RUN · ZERO_AUTOEXECUTION"
-              actionLabel={closureRunning ? 'Validando...' : 'Executar Aceitação Final (P20)'}
-              onAction={handleRunClosure}
-            />
-          </div>
-        ) : (
-          <div className="mt-4 space-y-4">
-            <div
-              className={`flex flex-wrap items-center justify-between gap-2 border border-[#D3DEE8] px-3.5 py-2 font-mono text-xs text-[#25364A] ${
-                closure.finalVerdict === 'PROTOTIPO_VALIDADO_COM_RESTRICOES_EXPLICITAS' ? 'bg-[#E2F1E7]' : 'bg-[#FFF0D3]'
-              }`}
-            >
-              <span className="min-w-0 [overflow-wrap:anywhere]">
-                Veredito P20 (<strong>{closure.closureId}</strong>): <strong>{closure.finalVerdict}</strong> · Etapas:{' '}
-                <strong>{closure.stagesVerifiedCount}/{closure.stagesTotal}</strong> · Testes:{' '}
-                <strong>{closure.suiteSummary.passed}/{closure.suiteSummary.total}</strong> · Cruzada:{' '}
-                <strong>{closure.crossAuditSummary.checksPassed}/{closure.crossAuditSummary.totalChecks}</strong> · NCs:{' '}
-                <strong>{closure.ncCoverage.tested}/{closure.ncCoverage.total} TESTADAS</strong> · release_global=false
-              </span>
-              <span className="shrink-0">SHA-256: {closure.closureSha256.slice(0, 16)}…</span>
-            </div>
-
-            <div className="max-w-full overflow-x-auto border border-[#E7EDF2]">
-              <table className="w-full min-w-[680px] border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                    <th className="px-2.5 py-2">Etapa</th>
-                    <th className="px-2.5 py-2">Entrega do Programa</th>
-                    <th className="px-2.5 py-2">NCs</th>
-                    <th className="px-2.5 py-2">Status</th>
-                    <th className="px-2.5 py-2">Evidência Verificada</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {closure.stages.map((st) => (
-                    <tr key={st.stage} className="border-b border-[#E7EDF2] align-top">
-                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold text-[#245784]">{st.stage}</td>
-                      <td className="min-w-[210px] px-2.5 py-1.5 font-medium text-[#25364A]">{st.title}</td>
-                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-[#52657A]">
-                        {st.ncIds.length > 0 ? st.ncIds.join(', ') : 'Estrutural'}
-                      </td>
-                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold">
-                        {st.status === 'CONCLUIDA_VERIFICADA' ? (
-                          <span className="text-[#166534]">● CONCLUÍDA</span>
-                        ) : (
-                          <span className="text-[#9A3412]">✖ FALHA</span>
-                        )}
-                      </td>
-                      <td className="max-w-[340px] px-2.5 py-1.5 font-mono text-[11px] text-[#52657A] [overflow-wrap:anywhere]">
-                        {st.evidenceRef}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="border border-[#D97706] bg-[#FFF0D3] p-4 text-xs text-[#25364A]">
-              <div className="flex items-center gap-1.5 font-display text-sm font-semibold text-[#9A3412]">
-                <AlertTriangle className="h-4 w-4 shrink-0" /> Restrições Permanentes Declaradas (release_global = false)
-              </div>
-              <ul className="mt-2 list-disc space-y-1 pl-5">
-                {closure.declaredRestrictions.map((r) => (
-                  <li key={r}>{r}</li>
-                ))}
-              </ul>
-              <div className="mt-2 border-t border-[#D97706]/30 pt-2 font-mono text-[11px] text-[#9A3412]">
-                {closure.susDisclaimer}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E7EDF2] pt-3">
-              <span className="font-mono text-[11px] text-[#52657A]">
-                Exportação do Termo P20 (com closureSha256, release_global=false e aviso SUS):
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {(['markdown', 'json'] as const).map((fmt) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    onClick={() => handleExportClosure(fmt, false)}
-                    className={`inline-flex items-center gap-1 border px-3 py-1.5 font-mono text-xs font-semibold uppercase ${
-                      closureExportFmt === fmt && closureExportPreview
-                        ? 'border-[#245784] bg-[#245784] text-white'
-                        : 'border-[#D3DEE8] bg-[#DCEBFA] text-[#25364A]'
-                    }`}
-                  >
-                    <FileCode2 className="h-3.5 w-3.5" /> Pré-visualizar {fmt}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => handleExportClosure(closureExportFmt, true)}
-                  className="inline-flex items-center gap-1 border border-[#245784] bg-[#FFFFFF] px-3 py-1.5 text-xs font-semibold text-[#245784] hover:bg-[#F7FAFC]"
-                >
-                  <Download className="h-3.5 w-3.5" /> Baixar {closureExportFmt.toUpperCase()}
-                </button>
-              </div>
-            </div>
-
-            {closureExportPreview && (
-              <pre className="max-h-64 overflow-auto border border-[#D3DEE8] bg-[#F7FAFC] p-3 font-mono text-[11px] text-[#25364A]">
-                {closureExportPreview}
-              </pre>
-            )}
-          </div>
-        )}
-      </section>
-
-      {!latestTask ? (
-        <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-          <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-            Auditoria SATYA A–L (Gate F22)
+        <div className="mt-5 space-y-2">
+          <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
+            Detalhamento dos critérios conferidos
           </h3>
-          <HonestEmptyState
-            title="Auditoria SATYA A–L aguardando primeira tarefa"
-            description="Execute uma análise em Nova análise para inspecionar os 12 eixos obrigatórios (A–L), seus ponteiros de testemunho e o produto do Gate F22."
-            reason="AWAITING_TASK"
-          />
-        </section>
-      ) : (
-        <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-semibold text-[#25364A]">
-              Auditoria SATYA A–L — Tarefa {latestTask.taskId}
-            </h3>
-            <span className="font-mono text-xs font-semibold text-[#245784]">
-              Gate F22 = {latestTask.satyaReport.gateProduct} ({latestTask.satyaReport.overallStatus}) · release_global = false
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
-            {latestTask.satyaReport.auditAxes.map((ax) => (
-              <div key={ax.axis} className="border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-xs">
-                <div className="flex items-center justify-between gap-2 font-mono font-semibold">
-                  <span className="text-[#245784]">Eixo {ax.axis} · {ax.name}</span>
-                  <span className={ax.auditVerdict === 'OK' ? 'text-[#166534]' : 'text-[#9A3412]'}>
-                    {ax.auditVerdict} ({ax.status})
-                  </span>
+          {axes.map((ax) => {
+            const human = formatAuditAxisHuman(ax.axis);
+            const status = formatVerificationStatusHuman(ax.status);
+            const statusColor =
+              status.tone === 'emerald'
+                ? 'text-[#185C37]'
+                : status.tone === 'amber'
+                  ? 'text-[#7A4B00]'
+                  : status.tone === 'rose'
+                    ? 'text-[#9A3412]'
+                    : 'text-[#52657A]';
+            return (
+              <div
+                key={ax.axis}
+                className="flex flex-wrap items-start justify-between gap-2 rounded-sm border border-[#EDF2F7] bg-[#F7FAFC] px-3.5 py-2.5 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-[#1E2F42]">{human.title}</div>
+                  <p className="mt-0.5 text-[#52657A]">{human.description}</p>
                 </div>
-                <p className="mt-1 text-[#52657A]">{ax.details}</p>
-                <div className="mt-1.5 font-mono text-[10px] text-[#52657A]">
-                  Ponteiros ({ax.witnessPointers.length}): {ax.witnessPointers.slice(0, 2).join(' · ') || 'nenhum'}
-                  {ax.diagnosticCode ? ` · Diag: ${ax.diagnosticCode}` : ''}
-                </div>
+                <span className={`inline-flex shrink-0 items-center gap-1 font-semibold ${statusColor}`}>
+                  {status.tone === 'emerald' && <CheckCircle2 className="h-3.5 w-3.5" />}
+                  {status.label}
+                </span>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
+            );
+          })}
+        </div>
+      </section>
     </div>
   );
 };
 
-/* ========================= 16. RELATÓRIOS ========================= */
+/* ========================= RELATÓRIOS ========================= */
+const EXPORT_LABELS: Record<'markdown' | 'html' | 'csv' | 'json', string> = {
+  markdown: 'Texto estruturado',
+  html: 'Página para impressão',
+  csv: 'Planilha de dados',
+  json: 'Arquivo estruturado',
+};
+
 export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ tasks }) => {
-  const [selectedTaskId, setSelectedTaskId] = useState(tasks[0]?.taskId ?? '');
-  const [previewText, setPreviewText] = useState('');
+  const [selectedTaskId, setSelectedTaskId] = useState<string>(tasks[0]?.taskId ?? '');
   const [previewFormat, setPreviewFormat] = useState<'markdown' | 'csv' | 'json' | 'html'>('markdown');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [previewText, setPreviewText] = useState<string>('');
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const activeTaskId = selectedTaskId || tasks[0]?.taskId || '';
   const activeTask = tasks.find((t) => t.taskId === activeTaskId) ?? null;
@@ -1449,13 +892,13 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${activeTaskId}_misus_report.${ext}`;
+        a.download = `relatorio_sus.${ext}`;
         a.click();
         URL.revokeObjectURL(url);
       }
     } catch (err: unknown) {
       setPreviewText('');
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao exportar relatório.');
+      setErrorMsg(sanitizeUserError(err, 'Não foi possível gerar o relatório neste momento.'));
     } finally {
       setLoading(false);
     }
@@ -1464,31 +907,30 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="ReportAssembler (ED16) — Exportações Estáticas com Proveniência Não-Removível"
-        purpose="Gera e exporta o dossiê institucional completo em Markdown, CSV, JSON ou HTML imprimível mantendo obrigatoriamente a natureza dos dados e o aviso do SUS."
+        title="Relatórios das análises"
+        purpose="Permite visualizar e baixar um documento completo da análise realizada, sempre acompanhado da origem das informações e do aviso institucional do SUS."
         howToUse={[
-          'Selecione uma tarefa executada.',
-          'Visualize ou baixe o relatório em Markdown, CSV, JSON ou HTML para impressão.',
+          'Selecione uma das análises realizadas nesta sessão.',
+          'Escolha o formato desejado para leitura na tela ou para baixar o arquivo.',
         ]}
-        caution="Nenhuma exportação pode omitir a marcação SINTÉTICO / IMPUTADO / HÍBRIDO nem o aviso obrigatório do SUS (MP16). Tarefas com revogação F23 ativa têm a exportação bloqueada até revalidação."
+        caution="Todos os relatórios mantêm visíveis a indicação sobre dados simulados ou estimados e o aviso de que as informações não constituem registro oficial do SUS."
       />
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
         {tasks.length === 0 ? (
           <HonestEmptyState
-            title="Nenhum dossiê disponível para exportação"
-            description="Execute uma análise em Nova análise para habilitar exportações estáticas (Markdown, CSV, JSON e HTML imprimível) com marcação não-removível de proveniência."
-            reason="NO_TASKS_TO_EXPORT"
+            title="Nenhum relatório disponível ainda"
+            description="Realize uma análise primeiro para gerar e baixar o relatório correspondente."
           />
         ) : (
           <div className="space-y-4">
             {activeTask?.revocationState?.exportBlocked && (
-              <div className="border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
-                <strong>EXPORTAÇÃO BLOQUEADA (F23):</strong> {activeTask.revocationState.exportBlockReason}
+              <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs font-medium text-[#7A4B00]">
+                <strong>Emissão suspensa:</strong> esta análise possui informações invalidadas que precisam ser revisadas antes da emissão do relatório.
               </div>
             )}
             {errorMsg && (
-              <div className="border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+              <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs font-medium text-[#7A4B00]">
                 {errorMsg}
               </div>
             )}
@@ -1499,52 +941,51 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
                   setSelectedTaskId(e.target.value);
                   setErrorMsg(null);
                 }}
-                className="border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 text-xs"
+                className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-2 text-xs text-[#1E2F42]"
               >
                 {tasks.map((t) => (
                   <option key={t.taskId} value={t.taskId}>
-                    {t.taskId} — {t.title} ({t.dataNature}){t.revocationState?.exportBlocked ? ' [REVOGADO F23]' : ''}
+                    {formatProfileNameHuman(t.profileId, t.title)} — {t.territory} ({formatPeriodHuman(t.period)})
                   </option>
                 ))}
               </select>
 
               <div className="flex flex-wrap gap-2">
-                {(['markdown', 'csv', 'json', 'html'] as const).map((fmt) => (
+                {(['markdown', 'html', 'csv', 'json'] as const).map((fmt) => (
                   <button
                     key={fmt}
                     type="button"
                     disabled={loading}
                     onClick={() => handleLoadReport(fmt, false)}
-                    className={`inline-flex items-center gap-1 border px-3 py-1.5 font-mono text-xs font-semibold uppercase ${
+                    className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-semibold transition-colors ${
                       previewFormat === fmt && previewText
-                        ? 'border-[#245784] bg-[#245784] text-white'
-                        : 'border-[#D3DEE8] bg-[#DCEBFA] text-[#25364A]'
+                        ? 'border-[#1D4E7A] bg-[#1D4E7A] text-[#FFFFFF]'
+                        : 'border-[#CBD8E4] bg-[#FFFFFF] text-[#1E2F42] hover:bg-[#E8F2FC]'
                     }`}
                   >
-                    <FileCode2 className="h-3.5 w-3.5" /> {fmt}
+                    <FileText className="h-3.5 w-3.5" /> {EXPORT_LABELS[fmt]}
                   </button>
                 ))}
                 <button
                   type="button"
                   disabled={!activeTaskId || loading}
                   onClick={() => handleLoadReport(previewFormat, true)}
-                  className="inline-flex items-center gap-1 border border-[#245784] bg-[#FFFFFF] px-3 py-1.5 text-xs font-semibold text-[#245784] hover:bg-[#F7FAFC]"
+                  className="inline-flex items-center gap-1.5 rounded-sm border border-[#1D4E7A] bg-[#E8F2FC] px-3 py-1.5 text-xs font-semibold text-[#163D61] hover:bg-[#D4E7FA]"
                 >
-                  <Download className="h-3.5 w-3.5" /> Baixar {previewFormat.toUpperCase()}
+                  <Download className="h-3.5 w-3.5" /> Baixar arquivo
                 </button>
               </div>
             </div>
 
             {!previewText && !errorMsg && (
               <HonestEmptyState
-                title="Selecione o formato para pré-visualizar o dossiê"
-                description="Clique em MARKDOWN, CSV, JSON ou HTML acima para montar o relatório estático sanitizado com o aviso obrigatório do SUS e a proveniência integral."
-                reason="READY_FOR_EXPORT_FORMAT"
+                title="Escolha um formato para visualizar o relatório"
+                description="Clique em uma das opções acima para ver o relatório completo na tela ou salvá-lo no seu computador."
               />
             )}
 
             {previewText && (
-              <pre className="max-h-[28rem] overflow-auto border border-[#D3DEE8] bg-[#F7FAFC] p-4 font-mono text-xs text-[#25364A]">
+              <pre className="max-h-[28rem] overflow-auto whitespace-pre-wrap rounded-sm border border-[#D8E2EC] bg-[#F7FAFC] p-4 font-sans text-xs leading-relaxed text-[#1E2F42]">
                 {previewText}
               </pre>
             )}
@@ -1555,249 +996,94 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
   );
 };
 
-/* ========================= 17. CONFIGURAÇÕES ========================= */
+/* ========================= CONFIGURAÇÕES (RESERVADO — NÃO EXPOSTO NO MENU COMUM) ========================= */
 export const ConfiguracoesPage: React.FC<{
   usage: TokenBudgetState | null;
   onUsageUpdated: (u: TokenBudgetState) => void;
-}> = ({ usage, onUsageUpdated }) => {
-  const [uin, setUin] = useState(usage?.policy.Uin ?? 12000);
-  const [uout, setUout] = useState(usage?.policy.Uout ?? 2048);
-  const [rpm, setRpm] = useState(usage?.policy.rpmLimit ?? 15);
-  const [model, setModel] = useState(usage?.policy.model ?? 'gemini-4-hydrogen');
-  const [demoMode, setDemoMode] = useState(usage?.demoModeActive ?? false);
-  const [freshDays, setFreshDays] = useState(30);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [checkpoints, setCheckpoints] = useState<TokenCheckpoint[]>([]);
-  const [checkpointsLoaded, setCheckpointsLoaded] = useState(false);
+}> = () => null;
 
-  useEffect(() => {
-    misusApi
-      .getUsageCheckpoints()
-      .then((res) => {
-        setCheckpoints(res.checkpoints);
-        setCheckpointsLoaded(true);
-      })
-      .catch(() => setCheckpointsLoaded(true));
-  }, []);
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavedMsg(null);
-    setErrorMsg(null);
-    try {
-      const res = await misusApi.updateUsagePolicy({
-        Uin: uin,
-        Uout: uout,
-        rpmLimit: rpm,
-        model,
-        demoModeActive: demoMode,
-        freshnessMaxAgeDays: freshDays,
-      });
-      onUsageUpdated(res.usage);
-      setSavedMsg('Política de orçamento de tokens e atualidade atualizada no servidor.');
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao salvar política operacional.');
-    }
-  };
-
-  return (
-    <div className="space-y-5">
-      <ContextualGuide
-        title="Configurações Operacionais, TokenBudgetManager e Governança Travada"
-        purpose="Ajusta limites locais da aplicação (Uin, Uout, RPM), roteamento de modelo Gemini server-side, política de atualidade e inspeção de checkpoints SHA-256."
-        howToUse={[
-          'Configure os limites operacionais locais (nunca apresentados como cotas oficiais do fabricante) e clique em Salvar política operacional.',
-          'Consulte os checkpoints verificáveis gravados em bloqueios de orçamento ou sínteses auditadas.',
-        ]}
-        expectedOutput="Limites B_in/B_out recalculados no servidor com origem LOCAL_APP_OPERATIONAL_CAP e trilha íntegra de checkpoints."
-        caution="SATYA IA / SATYA 2.0 e release_global=false são imutáveis pela interface. Nenhuma chave de API é solicitada ou exibida no navegador."
-      />
-
-      <section className="border border-[#D3DEE8] bg-[#E2F1E7] p-4 text-xs text-[#25364A]">
-        <div className="flex items-center gap-2 font-semibold">
-          <Lock className="h-4 w-4 text-[#245784]" /> Governança SATYA Travada (Não Desativável)
-        </div>
-        <p className="mt-1">
-          Kernel: <span className="font-mono">SATYA-IA/2.0</span> · Estado: <strong>ATIVO</strong> · <span className="font-mono">release_global = false</span> · Autoexecução na inicialização: <strong>DESATIVADA</strong>.
-        </p>
-      </section>
-
-      <form onSubmit={handleSave} className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <h2 className="mb-4 flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
-          <Sliders className="h-4 w-4 text-[#245784]" /> Parâmetros do TokenBudgetManager (§03)
-        </h2>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-xs font-semibold">Modelo padrão server-side</label>
-            <select
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs"
-            >
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
-              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold">Limite U_in (tokens de entrada)</label>
-            <input
-              type="number"
-              value={uin}
-              onChange={(e) => setUin(Number(e.target.value))}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs tabular-nums"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold">Limite U_out (tokens de saída)</label>
-            <input
-              type="number"
-              value={uout}
-              onChange={(e) => setUout(Number(e.target.value))}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs tabular-nums"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold">Limite RPM (req/min)</label>
-            <input
-              type="number"
-              value={rpm}
-              onChange={(e) => setRpm(Number(e.target.value))}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs tabular-nums"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold">FreshnessPolicy (dias máximos)</label>
-            <input
-              type="number"
-              value={freshDays}
-              onChange={(e) => setFreshDays(Number(e.target.value))}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs tabular-nums"
-            />
-          </div>
-          <div className="flex items-end pb-2">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#25364A]">
-              <input
-                type="checkbox"
-                checked={demoMode}
-                onChange={(e) => setDemoMode(e.target.checked)}
-                className="h-4 w-4 accent-[#245784]"
-              />
-              Forçar Modo Demonstrativo sem Gemini (MP19)
-            </label>
-          </div>
-        </div>
-
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E7EDF2] pt-3 text-xs">
-          <span className="font-mono text-[#52657A]">
-            B_in = {usage?.Bin ?? uin} · B_out = {usage?.Bout ?? uout} · Origem: {usage?.limitOrigin ?? 'LOCAL_APP_OPERATIONAL_CAP'} (limites de fabricante: {usage?.vendorLimitsVerified ? 'verificados' : 'não verificados'}) · Tokens na sessão: {(usage?.totalInputTokensUsed ?? 0) + (usage?.totalOutputTokensUsed ?? 0)}
-          </span>
-          <button
-            type="submit"
-            className="border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b]"
-          >
-            Salvar política operacional
-          </button>
-        </div>
-
-        {errorMsg && <div className="mt-3 border border-[#D97706] bg-[#FFF0D3] p-2.5 text-xs text-[#9A3412]">{errorMsg}</div>}
-        {savedMsg && <div className="mt-3 border border-[#D3DEE8] bg-[#E2F1E7] p-2.5 text-xs">{savedMsg}</div>}
-      </form>
-
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5 text-xs">
-        <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-          Checkpoints Verificáveis com Hash SHA-256 de Artefatos (NC16)
-        </h3>
-        {!checkpointsLoaded || checkpoints.length === 0 ? (
-          <HonestEmptyState
-            title="Nenhum checkpoint de orçamento registrado até o momento"
-            description="Checkpoints SHA-256 são gravados automaticamente quando há bloqueio por estouro de orçamento (T_in + H > B_in) ou solicitação explícita de trilha auditável — nenhum checkpoint artificial é pré-populado."
-            reason="EMPTY_CHECKPOINT_LEDGER"
-          />
-        ) : (
-          <div className="space-y-2">
-            {checkpoints.map((cp) => (
-              <div key={cp.checkpointId} className="border border-[#E7EDF2] bg-[#F7FAFC] p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 font-mono font-semibold text-[#245784]">
-                  <span>{cp.checkpointId} · {cp.operation}</span>
-                  <span>{cp.timestamp}</span>
-                </div>
-                <p className="mt-1 text-[#25364A]">{cp.message}</p>
-                <div className="mt-1 font-mono text-[10px] text-[#52657A]">
-                  InputSHA256: {cp.inputArtifactSha256.slice(0, 16)}… · OutputSHA256: {cp.outputArtifactSha256 ? `${cp.outputArtifactSha256.slice(0, 16)}…` : 'n/a'} · CheckpointSHA256: {cp.checkpointSha256.slice(0, 16)}…
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-    </div>
-  );
-};
-
-/* ========================= 18. GUIA DE UTILIZAÇÃO ========================= */
+/* ========================= GUIA DE UTILIZAÇÃO ========================= */
 export const GuiaPage: React.FC = () => {
+  const glossaryItems = [
+    {
+      term: 'Informação observada em fonte oficial',
+      definition: 'Dado obtido diretamente de base pública oficial do setor saúde ou de estatística nacional, referente ao território e período selecionados.',
+    },
+    {
+      term: 'Informação calculada',
+      definition: 'Resultado obtido por fórmula ou combinação transparente a partir de outras informações disponíveis na análise.',
+    },
+    {
+      term: 'Informação estimada',
+      definition: 'Valor produzido por método estatístico para preencher uma lacuna de dados, sempre acompanhado de aviso sobre sua incerteza.',
+    },
+    {
+      term: 'Informação simulada',
+      definition: 'Valor gerado exclusivamente para demonstração ou exploração de cenários, que nunca substitui registros reais do SUS.',
+    },
+    {
+      term: 'Alternativa com impedimento obrigatório',
+      definition: 'Proposta bloqueada porque viola limites essenciais — como redução do atendimento mínimo à população, falta de caixa ou desigualdade inaceitável — mesmo que pareça vantajosa financeiramente.',
+    },
+    {
+      term: 'Revisão humana obrigatória',
+      definition: 'Princípio segundo o qual nenhum resultado produzido pela ferramenta pode ser usado automaticamente como decisão clínica, administrativa ou orçamentária sem conferência por pessoas responsáveis.',
+    },
+  ];
+
   return (
     <div className="space-y-5">
-      <ContextualGuide
-        title="Manual Operacional, Glossário e Manifesto Honesto MISUS / SATYA"
-        purpose="Consolida exemplos válidos, contraexemplos bloqueados pelo Kernel SATYA, termos técnicos e a fronteira exata entre o que está implementado e as lacunas restantes."
-        howToUse={[
-          'Compare um exemplo válido de execução híbrida (R-E) com contraexemplos reprovados pelo Gate F22.',
-          'Consulte o manifesto ao final para conferir exatamente quais controles estão executáveis neste protótipo.',
-        ]}
-      />
-
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <h2 className="font-display text-lg font-bold text-[#25364A]">
-          Guia Autoinstrucional da MISUS — Manual, Glossário, Contraexemplos e Manifesto de Implementação
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-6">
+        <h2 className="font-display text-lg font-bold text-[#1E2F42]">
+          Guia de utilização da MISUS
         </h2>
-        <p className="mt-1.5 text-xs leading-relaxed text-[#52657A]">
-          Este guia orienta o uso completo do protótipo computacional MISUS sob governança SATYA IA / SATYA 2.0,
-          incluindo a distinção rigorosa entre dados reais observados, dados imputados (OCDE/JRC) e dados sintéticos (UNECE/ONS).
+        <p className="mt-1.5 text-xs leading-relaxed text-[#4F647A]">
+          A MISUS ajuda gestores, pesquisadores e cidadãos a analisar informações sobre o Sistema Único de Saúde com transparência sobre a origem dos dados, os cálculos realizados e as limitações de cada resultado.
         </p>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
-            <h3 className="font-display text-sm font-semibold text-[#245784]">Exemplo válido</h3>
-            <p className="mt-1 text-[#25364A]">
-              Executar uma análise híbrida da rota R-E (MI08→MI13→MI14→MI15), verificar que o Plano B mantém piso assistencial (+4,5%), capacidade (+8 h), orçamento (+1,2) e caixa (+0,8), e exportar o dossiê com marcação <span className="font-mono">SINTÉTICO — SIMULAÇÃO</span> preservada.
+        <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="rounded-sm border border-[#CDE6D6] bg-[#EFF8F2] p-4 text-xs">
+            <h3 className="font-display text-sm font-semibold text-[#185C37]">Exemplo de boa prática</h3>
+            <p className="mt-1.5 leading-relaxed text-[#1E2F42]">
+              Escolher um tema (como financiamento ou atenção primária), selecionar o estado ou município desejado, consultar o resumo dos resultados e clicar nos selos de origem para conferir quais valores vieram de fontes oficiais e quais foram estimados ou simulados antes de tomar qualquer decisão.
             </p>
           </div>
-          <div className="border border-[#D3DEE8] bg-[#FFF0D3] p-3.5 text-xs">
-            <h3 className="font-display text-sm font-semibold text-[#9A3412]">Contraexemplo bloqueado por SATYA</h3>
-            <p className="mt-1 text-[#25364A]">
-              Aprovar o Plano C porque apresenta orçamento positivo (+6) e RCEI favorável, ignorando seu déficit de caixa (-14); ou substituir valores ausentes (⊥) por zero para inflar artificialmente uma taxa; ou rotular dado sintético como OBSERVADO. Todos esses casos são bloqueados em runtime.
+          <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-4 text-xs">
+            <h3 className="font-display text-sm font-semibold text-[#7A4B00]">O que a ferramenta impede</h3>
+            <p className="mt-1.5 leading-relaxed text-[#5C3A00]">
+              Misturar dados simulados como se fossem registros reais do SUS; substituir informações ausentes por zero para distorcer médias; ou recomendar uma alternativa com economia financeira que comprometa o atendimento mínimo à população ou o caixa dos serviços.
             </p>
           </div>
         </div>
       </section>
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-          Glossário Operacional MISUS / SATYA
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+        <h3 className="mb-3 font-display text-sm font-semibold text-[#1E2F42]">
+          Glossário em linguagem clara
         </h3>
-        <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-          {SELF_INSTRUCTIONAL_GLOSSARY.map((g) => (
-            <div key={g.term} className="border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-xs">
-              <div className="font-mono font-semibold text-[#245784]">{g.term}</div>
-              <p className="mt-1 text-[#25364A]">{g.definition}</p>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {glossaryItems.map((g) => (
+            <div key={g.term} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
+              <div className="font-semibold text-[#1D4E7A]">{g.term}</div>
+              <p className="mt-1 leading-relaxed text-[#25364A]">{g.definition}</p>
             </div>
           ))}
         </div>
       </section>
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5 text-xs">
-        <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">
-          Manifesto Honesto de Cobertura e Limitações do Protótipo
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5 text-xs">
+        <h3 className="mb-2 font-display text-sm font-semibold text-[#1E2F42]">
+          Alcance e limitações declaradas com transparência
         </h3>
-        <ul className="list-disc space-y-1.5 pl-5 text-[#25364A]">
+        <ul className="list-disc space-y-1.5 pl-5 leading-relaxed text-[#25364A]">
           <li>
-            <strong>Implementado de forma executável (P00–P20):</strong> CorpusReader sobre os 5 protocolos anexos (UTF-8, SHA-256, segmentação, deduplicação exata, RuleRegistry); Kernel SATYA IA / SATYA 2.0 não desativável (Gate F22, DAG F23, Auditoria A–L, MP21, MP22 e auditoria pós-geração Gemini NC08); MathematicalKernel (BigInt/Racionais, Bareiss×Leibniz, combinatória, N:N, lógica ternária, cálculo numérico, intervalos, economia SUS); Motor OCDE/JRC S01–S10 (Rubin MI, Cronbach, PCA, Linear/Geométrica/MCA Condorcet, D05, variância nula); 20 Matrizes MI01–MI20; 16 Perfis MIS-01–MIS-16; Metamatriz 20×20 K e Hiperarestas H; Catálogo Científico NC19 (TESTADO vs CATALOGADO); ScenarioOptimizer Planos A–G isolados (NC06); Checkpoints SHA-256 e limites locais honestos (NC16); Gate universal HTTP e endurecimento CSV/XSS/SSRF/anti-replay (NC18); ProvenanceTooltip 24 campos; Aviso SUS permanente; ReportAssembler MD/CSV/JSON/HTML com manifesto SHA-256 (ED16); Suíte executável completa de 126 testes (T01–T34, IA-T01–IA-T18, MP01–MP22, RC01–RC40 e Verificadores Discriminativos NC15); Auditoria Cruzada Normativa XAUD-01..08 &amp; Inventário de Lacunas Semânticas (P19); e Termo de Aceitação Final P00–P20 com trava permanente <span className="font-mono">release_global = false</span> (P20).
+            <strong>Uso de apoio analítico:</strong> a ferramenta organiza informações públicas, compara alternativas e explica os cálculos utilizados, mas não substitui os sistemas oficiais do Ministério da Saúde nem a avaliação de gestores e profissionais.
           </li>
           <li>
-            <strong>Limitações declaradas com transparência:</strong> Não há pactuação ou credenciamento institucional com MS/DATASUS/RNDS/HÓRUS/Conecta gov.br (25 instituições estritamente <span className="font-mono">CANDIDATA — NÃO PACTUADA</span>); fontes públicas oficiais (IBGE, SIDRA, SICONFI, DEMAS) dependem de conectividade de rede no momento do clique do usuário; persistência atual é em memória de execução do servidor; modelos Gemini pagos não são ativados sem autorização prévia explícita; revisão semântica integral linha-a-linha dos 5 protocolos (<span className="font-mono">coverage_semantic &lt; 100%</span>) permanece declarada sem atalhos; e a trava <span className="font-mono">release_global = false</span> permanece ativa por desenho.
+            <strong>Disponibilidade das fontes externas:</strong> a consulta direta a bases públicas oficiais depende da disponibilidade dos portais públicos no momento da solicitação. Quando um dado não está disponível, a lacuna é sempre informada com clareza.
+          </li>
+          <li>
+            <strong>Ausência de vínculo institucional formal:</strong> as 25 instituições de referência citadas na ferramenta não possuem convênio, credenciamento ou homologação formal com este ambiente.
           </li>
         </ul>
       </section>

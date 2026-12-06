@@ -1,10 +1,10 @@
 /**
- * MISUS — Matrix, Profiles, Metamatrix, Crossings & Scenarios Pages (6–10):
- * 6. Matrizes MI01–MI20 (All 20 individual interactive matrix workspaces)
- * 7. Perfis MIS-01–MIS-16 (All 16 specialty profiles linked to MI matrices)
- * 8. Metamatriz (Interactive 20×20 visual directed grid K, non-symmetric, diagonal != I, Hyperedges H, Routes R-A..R-T)
- * 9. Cruzamentos (Relational join N:N check + directed contract executor)
- * 10. Cenários (Plans A–G, Ω0 stress test, non-compensatory vetos, Pareto frontier)
+ * MISUS — Dimensões de Análise do SUS:
+ * - MatrizesPage ("Quadros de análise")
+ * - PerfisPage ("Temas de análise")
+ * - MetamatrizPage ("Visão integrada")
+ * - CruzamentosPage ("Relações entre informações")
+ * - CenariosPage ("Alternativas e cenários")
  */
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, GitMerge, Grid3X3, Play, ShieldAlert } from 'lucide-react';
@@ -19,8 +19,19 @@ import {
 import { ContextualGuide, HonestEmptyState, InstitutionalBarChart } from '../components/ContextualGuide.tsx';
 import { ProvenanceTooltip } from '../components/ProvenanceTooltip.tsx';
 import { misusApi } from '../lib/api.ts';
+import {
+  cleanInternalCodes,
+  formatDataNatureShort,
+  formatEpistemicStateShort,
+  formatMatrixNameHuman,
+  formatNumberPtBr,
+  formatPeriodHuman,
+  formatProfileNameHuman,
+  formatProfileSubtitleHuman,
+  sanitizeUserError,
+} from '../lib/naturalLanguage.ts';
 
-/* ========================= 6. MATRIZES MI01–MI20 ========================= */
+/* ========================= QUADROS DE ANÁLISE ========================= */
 export const MatrizesPage: React.FC<{
   latestTask: AnalysisTaskRecord | null;
   initialMatrixId?: string;
@@ -45,21 +56,21 @@ export const MatrizesPage: React.FC<{
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="20 Matrizes Institucionais (MI01–MI20)"
-        purpose="Cada matriz institucional possui grão próprio, colunas mínimas, pergunta central, dependências dirigidas e bloqueadores específicos. MI01 e MI20 atuam transversalmente."
+        title="Quadros de análise do SUS"
+        purpose="Organiza as 20 dimensões do Sistema Único de Saúde — da base legal e epidemiológica até a rede de serviços, financiamento, transparência e visão integrada."
         howToUse={[
-          'Selecione qualquer matriz de MI01 a MI20 no seletor superior.',
-          'Inspecione o grão, as colunas mínimas, os métodos vinculados, os bloqueadores SATYA e as células populadas pela última análise.',
-          'Verifique a proveniência obrigatória clicando nos marcadores da tabela.',
+          'Escolha qualquer uma das 20 dimensões do SUS no seletor abaixo.',
+          'Consulte a pergunta principal, os cuidados de interpretação e os valores preenchidos pela análise atual.',
+          'Clique no selo de origem em qualquer linha para verificar de onde veio a informação.',
         ]}
-        caution="Nunca fundir custo econômico (MI13), autorização orçamentária (MI14) e fluxo de caixa (MI15) — AX09."
+        caution="Custos assistenciais, autorização orçamentária e fluxo de caixa são mantidos sempre separados para evitar interpretações distorcidas."
       />
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-4">
-        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-[#52657A]">
-          Seletor das 20 Matrizes Institucionais (MI01 e MI20 transversais)
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-4">
+        <div className="mb-2.5 text-xs font-semibold text-[#1E2F42]">
+          Escolha uma dimensão do SUS para explorar
         </div>
-        <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-5 md:grid-cols-10">
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
           {MATRICES_MI.map((m) => {
             const active = m.id === selectedId;
             return (
@@ -67,127 +78,111 @@ export const MatrizesPage: React.FC<{
                 key={m.id}
                 type="button"
                 onClick={() => setSelectedId(m.id)}
-                title={`${m.id} — ${m.name}`}
-                className={`border px-2 py-1.5 text-center font-mono text-xs font-semibold transition-colors ${
+                className={`rounded-sm border px-2.5 py-2 text-left text-xs transition-colors ${
                   active
-                    ? 'border-[#245784] bg-[#245784] text-white'
-                    : m.transversal
-                      ? 'border-[#D3DEE8] bg-[#EDE8F7] text-[#25364A] hover:border-[#245784]'
-                      : 'border-[#D3DEE8] bg-[#F7FAFC] text-[#25364A] hover:bg-[#DCEBFA]'
+                    ? 'border-[#1D4E7A] bg-[#1D4E7A] font-semibold text-[#FFFFFF]'
+                    : 'border-[#E3ECF3] bg-[#F7FAFC] text-[#1E2F42] hover:border-[#9EC0DE] hover:bg-[#E8F2FC]/60'
                 }`}
               >
-                {m.id}
+                <span className="line-clamp-2 leading-snug">{formatMatrixNameHuman(m.id, m.name)}</span>
               </button>
             );
           })}
         </div>
       </section>
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E7EDF2] pb-3">
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E7EDF2] pb-3.5">
           <div>
-            <div className="font-mono text-xs text-[#245784]">
-              {spec.id} {spec.transversal ? '· MATRIZ TRANSVERSAL' : ''} · Perfis: {spec.profiles.join(', ')}
-            </div>
-            <h2 className="font-display text-xl font-bold text-[#25364A]">
-              {spec.id} — {spec.name}
+            {spec.transversal && (
+              <div className="text-xs font-medium text-[#1D4E7A]">Dimensão transversal presente em todas as análises</div>
+            )}
+            <h2 className="mt-0.5 font-display text-lg font-bold text-[#1E2F42]">
+              {formatMatrixNameHuman(spec.id, spec.name)}
             </h2>
-            <p className="mt-1 text-sm text-[#52657A]">{spec.centralQuestion}</p>
+            <p className="mt-1 text-xs leading-relaxed text-[#4F647A]">{cleanInternalCodes(spec.centralQuestion)}</p>
           </div>
-          <div className="border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-1.5 text-xs">
-            <span className="font-semibold text-[#245784]">Grão obrigatório:</span>{' '}
-            <span className="font-mono">{spec.grain}</span>
+          <div className="rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] px-3 py-1.5 text-xs text-[#25364A]">
+            <span className="font-semibold text-[#1D4E7A]">Nível de detalhamento:</span>{' '}
+            <span>{cleanInternalCodes(spec.grain)}</span>
           </div>
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-xs">
-            <div className="mb-1 font-semibold text-[#25364A]">Função institucional & Colunas mínimas</div>
-            <p className="mb-2 text-[#52657A]">{spec.functionSummary}</p>
-            <div className="font-mono text-[11px] text-[#245784]">
-              Colunas: {spec.minimumColumns.join(' · ')}
-            </div>
+          <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
+            <div className="mb-1.5 font-semibold text-[#1E2F42]">O que esta dimensão observa</div>
+            <p className="leading-relaxed text-[#4F647A]">{cleanInternalCodes(spec.functionSummary)}</p>
           </div>
 
-          <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-xs">
-            <div className="mb-1 font-semibold text-[#25364A]">Guia passo a passo da matriz</div>
-            <ol className="list-decimal space-y-1 pl-4 text-[#25364A]">
+          <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
+            <div className="mb-1.5 font-semibold text-[#1E2F42]">Como ler este quadro</div>
+            <ol className="list-decimal space-y-1 pl-4 leading-relaxed text-[#25364A]">
               {spec.guideSteps.map((g, idx) => (
-                <li key={idx}>{g}</li>
+                <li key={idx}>{cleanInternalCodes(g)}</li>
               ))}
             </ol>
           </div>
 
-          <div className="border border-[#D3DEE8] bg-[#FFF0D3] p-3 text-xs">
-            <div className="mb-1 font-semibold text-[#25364A]">Bloqueadores e Vetos SATYA</div>
-            <ul className="list-disc space-y-1 pl-4 text-[#25364A]">
+          <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3.5 text-xs">
+            <div className="mb-1.5 font-semibold text-[#5C3A00]">Cuidados e limites de interpretação</div>
+            <ul className="list-disc space-y-1 pl-4 leading-relaxed text-[#5C3A00]">
               {spec.blockers.map((b, idx) => (
-                <li key={idx}>{b}</li>
+                <li key={idx}>{cleanInternalCodes(b)}</li>
               ))}
             </ul>
-            <div className="mt-2 font-mono text-[11px] text-[#245784]">
-              Métodos: {spec.methods.join(' · ')}
-            </div>
           </div>
         </div>
 
         <div className="mt-5">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-semibold text-[#25364A]">
-              Células Instanciadas em {spec.id} ({cellsForMatrix.length})
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
+              Informações disponíveis nesta dimensão ({cellsForMatrix.length})
             </h3>
             <input
               type="text"
-              placeholder="Filtrar variável ou estrato..."
+              placeholder="Filtrar indicador ou território..."
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
-              className="border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1 text-xs"
+              className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1 text-xs text-[#1E2F42]"
             />
           </div>
           {cellsForMatrix.length === 0 ? (
             <HonestEmptyState
-              title={`Nenhuma célula instanciada em ${spec.id}`}
+              title="Nenhuma informação preenchida nesta dimensão até o momento"
               description={
                 latestTask
-                  ? latestTask.mode === 'REAL' && latestTask.cells.length === 0
-                    ? `A última análise (${latestTask.taskId}) rodou em modo REAL estrito e bloqueou fallback sintético por ausência de dados primários (NC05).`
-                    : `A última análise (${latestTask.taskId}) não populou ${spec.id} por estar fora do escopo seletivo (NC20) ou do filtro atual.`
-                  : 'Nenhuma análise foi executada ainda nesta sessão. Os metadados estruturais e bloqueadores acima permanecem disponíveis para inspeção.'
-              }
-              reason={
-                latestTask
-                  ? `Tarefa=${latestTask.taskId} · Modo=${latestTask.mode} · 0 células correspondentes`
-                  : '0 análises executadas · Aguardando comando explícito em Nova análise'
+                  ? 'A análise aberta atualmente não inclui valores para esta dimensão ou não encontrou registros reais no filtro informado.'
+                  : 'Realize uma análise na tela inicial para preencher automaticamente os quadros correspondentes ao tema escolhido.'
               }
             />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                    <th className="px-2.5 py-2">Variável</th>
-                    <th className="px-2.5 py-2">Estrato / Território</th>
-                    <th className="px-2.5 py-2 text-right">Valor</th>
-                    <th className="px-2.5 py-2">Intervalo</th>
-                    <th className="px-2.5 py-2">Estado</th>
-                    <th className="px-2.5 py-2">Proveniência</th>
+                  <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                    <th className="px-3 py-2 font-semibold">Indicador</th>
+                    <th className="px-3 py-2 font-semibold">Território e recorte</th>
+                    <th className="px-3 py-2 text-right font-semibold">Valor</th>
+                    <th className="px-3 py-2 font-semibold">Classificação</th>
+                    <th className="px-3 py-2 font-semibold">Origem</th>
                   </tr>
                 </thead>
                 <tbody>
                   {cellsForMatrix.map((c) => (
-                    <tr key={c.cell_id} className="border-b border-[#E7EDF2]">
-                      <td className="px-2.5 py-2 font-medium text-[#25364A]">{c.variable_name}</td>
-                      <td className="px-2.5 py-2 text-[#52657A]">{c.stratum} · {c.territory}</td>
-                      <td className="px-2.5 py-2 text-right font-mono font-semibold tabular-nums">
-                        {c.value ?? '⊥'} {c.unit}
+                    <tr key={c.cell_id} className="border-b border-[#EDF2F7]">
+                      <td className="px-3 py-2.5 font-medium text-[#1E2F42]">
+                        {cleanInternalCodes(c.variable_name)}
                       </td>
-                      <td className="px-2.5 py-2 font-mono text-[11px] tabular-nums text-[#52657A]">
-                        {c.uncertainty_low != null && c.uncertainty_high != null
-                          ? `[${c.uncertainty_low}, ${c.uncertainty_high}]`
-                          : '—'}
+                      <td className="px-3 py-2.5 text-[#52657A]">
+                        {c.territory} · {formatPeriodHuman(c.period)}
                       </td>
-                      <td className="px-2.5 py-2 font-mono text-[11px]">{c.epistemic_state}</td>
-                      <td className="px-2.5 py-2">
+                      <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[#1E2F42]">
+                        {formatNumberPtBr(c.value, c.unit)}
+                      </td>
+                      <td className="px-3 py-2.5 text-[#4F647A]">
+                        {formatEpistemicStateShort(c.epistemic_state)}
+                      </td>
+                      <td className="px-3 py-2.5">
                         <ProvenanceTooltip provenance={c.provenance} compact />
                       </td>
                     </tr>
@@ -200,28 +195,30 @@ export const MatrizesPage: React.FC<{
 
         <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[#E7EDF2] pt-4 md:grid-cols-2">
           <div className="text-xs">
-            <div className="mb-1.5 font-semibold text-[#25364A]">Contratos Dirigidos de Saída ({spec.id} → destino)</div>
+            <div className="mb-1.5 font-semibold text-[#1E2F42]">Dimensões que recebem informações daqui</div>
             {outgoing.length === 0 ? (
-              <p className="text-[#52657A]">Sem contrato dirigido de saída cadastrado além da transversalidade MI01/MI20.</p>
+              <p className="text-[#52657A]">Nenhuma relação direta adicional além da integração geral.</p>
             ) : (
-              <ul className="space-y-1">
+              <ul className="space-y-1.5">
                 {outgoing.map((k) => (
-                  <li key={k.id} className="border border-[#E7EDF2] bg-[#F7FAFC] p-2">
-                    <span className="font-mono font-semibold text-[#245784]">{k.from} → {k.to}</span> ({k.route}) · {k.description}
+                  <li key={k.id} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
+                    <span className="font-semibold text-[#1D4E7A]">{formatMatrixNameHuman(k.to)}:</span>{' '}
+                    <span className="text-[#25364A]">{cleanInternalCodes(k.description)}</span>
                   </li>
                 ))}
               </ul>
             )}
           </div>
           <div className="text-xs">
-            <div className="mb-1.5 font-semibold text-[#25364A]">Contratos Dirigidos de Entrada (origem → {spec.id})</div>
+            <div className="mb-1.5 font-semibold text-[#1E2F42]">Dimensões que fornecem informações para cá</div>
             {incoming.length === 0 ? (
-              <p className="text-[#52657A]">Sem contrato dirigido de entrada cadastrado além de MI01/MI20.</p>
+              <p className="text-[#52657A]">Nenhuma dependência direta adicional além da base legal e síntese.</p>
             ) : (
-              <ul className="space-y-1">
+              <ul className="space-y-1.5">
                 {incoming.map((k) => (
-                  <li key={k.id} className="border border-[#E7EDF2] bg-[#F7FAFC] p-2">
-                    <span className="font-mono font-semibold text-[#245784]">{k.from} → {k.to}</span> ({k.route}) · {k.description}
+                  <li key={k.id} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
+                    <span className="font-semibold text-[#1D4E7A]">{formatMatrixNameHuman(k.from)}:</span>{' '}
+                    <span className="text-[#25364A]">{cleanInternalCodes(k.description)}</span>
                   </li>
                 ))}
               </ul>
@@ -233,52 +230,51 @@ export const MatrizesPage: React.FC<{
   );
 };
 
-/* ========================= 7. PERFIS MIS-01–MIS-16 ========================= */
+/* ========================= TEMAS DE ANÁLISE ========================= */
 export const PerfisPage: React.FC<{ onOpenMatrix: (matrixId: string) => void }> = ({ onOpenMatrix }) => {
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="16 Perfis Especializados (MIS-01 a MIS-16)"
-        purpose="Agrupa as 20 matrizes institucionais por especialidade técnica do SUS, preservando grão, saídas e bloqueadores específicos."
+        title="Temas de análise do SUS"
+        purpose="Reúne os 16 grandes temas disponíveis para investigação do Sistema Único de Saúde e mostra quais dimensões cada tema integra."
         howToUse={[
-          'Localize a especialidade desejada (Demográfica, Epidemiológica, Assistencial, Orçamentária, Decisória, etc.).',
-          'Clique em qualquer código MI associado para abrir diretamente o espaço de trabalho daquela matriz.',
+          'Localize o tema de interesse (saúde da população, financiamento, atenção primária, filas, infraestrutura, entre outros).',
+          'Clique em qualquer dimensão associada para explorar seu quadro de análise em detalhe.',
         ]}
       />
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
         {PROFILES_MIS.map((p) => (
-          <div key={p.id} className="border border-[#D3DEE8] bg-[#FFFFFF] p-4">
-            <div className="flex items-baseline justify-between gap-2 border-b border-[#E7EDF2] pb-2">
-              <h3 className="font-display text-sm font-semibold text-[#25364A]">
-                <span className="font-mono text-[#245784]">{p.id}</span> · {p.name}
+          <div key={p.id} className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-4">
+            <div className="border-b border-[#EDF2F7] pb-2.5">
+              <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
+                {formatProfileNameHuman(p.id, p.name)}
               </h3>
-              <div className="flex flex-wrap gap-1">
-                {p.matrices.map((mid) => (
-                  <button
-                    key={mid}
-                    type="button"
-                    onClick={() => onOpenMatrix(mid)}
-                    className="border border-[#D3DEE8] bg-[#DCEBFA] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#25364A] hover:border-[#245784]"
-                  >
-                    {mid}
-                  </button>
-                ))}
+              <p className="mt-0.5 text-xs text-[#52657A]">{formatProfileSubtitleHuman(p.id)}</p>
+            </div>
+            <div className="mt-2.5 space-y-2 text-xs">
+              <div>
+                <div className="mb-1 font-semibold text-[#4F647A]">Dimensões analisadas:</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {p.matrices.map((mid) => (
+                    <button
+                      key={mid}
+                      type="button"
+                      onClick={() => onOpenMatrix(mid)}
+                      className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2 py-0.5 text-[11px] font-medium text-[#1D4E7A] hover:bg-[#E8F2FC]"
+                    >
+                      {formatMatrixNameHuman(mid)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="text-[#4F647A]">
+                <strong className="text-[#1E2F42]">Resultados esperados:</strong> {cleanInternalCodes(p.outputs)}
+              </div>
+              <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] px-2.5 py-1.5 text-[#5C3A00]">
+                <strong>Atenção importante:</strong> {cleanInternalCodes(p.blockers)}
               </div>
             </div>
-            <dl className="mt-2.5 space-y-1.5 text-xs">
-              <div>
-                <dt className="inline font-semibold text-[#52657A]">Grão: </dt>
-                <dd className="inline text-[#25364A]">{p.grain}</dd>
-              </div>
-              <div>
-                <dt className="inline font-semibold text-[#52657A]">Saídas: </dt>
-                <dd className="inline text-[#25364A]">{p.outputs}</dd>
-              </div>
-              <div className="border border-[#E7EDF2] bg-[#FFF0D3] px-2 py-1 text-[#25364A]">
-                <strong>Bloqueador:</strong> {p.blockers}
-              </div>
-            </dl>
           </div>
         ))}
       </div>
@@ -286,7 +282,7 @@ export const PerfisPage: React.FC<{ onOpenMatrix: (matrixId: string) => void }> 
   );
 };
 
-/* ========================= 8. METAMATRIZ 20x20 ========================= */
+/* ========================= VISÃO INTEGRADA ========================= */
 export const MetamatrizPage: React.FC = () => {
   const [selectedPair, setSelectedPair] = useState<{ from: string; to: string }>({ from: 'MI14', to: 'MI15' });
 
@@ -297,45 +293,53 @@ export const MetamatrizPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="Metamatriz Complexa 𝔐(q,σ) — Matriz Dirigida K (20×20) e Hiperarestas H"
-        purpose="Visualiza a matriz de contratos dirigidos K entre MI01–MI20. K não é simétrica e sua diagonal representa autotransformações (não identidade trivial)."
+        title="Visão integrada das dimensões do SUS"
+        purpose="Mostra como as 20 dimensões do SUS se influenciam mutuamente, respeitando a direção correta de cada relação."
         howToUse={[
-          'Clique em qualquer célula (linha origem → coluna destino) da grade 20×20 para inspecionar o contrato dirigido.',
-          'Compare a direção (i → j) com a reversa (j → i) para verificar a não-simetria estrutural.',
-          'Consulte as 5 hiperarestas H (acoplamentos simultâneos de 3+ matrizes) e as 8 rotas R-A..R-T abaixo.',
+          'Clique em qualquer célula da grade para ver se existe relação direta entre a dimensão de origem (linha) e a de destino (coluna).',
+          'Consulte abaixo as conexões simultâneas entre múltiplas dimensões e os percursos completos de análise.',
         ]}
-        caution="Total de subconjuntos não vazios em 20 matrizes = 2^20 − 1 = 1.048.575. Apenas cruzamentos com contrato Compat_r válido são autorizados."
+        caution="Relações entre áreas diferentes do SUS nem sempre funcionam nos dois sentidos; cruzamentos sem base conceitual válida não são permitidos."
       />
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
-            <Grid3X3 className="h-4 w-4 text-[#245784]" /> Grade Interativa 20×20 — Contratos Dirigidos K(origem → destino)
+          <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#1E2F42]">
+            <Grid3X3 className="h-4 w-4 text-[#1D4E7A]" /> Mapa de relações entre as 20 dimensões
           </h2>
-          <div className="flex flex-wrap gap-3 font-mono text-[11px] text-[#52657A]">
-            <span>■ Azul (#DCEBFA): Contrato dirigido K</span>
-            <span>■ Lavanda (#EDE8F7): Diagonal ≠ I (autotransformação)</span>
-            <span>■ Claro (#F7FAFC): Sem aresta direta</span>
+          <div className="flex flex-wrap gap-3 text-xs text-[#52657A]">
+            <span>■ Azul: relação direta entre dimensões</span>
+            <span>■ Lilás: atualização interna da própria dimensão</span>
+            <span>■ Branco: sem ligação direta</span>
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="border-collapse font-mono text-[10px]">
+          <table className="border-collapse text-[11px]">
             <thead>
               <tr>
-                <th className="border border-[#D3DEE8] bg-[#F7FAFC] px-1.5 py-1 text-left">De \ Para</th>
-                {MATRICES_MI.map((col) => (
-                  <th key={col.id} className="border border-[#D3DEE8] bg-[#F7FAFC] px-1 py-1 text-center text-[#245784]">
-                    {col.id.slice(2)}
+                <th className="border border-[#D8E2EC] bg-[#F7FAFC] px-2 py-1 text-left font-semibold text-[#4F647A]">
+                  Origem \ Destino
+                </th>
+                {MATRICES_MI.map((col, idx) => (
+                  <th
+                    key={col.id}
+                    title={formatMatrixNameHuman(col.id, col.name)}
+                    className="border border-[#D8E2EC] bg-[#F7FAFC] px-1.5 py-1 text-center font-semibold text-[#1D4E7A]"
+                  >
+                    {idx + 1}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {MATRICES_MI.map((row) => (
+              {MATRICES_MI.map((row, rIdx) => (
                 <tr key={row.id}>
-                  <th className="border border-[#D3DEE8] bg-[#F7FAFC] px-1.5 py-1 text-left text-[#245784]">
-                    {row.id}
+                  <th
+                    title={formatMatrixNameHuman(row.id, row.name)}
+                    className="max-w-[200px] truncate border border-[#D8E2EC] bg-[#F7FAFC] px-2 py-1 text-left font-medium text-[#1E2F42]"
+                  >
+                    {rIdx + 1}. {formatMatrixNameHuman(row.id, row.name)}
                   </th>
                   {MATRICES_MI.map((col) => {
                     const key = `${row.id}->${col.id}`;
@@ -344,23 +348,23 @@ export const MetamatrizPage: React.FC = () => {
                     const isSelected = selectedPair.from === row.id && selectedPair.to === col.id;
                     const isTransversal = row.id === 'MI01' || row.id === 'MI20' || col.id === 'MI20';
                     const bg = isSelected
-                      ? 'bg-[#245784] text-white'
+                      ? 'bg-[#1D4E7A] text-[#FFFFFF]'
                       : c
                         ? isDiag
-                          ? 'bg-[#EDE8F7] text-[#25364A]'
-                          : 'bg-[#DCEBFA] text-[#25364A]'
+                          ? 'bg-[#EDE8F7] text-[#4C2C7A]'
+                          : 'bg-[#DCEBFA] text-[#163D61]'
                         : isTransversal && !isDiag
-                          ? 'bg-[#E2F1E7] text-[#52657A]'
-                          : 'bg-[#FFFFFF] text-[#D3DEE8]';
+                          ? 'bg-[#EFF8F2] text-[#52657A]'
+                          : 'bg-[#FFFFFF] text-[#CBD8E4]';
                     return (
-                      <td key={col.id} className="border border-[#D3DEE8] p-0">
+                      <td key={col.id} className="border border-[#D8E2EC] p-0">
                         <button
                           type="button"
                           onClick={() => setSelectedPair({ from: row.id, to: col.id })}
-                          title={`${row.id} → ${col.id}${c ? `: ${c.description}` : ''}`}
-                          className={`block h-6 w-7 text-center transition-colors hover:outline hover:outline-1 hover:outline-[#245784] ${bg}`}
+                          title={`${formatMatrixNameHuman(row.id)} → ${formatMatrixNameHuman(col.id)}`}
+                          className={`block h-6 w-7 text-center font-semibold transition-colors hover:outline hover:outline-1 hover:outline-[#1D4E7A] ${bg}`}
                         >
-                          {c ? (isDiag ? 'T' : 'K') : isTransversal && !isDiag ? '·' : ''}
+                          {c ? (isDiag ? '•' : '→') : isTransversal && !isDiag ? '·' : ''}
                         </button>
                       </td>
                     );
@@ -371,63 +375,64 @@ export const MetamatrizPage: React.FC = () => {
           </table>
         </div>
 
-        <div className="mt-4 border border-[#D3DEE8] bg-[#F7FAFC] p-4 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
-            <span className="font-semibold text-[#245784]">
-              Inspetor de Célula: {selectedPair.from} → {selectedPair.to}
+        <div className="mt-4 rounded-sm border border-[#D8E2EC] bg-[#F7FAFC] p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-[#1D4E7A]">
+              Relação selecionada: {formatMatrixNameHuman(selectedPair.from)} → {formatMatrixNameHuman(selectedPair.to)}
             </span>
-            <span>
+            <span className="text-[#52657A]">
               {selectedPair.from === selectedPair.to
-                ? 'Diagonal ≠ Identidade'
+                ? 'Análise interna da dimensão'
                 : reverseContract
-                  ? 'Contrato reverso também existe'
-                  : 'Assimetria confirmada (reverso inexistente)'}
+                  ? 'Influência nos dois sentidos'
+                  : 'Relação em sentido único'}
             </span>
           </div>
           {activeContract ? (
-            <div className="mt-2 space-y-1 text-[#25364A]">
-              <p><strong>Operador ({activeContract.operatorType}) · Rota {activeContract.route}:</strong> {activeContract.description}</p>
-              <p><strong>Regra Compat_r:</strong> {activeContract.compatibilityRule}</p>
-              <p><strong>Justificativa de não-simetria:</strong> {activeContract.nonSymmetricReason}</p>
-              <p className="text-[#245784]"><strong>Condição de veto:</strong> {activeContract.vetoCondition}</p>
+            <div className="mt-2 space-y-1.5 leading-relaxed text-[#25364A]">
+              <p><strong>Como se conectam:</strong> {cleanInternalCodes(activeContract.description)}</p>
+              <p><strong>Condição de compatibilidade:</strong> {cleanInternalCodes(activeContract.compatibilityRule)}</p>
+              <p><strong>Por que a direção importa:</strong> {cleanInternalCodes(activeContract.nonSymmetricReason)}</p>
+              <p className="text-[#7A4B00]"><strong>Quando a relação é bloqueada:</strong> {cleanInternalCodes(activeContract.vetoCondition)}</p>
             </div>
           ) : (
             <p className="mt-2 text-[#52657A]">
-              Não há contrato dirigido primário K({selectedPair.from} → {selectedPair.to}). Cruzamento direto sem contrato registrado ou sem passagem por MI01/MI20 é bloqueado.
+              Não há relação direta entre estas duas dimensões. Para conectá-las com segurança, é necessário passar pelas dimensões intermediárias ou pela visão integrada.
             </p>
           )}
         </div>
       </section>
 
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4">
-          <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-            Hiperarestas H (Acoplamento Simultâneo de 3+ Matrizes)
+        <div className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-4">
+          <h3 className="mb-3 font-display text-sm font-semibold text-[#1E2F42]">
+            Conexões simultâneas entre múltiplas dimensões
           </h3>
           <div className="space-y-2.5 text-xs">
             {HYPEREDGES_H.map((h) => (
-              <div key={h.id} className="border border-[#E7EDF2] bg-[#F7FAFC] p-3">
-                <div className="font-mono font-semibold text-[#245784]">
-                  {h.id} · {h.name} ({h.matrices.join(' ∩ ')})
+              <div key={h.id} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
+                <div className="font-semibold text-[#1D4E7A]">{cleanInternalCodes(h.name)}</div>
+                <div className="mt-0.5 text-[11px] text-[#52657A]">
+                  Envolve: {h.matrices.map((m) => formatMatrixNameHuman(m)).join(' + ')}
                 </div>
-                <p className="mt-1 text-[#25364A]">{h.simultaneityCondition}</p>
-                <p className="mt-1 font-medium text-[#52657A]">Veto: {h.vetoRule}</p>
+                <p className="mt-1.5 text-[#25364A]">{cleanInternalCodes(h.simultaneityCondition)}</p>
+                <p className="mt-1 text-[#7A4B00]">Restrição obrigatória: {cleanInternalCodes(h.vetoRule)}</p>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4">
-          <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-            Rotas Canônicas da Metamatriz (R-A a R-G e R-T)
+        <div className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-4">
+          <h3 className="mb-3 font-display text-sm font-semibold text-[#1E2F42]">
+            Percursos completos de análise no SUS
           </h3>
           <div className="space-y-2 text-xs">
             {ROUTES_METAMATRIX.map((r) => (
-              <div key={r.id} className="border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
-                <div className="font-mono font-semibold text-[#245784]">
-                  {r.id} · {r.matrices.join(' → ')}
+              <div key={r.id} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
+                <div className="font-semibold text-[#1E2F42]">{cleanInternalCodes(r.flow)}</div>
+                <div className="mt-1 text-[11px] text-[#52657A]">
+                  Dimensões percorridas: {r.matrices.map((m) => formatMatrixNameHuman(m)).join(' → ')}
                 </div>
-                <p className="mt-0.5 text-[#25364A]">{r.flow}</p>
               </div>
             ))}
           </div>
@@ -437,12 +442,12 @@ export const MetamatrizPage: React.FC = () => {
   );
 };
 
-/* ========================= 9. CRUZAMENTOS ========================= */
+/* ========================= RELAÇÕES ENTRE INFORMAÇÕES ========================= */
 export const CruzamentosPage: React.FC = () => {
   const [fromMatrix, setFromMatrix] = useState('MI14');
   const [toMatrix, setToMatrix] = useState('MI15');
-  const [leftKeysStr, setLeftKeysStr] = useState('MUN-001, MUN-002, MUN-003');
-  const [rightKeysStr, setRightKeysStr] = useState('MUN-001, MUN-002, MUN-003');
+  const [leftKeysStr, setLeftKeysStr] = useState('Município A, Município B, Município C');
+  const [rightKeysStr, setRightKeysStr] = useState('Município A, Município B, Município C');
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -456,67 +461,88 @@ export const CruzamentosPage: React.FC = () => {
       const res = await misusApi.executeMetamatrix({ fromMatrix, toMatrix, leftKeys, rightKeys });
       setResult(res);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao executar cruzamento dirigido.');
+      setErrorMsg(
+        sanitizeUserError(err, 'Não foi possível verificar o cruzamento entre essas dimensões.'),
+      );
     } finally {
       setLoading(false);
     }
   };
 
+  const compatible = Boolean(result?.compatible ?? result?.allowed ?? result?.ok);
+  const joinCheck = (result?.joinCheck ?? result?.cardinalityCheck) as Record<string, unknown> | undefined;
+  const blockedManyToMany = Boolean(joinCheck?.manyToManyDetected || result?.blocked);
+  const summaryReason =
+    typeof result?.reason === 'string'
+      ? cleanInternalCodes(result.reason)
+      : typeof joinCheck?.message === 'string'
+        ? cleanInternalCodes(joinCheck.message)
+        : compatible
+          ? 'As dimensões escolhidas são compatíveis e os identificadores informados permitem cruzamento seguro sem duplicação indevida.'
+          : 'O cruzamento foi bloqueado para evitar duplicação indevida ou ligação entre dimensões sem compatibilidade direta.';
+
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="Executor de Cruzamentos Dirigidos e Validação de Cardinalidade (MP09)"
-        purpose="Valida compatibilidade Compat_r(a,b), testa contratos dirigidos K e bloqueia automaticamente explosões cartesianas N:N."
+        title="Relações entre informações do SUS"
+        purpose="Verifica se duas dimensões do SUS podem ser cruzadas com segurança e impede automaticamente combinações que duplicariam registros ou distorceriam totais."
         howToUse={[
-          'Escolha a matriz de origem e a matriz de destino.',
-          'Informe as chaves da esquerda e da direita (teste chaves repetidas em ambos os lados para acionar o bloqueio N:N).',
-          'Clique em Executar cruzamento dirigido.',
+          'Escolha a dimensão de origem e a dimensão de destino.',
+          'Informe os territórios ou unidades de cada conjunto separados por vírgula.',
+          'Clique em Verificar relação para confirmar se o cruzamento é seguro.',
         ]}
-        expectedOutput="Resultado de compatibilidade Compat_r, verificação de não-simetria K(i→j) e detecção de cardinalidade N:N."
       />
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-semibold">Matriz Origem</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Dimensão de origem</label>
             <select
               value={fromMatrix}
               onChange={(e) => setFromMatrix(e.target.value)}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-2 text-xs text-[#1E2F42]"
             >
               {MATRICES_MI.map((m) => (
-                <option key={m.id} value={m.id}>{m.id} — {m.name}</option>
+                <option key={m.id} value={m.id}>
+                  {formatMatrixNameHuman(m.id, m.name)}
+                </option>
               ))}
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Matriz Destino</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Dimensão de destino</label>
             <select
               value={toMatrix}
               onChange={(e) => setToMatrix(e.target.value)}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-2 text-xs text-[#1E2F42]"
             >
               {MATRICES_MI.map((m) => (
-                <option key={m.id} value={m.id}>{m.id} — {m.name}</option>
+                <option key={m.id} value={m.id}>
+                  {formatMatrixNameHuman(m.id, m.name)}
+                </option>
               ))}
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Chaves Origem (separadas por vírgula)</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">
+              Unidades da origem (separadas por vírgula)
+            </label>
             <input
               type="text"
               value={leftKeysStr}
               onChange={(e) => setLeftKeysStr(e.target.value)}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-2 text-xs text-[#1E2F42]"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Chaves Destino (separadas por vírgula)</label>
+            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">
+              Unidades do destino (separadas por vírgula)
+            </label>
             <input
               type="text"
               value={rightKeysStr}
               onChange={(e) => setRightKeysStr(e.target.value)}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs"
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-2 text-xs text-[#1E2F42]"
             />
           </div>
         </div>
@@ -526,24 +552,24 @@ export const CruzamentosPage: React.FC = () => {
             type="button"
             disabled={loading}
             onClick={handleExecute}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b]"
+            className="inline-flex items-center gap-1.5 rounded-sm bg-[#1D4E7A] px-4 py-2 text-xs font-semibold text-[#FFFFFF] hover:bg-[#163D61]"
           >
-            <GitMerge className="h-4 w-4" /> {loading ? 'Validando...' : 'Executar cruzamento dirigido'}
+            <GitMerge className="h-4 w-4" /> {loading ? 'Verificando...' : 'Verificar relação'}
           </button>
           <button
             type="button"
             onClick={() => {
-              setLeftKeysStr('MUN-001, MUN-001, MUN-002');
-              setRightKeysStr('MUN-001, MUN-001, MUN-002');
+              setLeftKeysStr('Município A, Município A, Município B');
+              setRightKeysStr('Município A, Município A, Município B');
             }}
-            className="whitespace-nowrap border border-[#D3DEE8] bg-[#FFF0D3] px-3 py-2 text-xs font-semibold text-[#25364A]"
+            className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] px-3 py-2 text-xs font-semibold text-[#5C3A00] hover:bg-[#FCEFC7]"
           >
-            Carregar caso N:N (teste MP09)
+            Testar exemplo com duplicidade
           </button>
         </div>
 
         {errorMsg && (
-          <div className="mt-3 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+          <div className="mt-4 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs font-medium text-[#7A4B00]">
             {errorMsg}
           </div>
         )}
@@ -551,24 +577,42 @@ export const CruzamentosPage: React.FC = () => {
         {!result ? (
           <div className="mt-4">
             <HonestEmptyState
-              title="Nenhum cruzamento executado ainda"
-              description="Nenhum par (origem → destino) foi avaliado nesta tela. Clique em 'Executar cruzamento dirigido' ou carregue o caso N:N para testar a função Compat_r e o bloqueio cartesiano."
-              reason="Compat_r aguardando execução explícita · Zero chaves padrão injetadas (NC07)"
-              actionLabel="Executar cruzamento dirigido"
+              title="Nenhuma relação verificada ainda"
+              description="Escolha as duas dimensões acima e clique em Verificar relação para confirmar se o cruzamento pode ser feito com segurança."
+              actionLabel="Verificar relação agora"
               onAction={handleExecute}
             />
           </div>
         ) : (
-          <pre className="mt-4 overflow-x-auto border border-[#D3DEE8] bg-[#F7FAFC] p-3.5 font-mono text-xs text-[#25364A]">
-            {JSON.stringify(result, null, 2)}
-          </pre>
+          <div className="mt-4 rounded-sm border border-[#D8E2EC] bg-[#F7FAFC] p-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E3ECF3] pb-2.5">
+              <div className="font-semibold text-[#1E2F42]">
+                {formatMatrixNameHuman(fromMatrix)} → {formatMatrixNameHuman(toMatrix)}
+              </div>
+              <span
+                className={`font-semibold ${
+                  compatible && !blockedManyToMany ? 'text-[#185C37]' : 'text-[#9A3412]'
+                }`}
+              >
+                {compatible && !blockedManyToMany
+                  ? '● Cruzamento seguro e compatível'
+                  : '✕ Cruzamento bloqueado por segurança'}
+              </span>
+            </div>
+            <p className="mt-2.5 leading-relaxed text-[#25364A]">{summaryReason}</p>
+            {blockedManyToMany && (
+              <p className="mt-1.5 text-[#7A4B00]">
+                Foram encontradas unidades repetidas nos dois lados. Cruzar esses registros diretamente multiplicaria os números e distorceria o resultado final.
+              </p>
+            )}
+          </div>
         )}
       </section>
     </div>
   );
 };
 
-/* ========================= 10. CENÁRIOS (PLANOS A–G) ========================= */
+/* ========================= ALTERNATIVAS E CENÁRIOS ========================= */
 export const CenariosPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> = ({ latestTask }) => {
   const [lambdaThreshold, setLambdaThreshold] = useState(40000);
   const [omega0Only, setOmega0Only] = useState(false);
@@ -589,7 +633,9 @@ export const CenariosPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> =
       });
       setPlans(res.plans);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro na avaliação da carteira de cenários.');
+      setErrorMsg(
+        sanitizeUserError(err, 'Não foi possível avaliar as alternativas de cenário no momento.'),
+      );
     } finally {
       setLoading(false);
     }
@@ -598,50 +644,51 @@ export const CenariosPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> =
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="Cenários, Carteira de Planos A–G, Ω0 e Vetos Não-Compensatórios"
-        purpose="Testa os Planos A–G contra restrições rígidas independentes (AX01–AX12): piso assistencial (AX03), equidade (AX08), capacidade física (AX02/MI08), orçamento (MI14) e fluxo de caixa (MI15)."
+        title="Alternativas e cenários de atuação no SUS"
+        purpose="Compara alternativas de gestão frente a limites obrigatórios que não podem ser compensados entre si: proteção do atendimento à população, capacidade de atendimento, equidade, orçamento e caixa."
         howToUse={[
-          'Ajuste o limiar λ (R$/QALY) ou ative o cenário prudencial Ω0 (sem novos recursos).',
-          'Clique em Avaliar Carteira A–G (fixture demonstrativa SINTÉTICO isolada) e verifique os vetos AX01–AX12 e a fronteira de Pareto.',
+          'Ajuste o valor de referência por ano de vida ganho ou ative a restrição de orçamento sem novos recursos.',
+          'Clique em Simular comparação de alternativas para ver quais opções são viáveis e quais possuem impedimento obrigatório.',
         ]}
-        expectedOutput="Tabela de admissibilidade não-compensatória por plano com marcadores de proveniência de 24 campos."
-        caution="Regra AX06 (Não compensação): nenhuma economia fiscal, BML positivo ou RCEI favorável pode compensar ruptura de caixa ou desassistência. Fixtures A–G nunca são injetados em modo REAL (NC06)."
+        caution="Nenhuma economia financeira compensa redução do atendimento mínimo à população ou falta de caixa para manter os serviços funcionando."
       />
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-wrap items-end gap-4">
             <div>
-              <label className="mb-1 block text-xs font-semibold">Limiar de referência λ (R$/QALY)</label>
+              <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">
+                Valor de referência por benefício em saúde (R$)
+              </label>
               <input
                 type="number"
                 value={lambdaThreshold}
                 onChange={(e) => setLambdaThreshold(Number(e.target.value) || 40000)}
-                className="w-36 border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-1.5 font-mono text-xs tabular-nums"
+                className="w-44 rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-1.5 text-xs tabular-nums text-[#1E2F42]"
               />
             </div>
-            <label className="inline-flex items-center gap-2 pb-1.5 text-xs font-medium text-[#25364A]">
+            <label className="inline-flex cursor-pointer items-center gap-2 pb-1.5 text-xs font-medium text-[#1E2F42]">
               <input
                 type="checkbox"
                 checked={omega0Only}
                 onChange={(e) => setOmega0Only(e.target.checked)}
-                className="h-4 w-4 accent-[#245784]"
+                className="h-4 w-4 accent-[#1D4E7A]"
               />
-              Cenário prudencial Ω0 (AX01 — bloquear planos que exigem novos recursos)
+              Considerar apenas alternativas sem novos recursos financeiros
             </label>
           </div>
           <button
             type="button"
             onClick={handleEvaluate}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b]"
+            className="inline-flex items-center gap-1.5 rounded-sm bg-[#1D4E7A] px-4 py-2 text-xs font-semibold text-[#FFFFFF] hover:bg-[#163D61]"
           >
-            <Play className="h-4 w-4" /> {loading ? 'Avaliando...' : 'Avaliar Carteira A–G (Simulação)'}
+            <Play className="h-4 w-4" /> {loading ? 'Avaliando alternativas...' : 'Simular comparação de alternativas'}
           </button>
         </div>
 
         {errorMsg && (
-          <div className="mt-3 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+          <div className="mt-4 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs font-medium text-[#7A4B00]">
             {errorMsg}
           </div>
         )}
@@ -649,10 +696,9 @@ export const CenariosPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> =
         {plans.length === 0 ? (
           <div className="mt-4">
             <HonestEmptyState
-              title="Nenhuma carteira de cenários avaliada"
-              description="Os Planos demonstrativos A–G permanecem isolados (NC06) e nunca são carregados silenciosamente em análises reais. Clique acima para executar explicitamente a simulação SINTÉTICO da carteira A–G."
-              reason="Fixture demonstrativo isolado · 0 planos avaliados automaticamente"
-              actionLabel="Avaliar Carteira A–G (Simulação)"
+              title="Nenhuma simulação de alternativas realizada ainda"
+              description="As alternativas demonstrativas permanecem separadas das análises com dados reais. Clique no botão acima para executar uma simulação comparativa."
+              actionLabel="Simular comparação de alternativas"
               onAction={handleEvaluate}
             />
           </div>
@@ -661,55 +707,57 @@ export const CenariosPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> =
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                    <th className="px-2.5 py-2">Plano</th>
-                    <th className="px-2.5 py-2">Admissibilidade</th>
-                    <th className="px-2.5 py-2 text-right">Piso MI10</th>
-                    <th className="px-2.5 py-2 text-right">Capac. MI08</th>
-                    <th className="px-2.5 py-2 text-right">Orçam. MI14</th>
-                    <th className="px-2.5 py-2 text-right">Caixa MI15</th>
-                    <th className="px-2.5 py-2 text-right">BML (R$)</th>
-                    <th className="px-2.5 py-2">Proveniência</th>
+                  <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                    <th className="px-3 py-2 font-semibold">Alternativa</th>
+                    <th className="px-3 py-2 font-semibold">Situação</th>
+                    <th className="px-3 py-2 text-right font-semibold">Piso de atendimento</th>
+                    <th className="px-3 py-2 text-right font-semibold">Margem de capacidade</th>
+                    <th className="px-3 py-2 text-right font-semibold">Saldo orçamentário</th>
+                    <th className="px-3 py-2 text-right font-semibold">Caixa mínimo</th>
+                    <th className="px-3 py-2 text-right font-semibold">Benefício líquido</th>
+                    <th className="px-3 py-2 font-semibold">Origem</th>
                   </tr>
                 </thead>
                 <tbody>
                   {plans.map((p) => (
-                    <tr key={p.planId} className="border-b border-[#E7EDF2]">
-                      <td className="px-2.5 py-2">
-                        <div className="font-semibold text-[#25364A]">{p.name}</div>
+                    <tr key={p.planId} className="border-b border-[#EDF2F7]">
+                      <td className="px-3 py-2.5">
+                        <div className="font-semibold text-[#1E2F42]">
+                          Plano {p.planId} — {cleanInternalCodes(p.name)}
+                        </div>
                         {p.vetos.length > 0 && (
-                          <div className="mt-1 space-y-0.5 text-[11px] text-[#92400E]">
+                          <div className="mt-1 space-y-0.5 text-[11px] text-[#7A4B00]">
                             {p.vetos.map((v, i) => (
                               <div key={i} className="flex items-start gap-1">
                                 <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0" />
-                                <span>{v}</span>
+                                <span>{cleanInternalCodes(v)}</span>
                               </div>
                             ))}
                           </div>
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-2.5 py-2 font-mono text-[11px] font-semibold">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-xs font-semibold">
                         {p.admissible ? (
-                          <span className="inline-flex items-center gap-1 text-[#166534]">
+                          <span className="inline-flex items-center gap-1 text-[#185C37]">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            {p.paretoEfficient ? 'ADMISSÍVEL · PARETO' : 'ADMISSÍVEL'}
+                            {p.paretoEfficient ? 'Viável (destaque)' : 'Viável'}
                           </span>
                         ) : (
-                          <span className="text-[#9A3412]">✖ VETADO (FAIL)</span>
+                          <span className="text-[#9A3412]">Com impedimento</span>
                         )}
                       </td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">{p.metrics.careFloorDelta}%</td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">{p.metrics.capacityHoursMargin} h</td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">
-                        {p.metrics.budgetBalance >= 0 ? `+${p.metrics.budgetBalance}` : p.metrics.budgetBalance}
+                      <td className="px-3 py-2.5 text-right tabular-nums">{formatNumberPtBr(p.metrics.careFloorDelta, '%')}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">{formatNumberPtBr(p.metrics.capacityHoursMargin, 'h')}</td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">
+                        {p.metrics.budgetBalance >= 0 ? `+${formatNumberPtBr(p.metrics.budgetBalance)}` : formatNumberPtBr(p.metrics.budgetBalance)}
                       </td>
-                      <td className={`px-2.5 py-2 text-right font-mono font-semibold tabular-nums ${p.metrics.cashFlowMin < 0 ? 'bg-[#FFF0D3] text-[#9A3412]' : ''}`}>
-                        {p.metrics.cashFlowMin >= 0 ? `+${p.metrics.cashFlowMin}` : p.metrics.cashFlowMin}
+                      <td className={`px-3 py-2.5 text-right font-semibold tabular-nums ${p.metrics.cashFlowMin < 0 ? 'bg-[#FFF5E0] text-[#9A3412]' : ''}`}>
+                        {p.metrics.cashFlowMin >= 0 ? `+${formatNumberPtBr(p.metrics.cashFlowMin)}` : formatNumberPtBr(p.metrics.cashFlowMin)}
                       </td>
-                      <td className="px-2.5 py-2 text-right font-mono tabular-nums">
-                        {p.metrics.nmb?.toLocaleString('pt-BR')}
+                      <td className="px-3 py-2.5 text-right tabular-nums">
+                        {formatNumberPtBr(p.metrics.nmb, 'R$')}
                       </td>
-                      <td className="px-2.5 py-2">
+                      <td className="px-3 py-2.5">
                         <ProvenanceTooltip provenance={p.provenance} compact />
                       </td>
                     </tr>
@@ -719,9 +767,9 @@ export const CenariosPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> =
             </div>
 
             <InstitutionalBarChart
-              title="Comparativo de Fluxo de Caixa Mínimo (MI15) por Plano"
-              unit="R$ milhões (negativo aciona veto imediato)"
-              originNotice={plans[0].provenance.originLabel}
+              title="Comparativo de disponibilidade mínima de caixa por alternativa"
+              unit="R$ milhões (valores negativos impedem a adoção da alternativa)"
+              originNotice={formatDataNatureShort(plans[0].provenance.origin)}
               data={plans.map((p) => ({
                 label: `Plano ${p.planId}`,
                 value: p.metrics.cashFlowMin,

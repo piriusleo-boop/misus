@@ -169,7 +169,7 @@ export function interpretQuestionDeterministically(params: {
     suggested_matrices: matrices,
     suggested_territory_query: territoryHint,
     suggested_period_hint: periodMatch,
-    rationale: `Perfil ${profileId} (${profileSpec?.name ?? 'MISUS'}) e rota ${routeId} selecionados de forma determinística conforme escopo da pergunta e contratos MI01–MI20.`,
+    rationale: `Tema "${profileSpec?.name ?? 'Análise do SUS'}" selecionado com base na pergunta informada e nas dimensões do Sistema Único de Saúde relacionadas ao tema.`,
   };
 }
 
@@ -566,11 +566,12 @@ export class GeminiAutomationAgent {
 
     const model = 'gemini-4-hydrogen';
     const prompt = [
-      'Você é o assistente de planejamento estruturado da MISUS (Matriz Institucional do SUS) sob governança SATYA.',
-      'Regras inegociáveis: NUNCA invente números observados do SUS, NUNCA afirme release_global=true, NUNCA proponha síntese para MI01, MI03, MI05 ou MI20.',
-      `Perfis válidos: ${PROFILE_IDS.join(', ')}.`,
-      `Rotas válidas: ${ROUTE_IDS.join(', ')}.`,
-      `Matrizes válidas: ${MATRIX_IDS.join(', ')}.`,
+      'Você apoia a organização de análises sobre o Sistema Único de Saúde (SUS) na ferramenta MISUS.',
+      'Regras obrigatórias: nunca invente números observados do SUS, nunca afirme aprovação institucional automática e nunca proponha dados simulados para dimensões normativas, federativas ou de síntese institucional.',
+      'No campo rationale, escreva sempre em português brasileiro natural, claro e compreensível para gestores e cidadãos, sem citar códigos internos como MI01, MIS-12, R-E ou SATYA.',
+      `Perfis válidos (uso apenas no campo estruturado): ${PROFILE_IDS.join(', ')}.`,
+      `Rotas válidas (uso apenas no campo estruturado): ${ROUTE_IDS.join(', ')}.`,
+      `Matrizes válidas (uso apenas no campo estruturado): ${MATRIX_IDS.join(', ')}.`,
       `Datasets oficiais catalogados: ${OFFICIAL_DATASET_CATALOG.map((d) => `${d.dataset_id} (${d.organ}: ${d.target_matrices.join(',')})`).join('; ')}.`,
       `Pergunta do usuário: "${screen.safeText}"`,
       params.profileId ? `Perfil já selecionado pelo usuário: ${params.profileId}` : '',

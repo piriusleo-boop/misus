@@ -1,35 +1,23 @@
 /**
- * MISUS — Simplified User Journey & Unified Results / Data-Sources Pages (MISUS-AUTO-DATA-1.0 §02, §10, §13)
+ * MISUS — Jornada Simplificada, Resultados Narrativos e Fontes Públicas (§09–§15, §18)
  *
- * Implements:
- * - AnalisarSusWorkspace: 3 primary choices (Theme/Profile, Official Territory, Period) + optional question
- *   + Primary CTA ("Analisar — dados oficiais primeiro; simular lacunas admissíveis")
- *   + Secondary CTA ("Atualizar dados" sync-only without executing analysis — AUTO-35)
- *   + Collapsible Advanced Options (STRICT_REAL, HYBRID_AUTHORIZED, SYNTHETIC_ISOLATED, Ω0, Gemini/Search)
- * - ResultadosUnificadosPage: Summary strip with exact |Q_real|/|Q|, |Q_synth|/|Q|, |Q_block|/|Q| denominators,
- *   permanent SUS disclaimer, release_global=false, and progressive tabs (Diagnóstico, Matrizes/Células,
- *   Cenários/Indicadores, Relatórios ED16).
- * - DadosEFontesPage: Dataset-level catalog table, freshness calendar, explicit sync-only action, watermarks,
- *   access ledger, and links to 6-layer bitemporal store.
+ * - AnalisarSusWorkspace: 4 perguntas simples e naturais + botões "Realizar análise" e "Atualizar dados"
+ * - ResultadosUnificadosPage: leitura clara orientada à realidade do SUS (resposta direta,
+ *   principais resultados com contexto e origem, alternativas e indicadores, relatórios)
+ * - DadosEFontesPage: catálogo legível das fontes públicas oficiais e atualização sob demanda
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ChevronDown,
   ChevronRight,
-  Database,
   Download,
   FileText,
-  Globe,
-  Layers,
   Play,
   RefreshCw,
   Search,
-  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import type {
-  AccessRecord,
   AnalysisTaskRecord,
   DatasetCatalogEntry,
   GeminiProposalBundle,
@@ -37,69 +25,78 @@ import type {
   SyncJobReport,
   Territory,
 } from '../../shared/contracts/misus.ts';
-import { getOriginDisplayLabel, MANDATORY_SUS_DISCLAIMER, type DataNature } from '../../shared/contracts/misus.ts';
+import { MANDATORY_SUS_DISCLAIMER, type DataNature } from '../../shared/contracts/misus.ts';
 import { PROFILES_MIS } from '../../shared/registry/catalogs.ts';
 import { HonestEmptyState } from '../components/ContextualGuide.tsx';
 import { ProvenanceTooltip } from '../components/ProvenanceTooltip.tsx';
 import { TerritorySelector } from '../components/TerritorySelector.tsx';
 import { misusApi } from '../lib/api.ts';
+import {
+  cleanInternalCodes,
+  formatAdapterStatusHuman,
+  formatDataNatureHuman,
+  formatDataNatureNotice,
+  formatDataNatureShort,
+  formatEpistemicStateShort,
+  formatLimitationHuman,
+  formatMatrixNameHuman,
+  formatNumberPtBr,
+  formatOrchestrationPolicyHuman,
+  formatPeriodHuman,
+  formatPeriodicityHuman,
+  formatProfileNameHuman,
+  formatProfileSubtitleHuman,
+  formatSourceCategoryHuman,
+  ORCHESTRATION_POLICY_HUMAN,
+  sanitizeUserError,
+} from '../lib/naturalLanguage.ts';
 
-const OriginBadge: React.FC<{ nature: DataNature }> = ({ nature }) => {
+const OriginIndicator: React.FC<{ nature: DataNature }> = ({ nature }) => {
   const cfg =
     nature === 'REAL'
-      ? { cls: 'border-[#166534] bg-[#E8F4EC] text-[#166534]', glyph: '●' }
+      ? { cls: 'border-[#B7DFC5] bg-[#E7F4EC] text-[#185C37]', glyph: '●' }
       : nature === 'HÍBRIDO'
-        ? { cls: 'border-[#245784] bg-[#DCEBFA] text-[#25364A]', glyph: '◈' }
+        ? { cls: 'border-[#BBD5EE] bg-[#E8F2FC] text-[#1D4E7A]', glyph: '◐' }
         : nature === 'IMPUTADO'
-          ? { cls: 'border-[#52657A] bg-[#EDE8F7] text-[#25364A]', glyph: '◆' }
-          : { cls: 'border-[#B45309] bg-[#FFF0D3] text-[#9A3412]', glyph: '▲' };
+          ? { cls: 'border-[#D4C5EA] bg-[#F3EEFA] text-[#4C2C7A]', glyph: '▲' }
+          : { cls: 'border-[#E6C98B] bg-[#FFF5E0] text-[#7A4B00]', glyph: '◈' };
   return (
-    <span className={`inline-flex items-center gap-1.5 border px-2.5 py-1 font-mono text-[11px] font-semibold ${cfg.cls}`}>
+    <span className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-semibold ${cfg.cls}`}>
       <span aria-hidden="true">{cfg.glyph}</span>
-      <span>{getOriginDisplayLabel(nature)}</span>
+      <span>{formatDataNatureShort(nature)}</span>
     </span>
   );
 };
 
 const PERIOD_PRESETS: Array<{ value: string; label: string }> = [
-  { value: 'LATEST_OFFICIAL', label: 'Último período oficial comparável (2024)' },
-  { value: '2024', label: 'Exercício anual 2024' },
-  { value: '2023', label: 'Exercício anual 2023' },
-  { value: '2022-2024', label: 'Série plurianual 2022–2024' },
-  { value: '2025-Q1', label: '1º Trimestre 2025 (2025-Q1)' },
-  { value: '2024-B6', label: '6º Bimestre Fiscal 2024 (RREO 2024-B6)' },
+  { value: 'LATEST_OFFICIAL', label: 'Último período oficial disponível (2024)' },
+  { value: '2024', label: 'Ano de 2024' },
+  { value: '2023', label: 'Ano de 2023' },
+  { value: '2022-2024', label: 'Período de 2022 a 2024' },
+  { value: '2025-Q1', label: '1º trimestre de 2025' },
+  { value: '2024-B6', label: 'Final de 2024 (6º bimestre fiscal)' },
 ];
 
-const POLICY_OPTIONS: Array<{ value: OrchestrationPolicy; label: string; desc: string }> = [
-  {
-    value: 'AUTO_REAL_FIRST',
-    label: 'Automático — dados oficiais primeiro; simular lacunas admissíveis (Padrão)',
-    desc: 'Busca APIs públicas oficiais (IBGE, SIDRA, SICONFI, DEMAS) e aplica simulação contextualizada apenas às lacunas admissíveis (nunca MI01/MI03/MI05/MI20).',
-  },
-  {
-    value: 'STRICT_REAL',
-    label: 'REAL estrito (fail-closed, zero simulação)',
-    desc: 'Utiliza apenas dados observados oficiais. Qualquer lacuna permanece bloqueada sem simulação.',
-  },
-  {
-    value: 'HYBRID_AUTHORIZED',
-    label: 'HÍBRIDO autorizado (real + simulação de lacunas)',
-    desc: 'Mantém prioridade absoluta ao dado oficial real e complementa lacunas admissíveis com rastreio explícito.',
-  },
-  {
-    value: 'SYNTHETIC_ISOLATED',
-    label: 'SINTÉTICO isolado (offline, zero acesso externo)',
-    desc: 'Não acessa APIs externas; gera apenas simulação controlada marcada como não oficial do SUS.',
-  },
+const POLICY_KEYS: OrchestrationPolicy[] = [
+  'AUTO_REAL_FIRST',
+  'STRICT_REAL',
+  'HYBRID_AUTHORIZED',
+  'SYNTHETIC_ISOLATED',
 ];
 
-/* ========================= 1. ANALISAR O SUS (3-CHOICE SIMPLIFIED FLOW) ========================= */
+const REPORT_FORMAT_LABELS: Record<'markdown' | 'html' | 'csv' | 'json', string> = {
+  markdown: 'Texto estruturado',
+  html: 'Página para leitura e impressão',
+  csv: 'Planilha de dados',
+  json: 'Arquivo estruturado',
+};
+
+/* ========================= 1. REALIZAR ANÁLISE DO SUS ========================= */
 export const AnalisarSusWorkspace: React.FC<{
   compact?: boolean;
   onTaskCreated: (task: AnalysisTaskRecord) => void;
   onSyncCompleted?: (report: SyncJobReport) => void;
-  onOpenLegacyForm?: () => void;
-}> = ({ compact = false, onTaskCreated, onSyncCompleted, onOpenLegacyForm }) => {
+}> = ({ compact = false, onTaskCreated, onSyncCompleted }) => {
   const [profileSearch, setProfileSearch] = useState('');
   const [profileId, setProfileId] = useState('MIS-12');
   const [selectedTerritory, setSelectedTerritory] = useState<Territory | null>({
@@ -123,13 +120,10 @@ export const AnalisarSusWorkspace: React.FC<{
   const [customPeriod, setCustomPeriod] = useState('');
   const [question, setQuestion] = useState('');
 
-  // Advanced collapsible options (hidden by default to keep basic flow simple!)
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  // Opções complementares recolhidas por padrão
+  const [showOptions, setShowOptions] = useState(false);
   const [orchestrationPolicy, setOrchestrationPolicy] = useState<OrchestrationPolicy>('AUTO_REAL_FIRST');
   const [omega0Only, setOmega0Only] = useState(false);
-  const [useGemini, setUseGemini] = useState(true);
-  const [enableSearchGrounding, setEnableSearchGrounding] = useState(false);
-  const [seed, setSeed] = useState(20260401);
 
   const [runningAnalyze, setRunningAnalyze] = useState(false);
   const [runningSync, setRunningSync] = useState(false);
@@ -142,12 +136,11 @@ export const AnalisarSusWorkspace: React.FC<{
   const filteredProfiles = useMemo(() => {
     const q = profileSearch.trim().toLowerCase();
     if (!q) return PROFILES_MIS;
-    return PROFILES_MIS.filter(
-      (p) =>
-        p.id.toLowerCase().includes(q) ||
-        p.name.toLowerCase().includes(q) ||
-        p.outputs.toLowerCase().includes(q),
-    );
+    return PROFILES_MIS.filter((p) => {
+      const humanTitle = formatProfileNameHuman(p.id, p.name).toLowerCase();
+      const humanSub = formatProfileSubtitleHuman(p.id).toLowerCase();
+      return humanTitle.includes(q) || humanSub.includes(q) || p.name.toLowerCase().includes(q);
+    });
   }, [profileSearch]);
 
   const effectivePeriod = customPeriod.trim() || periodPreset;
@@ -157,7 +150,7 @@ export const AnalisarSusWorkspace: React.FC<{
     e.preventDefault();
     setRunningAnalyze(true);
     setErrorMsg(null);
-    setStatusMessage('Consultando fontes públicas oficiais (IBGE, SIDRA, SICONFI, DEMAS) e auditando cobertura por chave lógica...');
+    setStatusMessage('Consultando informações oficiais e organizando os dados disponíveis...');
     try {
       const res = await misusApi.runAutomatedAnalysis({
         profileId,
@@ -166,14 +159,18 @@ export const AnalisarSusWorkspace: React.FC<{
         question: question.trim() || undefined,
         orchestrationPolicy,
         omega0Only,
-        useGemini,
-        enableSearchGrounding,
-        seed,
+        useGemini: true,
+        enableSearchGrounding: false,
       });
-      setStatusMessage(res.job.message);
+      setStatusMessage('Análise concluída. Preparando a apresentação dos resultados...');
       onTaskCreated(res.task);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao executar análise automatizada MISUS.');
+      setErrorMsg(
+        sanitizeUserError(
+          err,
+          'Não foi possível concluir a análise neste momento. Verifique as opções escolhidas e tente novamente.',
+        ),
+      );
       setStatusMessage(null);
     } finally {
       setRunningAnalyze(false);
@@ -183,7 +180,7 @@ export const AnalisarSusWorkspace: React.FC<{
   const handleSyncOnly = async () => {
     setRunningSync(true);
     setErrorMsg(null);
-    setStatusMessage('Atualizando dados oficiais para o recorte selecionado (sem executar análise)...');
+    setStatusMessage('Consultando fontes oficiais para atualizar as informações disponíveis...');
     try {
       const res = await misusApi.syncOfficialData({
         territoryId: selectedTerritory?.territory_id ?? 'BR',
@@ -193,11 +190,16 @@ export const AnalisarSusWorkspace: React.FC<{
       });
       setLastSyncReport(res.report);
       setStatusMessage(
-        `Dados atualizados sem executar análise: ${res.report.total_real_cells_ingested} célula(s) real(is) ingerida(s) em ${res.report.datasets_attempted} dataset(s).`,
+        `Informações atualizadas com sucesso (${res.report.total_real_cells_ingested} registro(s) consultado(s) em ${res.report.datasets_attempted} fonte(s) pública(s)).`,
       );
       onSyncCompleted?.(res.report);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao atualizar dados oficiais.');
+      setErrorMsg(
+        sanitizeUserError(
+          err,
+          'Não foi possível atualizar as informações oficiais neste momento.',
+        ),
+      );
       setStatusMessage(null);
     } finally {
       setRunningSync(false);
@@ -206,7 +208,7 @@ export const AnalisarSusWorkspace: React.FC<{
 
   const handleSuggestScope = async () => {
     if (!question.trim()) {
-      setErrorMsg('Digite uma pergunta livre antes de solicitar sugestão de escopo.');
+      setErrorMsg('Escreva primeiro a pergunta que deseja investigar para sugerirmos o tema mais adequado.');
       return;
     }
     setRunningPropose(true);
@@ -217,8 +219,8 @@ export const AnalisarSusWorkspace: React.FC<{
         profileId: undefined,
         territoryQuery: selectedTerritory?.name,
         periodHint: effectivePeriod === 'LATEST_OFFICIAL' ? undefined : effectivePeriod,
-        enableSearchGrounding,
-        forceDeterministic: !useGemini,
+        enableSearchGrounding: false,
+        forceDeterministic: false,
       });
       setProposal(prop);
       setProfileId(prop.interpreted_intent.suggested_profile_id);
@@ -226,40 +228,31 @@ export const AnalisarSusWorkspace: React.FC<{
         setCustomPeriod(prop.interpreted_intent.suggested_period_hint);
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao interpretar pergunta.');
+      setErrorMsg(
+        sanitizeUserError(err, 'Não foi possível sugerir um tema a partir desta pergunta.'),
+      );
     } finally {
       setRunningPropose(false);
     }
   };
 
   return (
-    <form onSubmit={handleAnalyze} className="space-y-4 border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#E7EDF2] pb-3">
-        <div>
-          <h2 className="font-display text-base font-semibold text-[#25364A]">
-            Analisar o SUS — Fluxo Guiado em 3 Escolhas
-          </h2>
-          <p className="mt-0.5 text-xs text-[#52657A]">
-            Escolha tema, território oficial e período. O sistema busca dados públicos oficiais automaticamente e separa de forma auditável o que é real, simulado em lacuna e bloqueado.
-          </p>
-        </div>
-        {onOpenLegacyForm && !compact && (
-          <button
-            type="button"
-            onClick={onOpenLegacyForm}
-            className="border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1 text-[11px] font-medium text-[#245784] hover:bg-[#DCEBFA]"
-          >
-            Formulário técnico completo (legado)
-          </button>
-        )}
+    <form onSubmit={handleAnalyze} className="space-y-5 rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5 sm:p-6">
+      <div className="border-b border-[#E7EDF2] pb-3.5">
+        <h2 className="font-display text-base font-semibold text-[#1E2F42]">
+          Realizar uma análise do SUS
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-[#52657A]">
+          Escolha o tema, o território e o período desejados. A ferramenta consulta informações públicas oficiais disponíveis e indica com clareza o que é dado real, o que é estimado ou simulado e onde existem lacunas.
+        </p>
       </div>
 
-      {/* 3 Primary Choices */}
+      {/* Perguntas 1 e 2 */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* 1. Theme / Profile */}
-        <div className="space-y-2 border border-[#D3DEE8] bg-[#F7FAFC] p-3 lg:col-span-5">
-          <label htmlFor="auto-profile-search" className="block text-xs font-semibold text-[#25364A]">
-            1. Tema / Finalidade analítica (MIS-01–MIS-16)
+        {/* 1. O que você deseja analisar? */}
+        <div className="space-y-2.5 rounded-sm border border-[#D3DEE8] bg-[#F7FAFC] p-3.5 lg:col-span-5">
+          <label htmlFor="auto-profile-search" className="block text-xs font-semibold text-[#1E2F42]">
+            1. O que você deseja analisar?
           </label>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#52657A]" />
@@ -268,33 +261,32 @@ export const AnalisarSusWorkspace: React.FC<{
               type="text"
               value={profileSearch}
               onChange={(e) => setProfileSearch(e.target.value)}
-              placeholder="Filtrar tema (ex.: APS, orçamento, filas, CONITEC, equidade)..."
-              className="w-full border border-[#D3DEE8] bg-[#FFFFFF] py-1.5 pl-8 pr-2.5 text-xs text-[#25364A]"
+              placeholder="Filtrar assunto (ex.: orçamento, filas, atenção primária)..."
+              className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] py-1.5 pl-8 pr-2.5 text-xs text-[#1E2F42]"
             />
           </div>
           <label htmlFor="auto-profile-select" className="sr-only">
-            Selecionar perfil MISUS
+            Escolher tema da análise
           </label>
           <select
             id="auto-profile-select"
             value={profileId}
             onChange={(e) => setProfileId(e.target.value)}
             size={compact ? 5 : 6}
-            className="w-full border border-[#D3DEE8] bg-[#FFFFFF] p-1 text-xs text-[#25364A]"
+            className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-1 text-xs text-[#1E2F42]"
           >
             {filteredProfiles.map((p) => (
               <option key={p.id} value={p.id} className="py-1">
-                {p.id} — {p.name}
+                {formatProfileNameHuman(p.id, p.name)}
               </option>
             ))}
           </select>
-          <div className="text-[11px] text-[#52657A]">
-            <span className="font-semibold text-[#25364A]">Escopo:</span> {activeProfile.matrices.join(', ')} ·{' '}
-            {activeProfile.grain}
-          </div>
+          <p className="text-[11px] leading-relaxed text-[#4F647A]">
+            {formatProfileSubtitleHuman(activeProfile.id)}
+          </p>
         </div>
 
-        {/* 2. Official Territory */}
+        {/* 2. Qual território deseja conhecer? */}
         <div className="lg:col-span-7">
           <TerritorySelector
             selected={selectedTerritory}
@@ -304,11 +296,11 @@ export const AnalisarSusWorkspace: React.FC<{
         </div>
       </div>
 
-      {/* 3. Period + Optional Free Question */}
+      {/* Perguntas 3 e 4 */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="space-y-2 border border-[#D3DEE8] bg-[#F7FAFC] p-3 lg:col-span-5">
-          <label htmlFor="auto-period-preset" className="block text-xs font-semibold text-[#25364A]">
-            3. Período / Competência oficial
+        <div className="space-y-2.5 rounded-sm border border-[#D3DEE8] bg-[#F7FAFC] p-3.5 lg:col-span-5">
+          <label htmlFor="auto-period-preset" className="block text-xs font-semibold text-[#1E2F42]">
+            3. Qual período deseja investigar?
           </label>
           <select
             id="auto-period-preset"
@@ -317,7 +309,7 @@ export const AnalisarSusWorkspace: React.FC<{
               setPeriodPreset(e.target.value);
               setCustomPeriod('');
             }}
-            className="w-full border border-[#D3DEE8] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#25364A]"
+            className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#1E2F42]"
           >
             {PERIOD_PRESETS.map((p) => (
               <option key={p.value} value={p.value}>
@@ -329,25 +321,25 @@ export const AnalisarSusWorkspace: React.FC<{
             type="text"
             value={customPeriod}
             onChange={(e) => setCustomPeriod(e.target.value)}
-            aria-label="Período personalizado opcional"
-            placeholder="Ou digite competência (ex.: 2024, 2025-Q1, 2024-06, 2022-2024)"
-            className="w-full border border-[#D3DEE8] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-xs text-[#25364A]"
+            aria-label="Outro período opcional"
+            placeholder="Ou informe outro ano/período (ex.: 2024, 2022-2024)"
+            className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#1E2F42]"
           />
         </div>
 
-        <div className="space-y-2 border border-[#D3DEE8] bg-[#F7FAFC] p-3 lg:col-span-7">
+        <div className="space-y-2.5 rounded-sm border border-[#D3DEE8] bg-[#F7FAFC] p-3.5 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="auto-question" className="text-xs font-semibold text-[#25364A]">
-              Pergunta livre (opcional)
+            <label htmlFor="auto-question" className="text-xs font-semibold text-[#1E2F42]">
+              4. Qual pergunta deseja responder? (opcional)
             </label>
             <button
               type="button"
               onClick={handleSuggestScope}
               disabled={runningPropose || !question.trim()}
-              className="inline-flex items-center gap-1 border border-[#D3DEE8] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#245784] hover:bg-[#DCEBFA] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#1D4E7A] transition-colors hover:bg-[#E8F2FC] disabled:opacity-50"
             >
               <Sparkles className="h-3 w-3" />
-              {runningPropose ? 'Interpretando...' : 'Sugerir tema/fontes'}
+              {runningPropose ? 'Analisando pergunta...' : 'Sugerir tema adequado'}
             </button>
           </div>
           <textarea
@@ -355,139 +347,119 @@ export const AnalisarSusWorkspace: React.FC<{
             rows={2}
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Opcional: descreva a pergunta gerencial, assistencial ou orçamentária do SUS que deseja investigar..."
-            className="w-full border border-[#D3DEE8] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#25364A]"
+            placeholder="Exemplo: Como evoluiu o financiamento em saúde e a disponibilidade de leitos neste território?"
+            className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#1E2F42]"
           />
           {proposal && (
-            <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-2 text-[11px] text-[#25364A]">
-              <div className="font-semibold text-[#245784]">
-                Proposta validada ({proposal.mode} · {proposal.model}): {proposal.interpreted_intent.suggested_profile_id} / Rota {proposal.interpreted_intent.suggested_route_id}
+            <div className="rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-2.5 text-xs text-[#25364A]">
+              <div className="font-semibold text-[#1D4E7A]">
+                Tema sugerido: {formatProfileNameHuman(proposal.interpreted_intent.suggested_profile_id)}
               </div>
-              <div className="mt-0.5 text-[#52657A]">{proposal.interpreted_intent.rationale}</div>
-              {proposal.rejected_llm_claims.length > 0 && (
-                <div className="mt-1 text-[#9A3412]">
-                  Rejeições backend: {proposal.rejected_llm_claims.join(' | ')}
-                </div>
-              )}
+              <p className="mt-0.5 text-[11px] leading-relaxed text-[#4F647A]">
+                {cleanInternalCodes(proposal.interpreted_intent.rationale)}
+              </p>
             </div>
           )}
         </div>
       </div>
 
-      {/* Collapsible Advanced Options */}
-      <div className="border border-[#E7EDF2] bg-[#F7FAFC]">
+      {/* Opções sobre o tipo de informação utilizada */}
+      <div className="rounded-sm border border-[#E3ECF3] bg-[#F7FAFC]">
         <button
           type="button"
-          onClick={() => setShowAdvanced((v) => !v)}
-          aria-expanded={showAdvanced}
-          className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-semibold text-[#25364A] hover:bg-[#EDF3F8]"
+          onClick={() => setShowOptions((v) => !v)}
+          aria-expanded={showOptions}
+          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-[#1E2F42] transition-colors hover:bg-[#EDF2F7]"
         >
           <span className="inline-flex items-center gap-1.5">
-            {showAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            Opções avançadas de política de dados, Ω₀ e IA (opcional)
+            {showOptions ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            Opções sobre o tipo de informação utilizada (opcional)
           </span>
-          <span className="font-mono text-[11px] font-normal text-[#52657A]">
-            Política ativa: {orchestrationPolicy}
+          <span className="hidden text-xs font-normal text-[#52657A] sm:inline">
+            {formatOrchestrationPolicyHuman(orchestrationPolicy)}
           </span>
         </button>
 
-        {showAdvanced && (
-          <div className="space-y-3 border-t border-[#E7EDF2] bg-[#FFFFFF] p-3 text-xs">
-            <div className="space-y-1.5">
-              <div className="font-semibold text-[#25364A]">Política de orquestração de dados</div>
-              {POLICY_OPTIONS.map((opt) => (
-                <label
-                  key={opt.value}
-                  className={`flex cursor-pointer items-start gap-2 border p-2 ${
-                    orchestrationPolicy === opt.value ? 'border-[#245784] bg-[#DCEBFA]/40' : 'border-[#E7EDF2] bg-[#F7FAFC]'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="orchestrationPolicy"
-                    value={opt.value}
-                    checked={orchestrationPolicy === opt.value}
-                    onChange={() => setOrchestrationPolicy(opt.value)}
-                    className="mt-0.5"
-                  />
-                  <div>
-                    <div className="font-semibold text-[#25364A]">{opt.label}</div>
-                    <div className="text-[11px] text-[#52657A]">{opt.desc}</div>
-                  </div>
-                </label>
-              ))}
+        {showOptions && (
+          <div className="space-y-3 border-t border-[#E3ECF3] bg-[#FFFFFF] p-3.5 text-xs">
+            <div className="space-y-2">
+              <div className="font-semibold text-[#1E2F42]">Como tratar informações ausentes</div>
+              {POLICY_KEYS.map((key) => {
+                const opt = ORCHESTRATION_POLICY_HUMAN[key];
+                return (
+                  <label
+                    key={key}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-sm border p-2.5 transition-colors ${
+                      orchestrationPolicy === key
+                        ? 'border-[#1D4E7A] bg-[#E8F2FC]/60'
+                        : 'border-[#E7EDF2] bg-[#F7FAFC] hover:bg-[#EDF2F7]/50'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="orchestrationPolicy"
+                      value={key}
+                      checked={orchestrationPolicy === key}
+                      onChange={() => setOrchestrationPolicy(key)}
+                      className="mt-0.5"
+                    />
+                    <div>
+                      <div className="font-semibold text-[#1E2F42]">{opt.label}</div>
+                      <div className="mt-0.5 text-[11px] leading-relaxed text-[#52657A]">{opt.description}</div>
+                    </div>
+                  </label>
+                );
+              })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 border-t border-[#E7EDF2] pt-2.5">
-              <label className="inline-flex items-center gap-1.5">
-                <input type="checkbox" checked={omega0Only} onChange={(e) => setOmega0Only(e.target.checked)} />
-                Restringir carteira a Ω₀ (sem novos recursos)
-              </label>
-              <label className="inline-flex items-center gap-1.5">
-                <input type="checkbox" checked={useGemini} onChange={(e) => setUseGemini(e.target.checked)} />
-                Permitir assistência Gemini (com fallback determinístico)
-              </label>
-              <label className="inline-flex items-center gap-1.5">
+            <div className="border-t border-[#EDF2F7] pt-2.5">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#25364A]">
                 <input
                   type="checkbox"
-                  checked={enableSearchGrounding}
-                  onChange={(e) => setEnableSearchGrounding(e.target.checked)}
+                  checked={omega0Only}
+                  onChange={(e) => setOmega0Only(e.target.checked)}
                 />
-                Descoberta Google Search (somente descoberta, nunca dado observado)
-              </label>
-              <label className="inline-flex items-center gap-1.5">
-                <span>Seed:</span>
-                <input
-                  type="number"
-                  value={seed}
-                  onChange={(e) => setSeed(Number(e.target.value) || 20260401)}
-                  className="w-24 border border-[#D3DEE8] bg-[#F7FAFC] px-2 py-0.5 font-mono text-xs tabular-nums"
-                />
+                Considerar apenas alternativas que não exijam aumento de orçamento
               </label>
             </div>
           </div>
         )}
       </div>
 
-      {/* Pre-click Honest Notice */}
-      <div className="border-l-2 border-[#245784] bg-[#F7FAFC] px-3 py-2 text-[11px] text-[#25364A]">
-        <strong>Transparência antes da execução:</strong> o protótipo consulta primeiro APIs públicas oficiais (IBGE, SIDRA, SICONFI, DEMAS). Lacunas admissíveis só são simuladas fora do modo REAL estrito e sempre marcadas como <em>SINTÉTICO — SIMULAÇÃO</em> (não oficial do SUS). Identidade territorial (MI01), normas (MI03), citações (MI05) e recibos (MI20) nunca são simulados.
+      {/* Nota de transparência antes da execução */}
+      <div className="rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] px-3.5 py-2.5 text-xs leading-relaxed text-[#4F647A]">
+        <strong className="font-semibold text-[#1E2F42]">Como os dados são tratados:</strong> a ferramenta busca primeiro informações públicas oficiais disponíveis. Quando algum dado estiver ausente e você permitir simulação de lacunas, os valores simulados serão claramente separados e identificados como demonstrativos, sem jamais substituir registros oficiais do SUS.
       </div>
 
       {errorMsg && (
-        <div className="border border-[#B45309] bg-[#FFF0D3] p-2.5 text-xs font-medium text-[#9A3412]" role="alert">
+        <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs font-medium text-[#7A4B00]" role="alert">
           {errorMsg}
         </div>
       )}
 
       {statusMessage && !errorMsg && (
-        <div className="border border-[#D3DEE8] bg-[#DCEBFA]/50 p-2.5 text-xs text-[#25364A]" role="status">
+        <div className="rounded-sm border border-[#BBD5EE] bg-[#E8F2FC] p-3 text-xs text-[#163D61]" role="status">
           {statusMessage}
         </div>
       )}
 
-      {/* Primary & Secondary Explicit Actions */}
+      {/* Ações Principais */}
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="submit"
           disabled={runningAnalyze || runningSync}
-          className="inline-flex items-center gap-2 border border-[#245784] bg-[#245784] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#1c466b] disabled:opacity-60"
+          data-testid="run-analysis-button"
+          className="inline-flex items-center gap-2 rounded-sm bg-[#1D4E7A] px-5 py-2.5 text-xs font-semibold text-[#FFFFFF] transition-colors hover:bg-[#163D61] disabled:opacity-60"
         >
           <Play className="h-4 w-4" />
-          {runningAnalyze
-            ? 'Analisando fontes oficiais e auditando...'
-            : orchestrationPolicy === 'STRICT_REAL'
-              ? 'Analisar (REAL estrito — zero simulação)'
-              : orchestrationPolicy === 'SYNTHETIC_ISOLATED'
-                ? 'Analisar (SINTÉTICO isolado — simulação controlada)'
-                : 'Analisar — dados oficiais primeiro; simular lacunas admissíveis'}
+          {runningAnalyze ? 'Realizando análise...' : 'Realizar análise'}
         </button>
 
         <button
           type="button"
           onClick={handleSyncOnly}
           disabled={runningSync || runningAnalyze}
-          className="inline-flex items-center gap-1.5 border border-[#D3DEE8] bg-[#F7FAFC] px-3.5 py-2.5 text-xs font-semibold text-[#25364A] hover:bg-[#DCEBFA] disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-4 py-2.5 text-xs font-semibold text-[#1E2F42] transition-colors hover:bg-[#EDF2F7] disabled:opacity-60"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${runningSync ? 'animate-spin' : ''}`} />
           {runningSync ? 'Atualizando dados...' : 'Atualizar dados'}
@@ -495,19 +467,19 @@ export const AnalisarSusWorkspace: React.FC<{
       </div>
 
       {lastSyncReport && (
-        <div className="border border-[#D3DEE8] bg-[#F7FAFC] p-3 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-[#25364A]">
-            <span>
-              Última sincronização isolada ({lastSyncReport.sync_id}) — {lastSyncReport.territory_name} ({lastSyncReport.period.canonical_period})
+        <div className="rounded-sm border border-[#D8E2EC] bg-[#F7FAFC] p-3 text-xs text-[#25364A]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-[#1E2F42]">
+              Última atualização de dados: {lastSyncReport.territory_name} ({formatPeriodHuman(lastSyncReport.period.canonical_period)})
             </span>
-            <span className="font-mono text-[11px] text-[#245784]">
-              {lastSyncReport.total_real_cells_ingested} real(is) · {lastSyncReport.datasets_synced_live} live · {lastSyncReport.datasets_reused_fresh} cache
+            <span className="text-[#1D4E7A]">
+              {lastSyncReport.total_real_cells_ingested} registro(s) oficial(is) atualizado(s)
             </span>
           </div>
           {lastSyncReport.f23_invalidated_task_ids.length > 0 && (
-            <div className="mt-1 text-[11px] text-[#9A3412]">
-              Invalidação F23 disparada nas tarefas com estimativa sintética substituída: {lastSyncReport.f23_invalidated_task_ids.join(', ')}
-            </div>
+            <p className="mt-1 text-[11px] text-[#7A4B00]">
+              Novas informações oficiais substituíram estimativas anteriores em {lastSyncReport.f23_invalidated_task_ids.length} análise(s) desta sessão; recomenda-se refazer a análise para usar os dados atualizados.
+            </p>
           )}
         </div>
       )}
@@ -515,7 +487,7 @@ export const AnalisarSusWorkspace: React.FC<{
   );
 };
 
-/* ========================= 2. RESULTADOS UNIFICADOS ========================= */
+/* ========================= 2. RESULTADOS UNIFICADOS (§10, §11) ========================= */
 export const ResultadosUnificadosPage: React.FC<{
   tasks: AnalysisTaskRecord[];
   selectedTask: AnalysisTaskRecord | null;
@@ -523,14 +495,14 @@ export const ResultadosUnificadosPage: React.FC<{
   onGoNewAnalysis: () => void;
   onNavigateModule: (moduleKey: string) => void;
 }> = ({ tasks, selectedTask, onSelectTask, onGoNewAnalysis, onNavigateModule }) => {
-  const [tab, setTab] = useState<'DIAGNOSTICO' | 'CELULAS' | 'CENARIOS' | 'RELATORIOS'>('DIAGNOSTICO');
+  const [tab, setTab] = useState<'RESUMO' | 'RESULTADOS' | 'ALTERNATIVAS' | 'RELATORIOS'>('RESUMO');
   const [exportText, setExportText] = useState<string | null>(null);
-  const [exportFmt, setExportFmt] = useState<'markdown' | 'csv' | 'json' | 'html'>('markdown');
+  const [exportFmt, setExportFmt] = useState<'markdown' | 'html' | 'csv' | 'json'>('markdown');
   const [exportError, setExportError] = useState<string | null>(null);
 
   const task = selectedTask ?? tasks[0] ?? null;
 
-  const handlePreviewExport = async (fmt: 'markdown' | 'csv' | 'json' | 'html') => {
+  const handlePreviewExport = async (fmt: 'markdown' | 'html' | 'csv' | 'json') => {
     if (!task) return;
     setExportFmt(fmt);
     setExportError(null);
@@ -539,17 +511,16 @@ export const ResultadosUnificadosPage: React.FC<{
       setExportText(txt);
     } catch (err: unknown) {
       setExportText(null);
-      setExportError(err instanceof Error ? err.message : 'Falha ao exportar relatório.');
+      setExportError(sanitizeUserError(err, 'Não foi possível gerar o relatório neste momento.'));
     }
   };
 
   if (!task) {
     return (
       <HonestEmptyState
-        title="Nenhum resultado gerado nesta sessão"
-        description="O protótipo nunca executa análises automaticamente ao abrir. Inicie uma análise guiada escolhendo tema, território oficial e período."
-        reason="0 tarefas executadas · ZERO autoexecução"
-        actionLabel="Ir para Analisar o SUS"
+        title="Nenhuma análise foi realizada ainda"
+        description="A ferramenta não executa análises automaticamente ao abrir. Escolha um tema, um território e um período para consultar os resultados."
+        actionLabel="Realizar primeira análise"
         onAction={onGoNewAnalysis}
       />
     );
@@ -561,113 +532,108 @@ export const ResultadosUnificadosPage: React.FC<{
   const blockPct = cov ? cov.lacunas_pct : 0;
 
   return (
-    <div className="space-y-4">
-      {/* Task Switcher if multiple tasks exist */}
+    <div className="space-y-5">
       {tasks.length > 1 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border border-[#D3DEE8] bg-[#FFFFFF] px-4 py-2.5 text-xs">
-          <span className="font-semibold text-[#25364A]">Tarefa em inspeção:</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] px-4 py-2.5 text-xs">
+          <span className="font-semibold text-[#1E2F42]">Análise exibida:</span>
           <select
-            aria-label="Selecionar tarefa executada"
+            aria-label="Escolher análise realizada"
             value={task.taskId}
             onChange={(e) => {
               const found = tasks.find((t) => t.taskId === e.target.value);
               if (found) onSelectTask(found);
             }}
-            className="border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1 text-xs text-[#25364A]"
+            className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1 text-xs text-[#1E2F42]"
           >
             {tasks.map((t) => (
               <option key={t.taskId} value={t.taskId}>
-                {t.taskId} — {t.territory} ({t.period}) · {t.dataNature}
+                {formatProfileNameHuman(t.profileId, t.title)} — {t.territory} ({formatPeriodHuman(t.period)})
               </option>
             ))}
           </select>
         </div>
       )}
 
-      {/* Summary Top Strip */}
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+      {/* Cabeçalho narrativo dos resultados */}
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <div className="font-mono text-[11px] text-[#52657A]">
-              {task.taskId} · Perfil {task.profileId} · Rota {task.routeId}
-              {task.orchestrationPolicy ? ` · Política ${task.orchestrationPolicy}` : ''}
-            </div>
-            <h2 className="mt-1 font-display text-lg font-semibold text-[#25364A] [overflow-wrap:anywhere]">
-              {task.title}
+            <h2 className="font-display text-lg font-bold text-[#1E2F42] [overflow-wrap:anywhere]">
+              {formatProfileNameHuman(task.profileId, task.title)}
             </h2>
-            <p className="mt-1 text-xs text-[#52657A] [overflow-wrap:anywhere]">{task.question}</p>
+            <p className="mt-1 text-xs leading-relaxed text-[#4F647A] [overflow-wrap:anywhere]">
+              {cleanInternalCodes(task.question)}
+            </p>
           </div>
-          <div className="flex flex-col items-end gap-1.5">
-            <OriginBadge nature={task.dataNature} />
-            <div className="font-mono text-[11px] text-[#25364A]">
-              Gate F22: <strong>{task.satyaReport.gateProduct}</strong> ({task.satyaReport.overallStatus}) ·{' '}
-              <span className="text-[#9A3412]">release_global=false</span>
-            </div>
+          <div className="flex flex-col items-start gap-1.5 sm:items-end">
+            <OriginIndicator nature={task.dataNature} />
+            <span className="text-[11px] text-[#52657A]">
+              Apoio analítico · exige revisão humana antes de qualquer decisão
+            </span>
           </div>
         </div>
 
-        {/* Exact Denominator KPI Strip */}
+        {/* Resumo objetivo do recorte e da composição das informações */}
         <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
-          <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-3">
-            <div className="text-[11px] text-[#52657A]">Território oficial</div>
-            <div className="mt-0.5 text-xs font-semibold text-[#25364A]">{task.territory}</div>
-            <div className="font-mono text-[10px] text-[#52657A]">
-              {task.territoryRef ? `${task.territoryRef.scheme}:${task.territoryRef.official_code}` : 'Recorte declarado'}
+          <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
+            <div className="text-[11px] text-[#52657A]">Território analisado</div>
+            <div className="mt-1 text-sm font-semibold text-[#1E2F42]">{task.territory}</div>
+          </div>
+          <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
+            <div className="text-[11px] text-[#52657A]">Período analisado</div>
+            <div className="mt-1 text-sm font-semibold text-[#1E2F42]">{formatPeriodHuman(task.period)}</div>
+          </div>
+          <div className="rounded-sm border border-[#CDE6D6] bg-[#EFF8F2] p-3">
+            <div className="text-[11px] text-[#185C37]">Dados de fontes oficiais</div>
+            <div className="mt-1 text-base font-bold tabular-nums text-[#185C37]">{realPct}%</div>
+            <div className="text-[11px] text-[#185C37]">
+              {cov
+                ? `${cov.real_keys_count} de ${cov.total_required_keys} itens`
+                : `${task.isolationReport?.realCellsCount ?? 0} registro(s)`}
             </div>
           </div>
-          <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-3">
-            <div className="text-[11px] text-[#52657A]">Competência resolvida</div>
-            <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#25364A]">{task.period}</div>
-            <div className="font-mono text-[10px] text-[#52657A]">
-              {task.resolvedPeriod ? `${task.resolvedPeriod.valid_from} a ${task.resolvedPeriod.valid_to}` : 'Intervalo declarado'}
+          <div className="rounded-sm border border-[#EBD5A7] bg-[#FFF8E6] p-3">
+            <div className="text-[11px] text-[#7A4B00]">Dados simulados ou estimados</div>
+            <div className="mt-1 text-base font-bold tabular-nums text-[#7A4B00]">{synthPct}%</div>
+            <div className="text-[11px] text-[#7A4B00]">
+              {cov
+                ? `${cov.synthetic_keys_count} de ${cov.total_required_keys} itens`
+                : `${task.isolationReport?.syntheticCellsCount ?? 0} registro(s)`}
             </div>
           </div>
-          <div className="border border-[#E7EDF2] bg-[#E8F4EC] p-3">
-            <div className="text-[11px] text-[#166534]">Cobertura Real (|Q_real|/|Q|)</div>
-            <div className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[#166534]">{realPct}%</div>
-            <div className="font-mono text-[10px] text-[#166534]">
-              {cov ? `${cov.real_keys_count} de ${cov.total_required_keys} chaves` : `${task.isolationReport?.realCellsCount ?? 0} células`}
-            </div>
-          </div>
-          <div className="border border-[#E7EDF2] bg-[#FFF0D3] p-3">
-            <div className="text-[11px] text-[#9A3412]">Simulação em Lacunas (|Q_synth|/|Q|)</div>
-            <div className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[#9A3412]">{synthPct}%</div>
-            <div className="font-mono text-[10px] text-[#9A3412]">
-              {cov ? `${cov.synthetic_keys_count} de ${cov.total_required_keys} chaves` : `${task.isolationReport?.syntheticCellsCount ?? 0} células`}
-            </div>
-          </div>
-          <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-3">
-            <div className="text-[11px] text-[#52657A]">Lacunas Bloqueadas (|Q_block|/|Q|)</div>
-            <div className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[#25364A]">{blockPct}%</div>
-            <div className="font-mono text-[10px] text-[#52657A]">
-              {cov ? `${cov.blocked_keys_count} de ${cov.total_required_keys} chaves` : 'Sem chaves bloqueadas'}
+          <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
+            <div className="text-[11px] text-[#52657A]">Lacunas sem informação</div>
+            <div className="mt-1 text-base font-bold tabular-nums text-[#1E2F42]">{blockPct}%</div>
+            <div className="text-[11px] text-[#52657A]">
+              {cov ? `${cov.blocked_keys_count} de ${cov.total_required_keys} itens` : 'Nenhuma lacuna registrada'}
             </div>
           </div>
         </div>
 
-        <div className="mt-3 border-l-2 border-[#B45309] bg-[#FFF0D3]/60 px-3 py-1.5 text-[11px] text-[#25364A]">
-          <strong>{getOriginDisplayLabel(task.dataNature)}:</strong> {MANDATORY_SUS_DISCLAIMER}
-        </div>
+        <p className="mt-4 rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] px-3.5 py-2.5 text-xs leading-relaxed text-[#25364A]">
+          <strong className="font-semibold text-[#1E2F42]">Sobre a origem destes resultados:</strong>{' '}
+          {formatDataNatureNotice(task.dataNature)}
+        </p>
       </section>
 
-      {/* Progressive Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-[#D3DEE8] pb-2">
+      {/* Abas de leitura progressiva */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#D8E2EC] pb-2.5">
         {(
           [
-            { id: 'DIAGNOSTICO', label: 'Diagnóstico e cobertura' },
-            { id: 'CELULAS', label: `Células e matrizes (${task.cells.length})` },
-            { id: 'CENARIOS', label: `Cenários e indicadores (${task.scenarios.length})` },
-            { id: 'RELATORIOS', label: 'Relatórios ED16' },
+            { id: 'RESUMO', label: 'Resposta direta e síntese' },
+            { id: 'RESULTADOS', label: `Principais resultados (${task.cells.length})` },
+            { id: 'ALTERNATIVAS', label: `Alternativas e indicadores (${task.scenarios.length})` },
+            { id: 'RELATORIOS', label: 'Relatórios' },
           ] as const
         ).map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`border px-3 py-1.5 text-xs font-semibold ${
+            className={`rounded-sm border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
               tab === t.id
-                ? 'border-[#245784] bg-[#245784] text-white'
-                : 'border-[#D3DEE8] bg-[#FFFFFF] text-[#25364A] hover:bg-[#F7FAFC]'
+                ? 'border-[#1D4E7A] bg-[#1D4E7A] text-[#FFFFFF]'
+                : 'border-[#CBD8E4] bg-[#FFFFFF] text-[#1E2F42] hover:bg-[#EDF2F7]'
             }`}
           >
             {t.label}
@@ -676,65 +642,75 @@ export const ResultadosUnificadosPage: React.FC<{
         <button
           type="button"
           onClick={() => onNavigateModule('auditoria')}
-          className="ml-auto border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-1.5 text-xs font-medium text-[#245784] hover:bg-[#DCEBFA]"
+          className="ml-auto rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#1D4E7A] hover:bg-[#E8F2FC]"
         >
-          Abrir Auditoria SATYA completa
+          Ver verificação dos resultados
         </button>
       </div>
 
-      {/* TAB 1: DIAGNÓSTICO & COBERTURA */}
-      {tab === 'DIAGNOSTICO' && (
+      {/* ABA 1: RESPOSTA DIRETA E SÍNTESE */}
+      {tab === 'RESUMO' && (
         <div className="space-y-4">
-          <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-            <h3 className="font-display text-sm font-semibold text-[#25364A]">
-              Síntese Auditada ({task.aiSynthesis?.mode ?? 'DETERMINISTIC_DEMO'} · {task.modelUsed})
+          <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+            <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
+              Síntese dos resultados
             </h3>
-            <pre className="mt-2 whitespace-pre-wrap border border-[#E7EDF2] bg-[#F7FAFC] p-3 font-sans text-xs leading-relaxed text-[#25364A]">
-              {task.aiSynthesis?.summary ?? 'Nenhuma síntese registrada.'}
-            </pre>
+            <div className="mt-2.5 whitespace-pre-line rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-4 text-xs leading-relaxed text-[#1E2F42]">
+              {cleanInternalCodes(task.aiSynthesis?.summary ?? 'Nenhuma síntese disponível para esta análise.')}
+            </div>
             {task.aiSynthesis?.limitations && task.aiSynthesis.limitations.length > 0 && (
-              <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] text-[#52657A]">
-                {task.aiSynthesis.limitations.map((l, i) => (
-                  <li key={i}>{l}</li>
-                ))}
-              </ul>
+              <div className="mt-3">
+                <div className="text-xs font-semibold text-[#1E2F42]">Limitações e cuidados na interpretação</div>
+                <ul className="mt-1 list-disc space-y-1 pl-4 text-xs leading-relaxed text-[#4F647A]">
+                  {task.aiSynthesis.limitations.map((l, i) => (
+                    <li key={i}>{formatLimitationHuman(l)}</li>
+                  ))}
+                </ul>
+              </div>
             )}
           </section>
 
-          {cov && (
-            <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-              <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-                Resolução por Chave Lógica (Q = Q_real ⊔ Q_synth ⊔ Q_block)
+          {cov && cov.entries.length > 0 && (
+            <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+              <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
+                Origem e completude das informações analisadas
               </h3>
+              <p className="mb-3 text-xs text-[#52657A]">
+                Veja quais informações foram obtidas de fontes oficiais, quais foram simuladas para preencher lacunas e quais permaneceram sem preenchimento.
+              </p>
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                      <th className="px-2.5 py-2">Matriz</th>
-                      <th className="px-2.5 py-2">Variável</th>
-                      <th className="px-2.5 py-2">Bucket</th>
-                      <th className="px-2.5 py-2">Justificativa e Rastreio</th>
+                    <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                      <th className="px-3 py-2 font-semibold">Dimensão do SUS</th>
+                      <th className="px-3 py-2 font-semibold">Situação do dado</th>
+                      <th className="px-3 py-2 font-semibold">Explicação</th>
                     </tr>
                   </thead>
                   <tbody>
                     {cov.entries.map((entry) => (
-                      <tr key={entry.spec_key} className="border-b border-[#E7EDF2]">
-                        <td className="px-2.5 py-2 font-mono font-semibold text-[#245784]">{entry.matrix_id}</td>
-                        <td className="px-2.5 py-2 font-mono text-[11px] text-[#25364A]">{entry.variable_id}</td>
-                        <td className="px-2.5 py-2 font-mono text-[11px]">
+                      <tr key={entry.spec_key} className="border-b border-[#EDF2F7]">
+                        <td className="px-3 py-2 font-medium text-[#1E2F42]">
+                          {formatMatrixNameHuman(entry.matrix_id)}
+                        </td>
+                        <td className="px-3 py-2">
                           <span
-                            className={`px-1.5 py-0.5 font-semibold ${
+                            className={`inline-block rounded-sm px-2 py-0.5 text-[11px] font-semibold ${
                               entry.bucket === 'Q_REAL'
-                                ? 'bg-[#E8F4EC] text-[#166534]'
+                                ? 'bg-[#E7F4EC] text-[#185C37]'
                                 : entry.bucket === 'Q_SYNTH'
-                                  ? 'bg-[#FFF0D3] text-[#9A3412]'
-                                  : 'bg-[#E7EDF2] text-[#25364A]'
+                                  ? 'bg-[#FFF5E0] text-[#7A4B00]'
+                                  : 'bg-[#EDF2F7] text-[#4F647A]'
                             }`}
                           >
-                            {entry.bucket}
+                            {entry.bucket === 'Q_REAL'
+                              ? 'Fonte oficial'
+                              : entry.bucket === 'Q_SYNTH'
+                                ? 'Simulação em lacuna'
+                                : 'Sem dado disponível'}
                           </span>
                         </td>
-                        <td className="px-2.5 py-2 text-[#52657A]">{entry.reason}</td>
+                        <td className="px-3 py-2 text-[#4F647A]">{cleanInternalCodes(entry.reason)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -742,85 +718,65 @@ export const ResultadosUnificadosPage: React.FC<{
               </div>
             </section>
           )}
-
-          {task.engineBindings && task.engineBindings.length > 0 && (
-            <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-              <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">
-                Bindings para Motores Matemáticos (Fórmulas Preservadas Sem Alteração)
-              </h3>
-              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                {task.engineBindings.map((b) => (
-                  <div key={b.binding_id} className="border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2 font-mono font-semibold text-[#25364A]">
-                      <span>{b.consumer_engine}</span>
-                      <span>{b.executed ? `EXECUTADO (${b.effective_input_nature})` : 'BLOQUEADO/DISPENSADO'}</span>
-                    </div>
-                    <div className="mt-1 text-[11px] text-[#52657A]">
-                      Entradas: {b.real_input_count} real(is), {b.synthetic_input_count} sintética(s) · {b.blocked_reason ?? b.notes}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
         </div>
       )}
 
-      {/* TAB 2: CÉLULAS E MATRIZES */}
-      {tab === 'CELULAS' && (
-        <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+      {/* ABA 2: PRINCIPAIS RESULTADOS */}
+      {tab === 'RESULTADOS' && (
+        <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-semibold text-[#25364A]">
-              Células Resolvidas com ProvenanceTooltip de 24 Campos
-            </h3>
+            <div>
+              <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
+                Principais informações e valores encontrados
+              </h3>
+              <p className="mt-0.5 text-xs text-[#52657A]">
+                Clique no selo de origem de qualquer linha para saber exatamente de onde veio o valor, como foi obtido e quais são suas limitações.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => onNavigateModule('matrizes')}
-              className="border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1 text-xs font-medium text-[#245784] hover:bg-[#DCEBFA]"
+              className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-1.5 text-xs font-medium text-[#1D4E7A] hover:bg-[#E8F2FC]"
             >
-              Ver catálogo MI01–MI20
+              Explorar quadros de análise
             </button>
           </div>
           {task.cells.length === 0 ? (
             <HonestEmptyState
-              title="Nenhuma célula numérica emitida"
-              description="Em modo REAL estrito sem API pública disponível para as matrizes solicitadas, o sistema bloqueia falhando fechado sem fabricar valores."
-              reason={`Modo=${task.mode} · 0 células emitidas`}
+              title="Nenhum valor numérico disponível para este recorte"
+              description="Quando você solicita somente informações reais de fontes oficiais e os registros não estão acessíveis neste momento, a ferramenta mantém os itens vazios sem criar valores fictícios."
             />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                    <th className="px-2.5 py-2">Matriz</th>
-                    <th className="px-2.5 py-2">Variável</th>
-                    <th className="px-2.5 py-2 text-right">Valor</th>
-                    <th className="px-2.5 py-2">Natureza / Estado</th>
-                    <th className="px-2.5 py-2">Vigência ISO</th>
-                    <th className="px-2.5 py-2">Proveniência</th>
+                  <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                    <th className="px-3 py-2 font-semibold">Dimensão do SUS</th>
+                    <th className="px-3 py-2 font-semibold">Indicador</th>
+                    <th className="px-3 py-2 text-right font-semibold">Valor</th>
+                    <th className="px-3 py-2 font-semibold">Classificação</th>
+                    <th className="px-3 py-2 font-semibold">Origem e limitações</th>
                   </tr>
                 </thead>
                 <tbody>
                   {task.cells.map((c) => (
-                    <tr key={c.cell_id} className="border-b border-[#E7EDF2] hover:bg-[#F7FAFC]">
-                      <td className="px-2.5 py-2 font-mono font-semibold text-[#245784]">{c.matrix_id}</td>
-                      <td className="px-2.5 py-2">
-                        <div className="font-medium text-[#25364A]">{c.variable_name}</div>
-                        <div className="font-mono text-[10px] text-[#52657A]">{c.variable_id}</div>
+                    <tr key={c.cell_id} className="border-b border-[#EDF2F7] hover:bg-[#F7FAFC]">
+                      <td className="px-3 py-2.5 text-[#4F647A]">
+                        {formatMatrixNameHuman(c.matrix_id)}
                       </td>
-                      <td className="px-2.5 py-2 text-right font-mono font-semibold tabular-nums text-[#25364A]">
-                        {typeof c.value === 'number' ? c.value.toLocaleString('pt-BR') : String(c.value ?? '⊥')}{' '}
-                        <span className="font-normal text-[#52657A]">{c.unit}</span>
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-[#1E2F42]">{cleanInternalCodes(c.variable_name)}</div>
+                        <div className="text-[11px] text-[#52657A]">
+                          {c.territory} · {formatPeriodHuman(c.period)}
+                        </div>
                       </td>
-                      <td className="px-2.5 py-2 font-mono text-[11px]">
-                        <div>{c.data_nature}</div>
-                        <div className="text-[10px] text-[#52657A]">{c.epistemic_state}</div>
+                      <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[#1E2F42]">
+                        {formatNumberPtBr(c.value, c.unit)}
                       </td>
-                      <td className="px-2.5 py-2 font-mono text-[10px] text-[#52657A]">
-                        {c.valid_from}
-                        {c.valid_to ? ` → ${c.valid_to}` : ''}
+                      <td className="px-3 py-2.5 text-[#4F647A]">
+                        {formatEpistemicStateShort(c.epistemic_state)}
                       </td>
-                      <td className="px-2.5 py-2">
+                      <td className="px-3 py-2.5">
                         <ProvenanceTooltip provenance={c.provenance} compact />
                       </td>
                     </tr>
@@ -832,41 +788,62 @@ export const ResultadosUnificadosPage: React.FC<{
         </section>
       )}
 
-      {/* TAB 3: CENÁRIOS E INDICADORES */}
-      {tab === 'CENARIOS' && (
+      {/* ABA 3: ALTERNATIVAS E INDICADORES */}
+      {tab === 'ALTERNATIVAS' && (
         <div className="space-y-4">
-          <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-            <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">
-              Avaliação de Carteira (Planos A–G) e Vetos AX01–AX12
+          <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+            <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
+              Alternativas de atuação analisadas
             </h3>
+            <p className="mb-3 text-xs text-[#52657A]">
+              Compara os caminhos possíveis considerando equilíbrio financeiro, continuidade dos serviços e respeito às regras obrigatórias de proteção à saúde.
+            </p>
             {task.scenarios.length === 0 ? (
-              <p className="text-xs text-[#52657A]">
-                Módulo de cenários não executado neste recorte (fora do escopo seletivo ou bloqueado em modo REAL estrito sem planos reais).
+              <p className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-4 text-xs text-[#52657A]">
+                Não houve comparação de alternativas para este tema ou não havia propostas reais disponíveis no recorte escolhido.
               </p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                      <th className="px-2.5 py-2">Plano</th>
-                      <th className="px-2.5 py-2">Admissível</th>
-                      <th className="px-2.5 py-2">Pareto</th>
-                      <th className="px-2.5 py-2 text-right">Orçamento</th>
-                      <th className="px-2.5 py-2 text-right">Caixa Mín.</th>
-                      <th className="px-2.5 py-2">Vetos</th>
+                    <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                      <th className="px-3 py-2 font-semibold">Alternativa</th>
+                      <th className="px-3 py-2 font-semibold">Viabilidade</th>
+                      <th className="px-3 py-2 font-semibold">Melhor equilíbrio</th>
+                      <th className="px-3 py-2 text-right font-semibold">Saldo orçamentário</th>
+                      <th className="px-3 py-2 text-right font-semibold">Caixa mínimo</th>
+                      <th className="px-3 py-2 font-semibold">Restrições ou impedimentos</th>
                     </tr>
                   </thead>
                   <tbody>
                     {task.scenarios.map((s) => (
-                      <tr key={s.planId} className="border-b border-[#E7EDF2]">
-                        <td className="px-2.5 py-2 font-semibold text-[#25364A]">
-                          Plano {s.planId} — {s.name}
+                      <tr key={s.planId} className="border-b border-[#EDF2F7]">
+                        <td className="px-3 py-2.5 font-semibold text-[#1E2F42]">
+                          Plano {s.planId} — {cleanInternalCodes(s.name)}
                         </td>
-                        <td className="px-2.5 py-2 font-mono">{s.admissible ? 'SIM' : 'VETADO'}</td>
-                        <td className="px-2.5 py-2 font-mono">{s.paretoEfficient ? 'SIM' : 'NÃO'}</td>
-                        <td className="px-2.5 py-2 text-right font-mono tabular-nums">{s.metrics.budgetBalance}</td>
-                        <td className="px-2.5 py-2 text-right font-mono tabular-nums">{s.metrics.cashFlowMin}</td>
-                        <td className="px-2.5 py-2 text-[#9A3412]">{s.vetos.join('; ') || 'Nenhum'}</td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`font-semibold ${
+                              s.admissible ? 'text-[#185C37]' : 'text-[#9A3412]'
+                            }`}
+                          >
+                            {s.admissible ? 'Viável' : 'Com impedimento'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-[#25364A]">
+                          {s.paretoEfficient ? 'Sim (destaque)' : 'Não'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-[#1E2F42]">
+                          {formatNumberPtBr(s.metrics.budgetBalance)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-[#1E2F42]">
+                          {formatNumberPtBr(s.metrics.cashFlowMin)}
+                        </td>
+                        <td className="px-3 py-2.5 text-[#7A4B00]">
+                          {s.vetos.length > 0
+                            ? s.vetos.map((v) => cleanInternalCodes(v)).join('; ')
+                            : 'Nenhum impedimento identificado'}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -876,18 +853,25 @@ export const ResultadosUnificadosPage: React.FC<{
           </section>
 
           {task.oecdResult && (
-            <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-              <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">
-                Indicador Composto OCDE/JRC ({task.oecdResult.dataNature})
+            <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+              <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
+                Indicador síntese comparativo
               </h3>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <p className="mb-3 text-xs text-[#52657A]">
+                Reúne os indicadores disponíveis em uma pontuação comparativa ({formatDataNatureHuman(task.oecdResult.dataNature).toLowerCase()}).
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {task.oecdResult.scores.map((sc) => (
-                  <div key={sc.unit} className="border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-xs">
-                    <div className="font-semibold text-[#25364A]">{sc.unit}</div>
-                    <div className="mt-1 font-mono text-base font-semibold tabular-nums text-[#245784]">
-                      {sc.score !== null ? sc.score.toFixed(4) : '⊥'}
+                  <div key={sc.unit} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
+                    <div className="font-semibold text-[#1E2F42]">{sc.unit}</div>
+                    <div className="mt-1 text-base font-bold tabular-nums text-[#1D4E7A]">
+                      {sc.score !== null
+                        ? sc.score.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })
+                        : 'Sem dado disponível'}
                     </div>
-                    <div className="font-mono text-[10px] text-[#52657A]">Rank #{sc.rank ?? 'N/A'}</div>
+                    <div className="mt-0.5 text-[11px] text-[#52657A]">
+                      {sc.rank ? `${sc.rank}º lugar na comparação` : 'Sem posição definida'}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -896,44 +880,50 @@ export const ResultadosUnificadosPage: React.FC<{
         </div>
       )}
 
-      {/* TAB 4: RELATÓRIOS ED16 */}
+      {/* ABA 4: RELATÓRIOS */}
       {tab === 'RELATORIOS' && (
-        <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <section className="space-y-4 rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h3 className="font-display text-sm font-semibold text-[#25364A]">
-                Exportação Auditável ED16 (Proveniência + Cobertura + Aviso SUS Não Removíveis)
+              <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
+                Relatório completo desta análise
               </h3>
-              <p className="text-xs text-[#52657A]">
-                Gere pré-visualização ou baixe o dossiê completo. Exportação falha fechada (HTTP 409) se algum artefato estiver revogado por F23.
+              <p className="mt-0.5 text-xs text-[#52657A]">
+                Visualize ou baixe o documento com os resultados, a origem das informações e o aviso institucional sobre o SUS.
               </p>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {(['markdown', 'json', 'csv', 'html'] as const).map((fmt) => (
+            <div className="flex flex-wrap gap-2">
+              {(['markdown', 'html', 'csv', 'json'] as const).map((fmt) => (
                 <button
                   key={fmt}
                   type="button"
                   onClick={() => handlePreviewExport(fmt)}
-                  className="inline-flex items-center gap-1 border border-[#245784] bg-[#DCEBFA] px-3 py-1.5 text-xs font-semibold text-[#25364A] hover:bg-[#c5def8]"
+                  className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    exportFmt === fmt && exportText
+                      ? 'border-[#1D4E7A] bg-[#E8F2FC] text-[#163D61]'
+                      : 'border-[#CBD8E4] bg-[#FFFFFF] text-[#1E2F42] hover:bg-[#EDF2F7]'
+                  }`}
                 >
                   <FileText className="h-3.5 w-3.5" />
-                  {fmt.toUpperCase()}
+                  {REPORT_FORMAT_LABELS[fmt]}
                 </button>
               ))}
               <a
                 href={`/api/reports/${encodeURIComponent(task.taskId)}?format=${exportFmt}`}
-                download={`${task.taskId}_misus.${exportFmt === 'markdown' ? 'md' : exportFmt}`}
-                className="inline-flex items-center gap-1 border border-[#245784] bg-[#245784] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1c466b]"
+                download={`relatorio_sus_${exportFmt === 'markdown' ? 'texto.md' : exportFmt}`}
+                className="inline-flex items-center gap-1.5 rounded-sm bg-[#1D4E7A] px-3.5 py-1.5 text-xs font-semibold text-[#FFFFFF] hover:bg-[#163D61]"
               >
-                <Download className="h-3.5 w-3.5" /> Baixar {exportFmt.toUpperCase()}
+                <Download className="h-3.5 w-3.5" /> Baixar arquivo
               </a>
             </div>
           </div>
           {exportError && (
-            <div className="border border-[#B45309] bg-[#FFF0D3] p-2.5 text-xs text-[#9A3412]">{exportError}</div>
+            <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs text-[#7A4B00]">
+              {exportError}
+            </div>
           )}
           {exportText && (
-            <pre className="max-h-96 overflow-auto border border-[#D3DEE8] bg-[#F7FAFC] p-3 font-mono text-[11px] text-[#25364A]">
+            <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-sm border border-[#D8E2EC] bg-[#F7FAFC] p-4 font-sans text-xs leading-relaxed text-[#1E2F42]">
               {exportText}
             </pre>
           )}
@@ -943,12 +933,11 @@ export const ResultadosUnificadosPage: React.FC<{
   );
 };
 
-/* ========================= 3. DADOS E FONTES (DATASET-LEVEL CATALOG & SYNC) ========================= */
+/* ========================= 3. DADOS E FONTES ========================= */
 export const DadosEFontesPage: React.FC<{
   onNavigateModule: (moduleKey: string) => void;
 }> = ({ onNavigateModule }) => {
   const [datasets, setDatasets] = useState<DatasetCatalogEntry[]>([]);
-  const [accessLedger, setAccessLedger] = useState<AccessRecord[]>([]);
   const [syncHistory, setSyncHistory] = useState<SyncJobReport[]>([]);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [syncAllLoading, setSyncAllLoading] = useState(false);
@@ -959,10 +948,9 @@ export const DadosEFontesPage: React.FC<{
     try {
       const res = await misusApi.getDatasets();
       setDatasets(res.datasets);
-      setAccessLedger(res.accessLedger);
       setSyncHistory(res.syncHistory);
     } catch {
-      // keep silent on read-only error
+      // mantém tela estável em caso de falha transitória
     }
   };
 
@@ -982,11 +970,13 @@ export const DadosEFontesPage: React.FC<{
         forceRefresh: true,
       });
       setFeedback(
-        `Sincronização concluída (${res.report.sync_id}): ${res.report.total_real_cells_ingested} célula(s) real(is) ingerida(s); ${res.report.datasets_synced_live} live, ${res.report.datasets_reused_fresh} cache, ${res.report.datasets_unavailable} indisponível/portal.`,
+        `Atualização concluída: ${res.report.total_real_cells_ingested} registro(s) oficial(is) consultado(s) em ${res.report.datasets_attempted} fonte(s) pública(s).`,
       );
       await loadDatasets();
     } catch (err: unknown) {
-      setFeedback(err instanceof Error ? err.message : 'Falha na sincronização.');
+      setFeedback(
+        sanitizeUserError(err, 'Não foi possível atualizar esta fonte pública no momento.'),
+      );
     } finally {
       setSyncingId(null);
       setSyncAllLoading(false);
@@ -995,176 +985,150 @@ export const DadosEFontesPage: React.FC<{
 
   return (
     <div className="space-y-5">
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-base font-semibold text-[#25364A]">
-              Catálogo de Datasets Oficiais do SUS e Sincronização Controlada
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="max-w-3xl">
+            <h2 className="font-display text-base font-semibold text-[#1E2F42]">
+              Dados e fontes públicas oficiais
             </h2>
-            <p className="mt-0.5 text-xs text-[#52657A]">
-              Registro por dataset/recurso (órgão, periodicidade, calendário de frescor, quebras estruturais e status real do conector). Nenhuma consulta externa ocorre ao carregar a página.
+            <p className="mt-1 text-xs leading-relaxed text-[#52657A]">
+              Conheça os órgãos públicos e as bases de informação utilizadas nas análises do SUS. Você pode atualizar as informações disponíveis para o Brasil ou para um estado específico sem precisar iniciar uma nova análise.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
-              aria-label="Território para sincronização"
+              aria-label="Escolher território para atualização"
               value={territoryForSync}
               onChange={(e) => setTerritoryForSync(e.target.value)}
-              className="border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1.5 text-xs text-[#25364A]"
+              className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1.5 text-xs text-[#1E2F42]"
             >
-              <option value="BR">Brasil (BR)</option>
-              <option value="UF-35">São Paulo (UF-35)</option>
-              <option value="UF-33">Rio de Janeiro (UF-33)</option>
-              <option value="UF-31">Minas Gerais (UF-31)</option>
-              <option value="UF-29">Bahia (UF-29)</option>
-              <option value="UF-53">Distrito Federal (UF-53)</option>
-              <option value="MUN-3550308">Município São Paulo (3550308)</option>
+              <option value="BR">Brasil</option>
+              <option value="UF-35">São Paulo</option>
+              <option value="UF-33">Rio de Janeiro</option>
+              <option value="UF-31">Minas Gerais</option>
+              <option value="UF-29">Bahia</option>
+              <option value="UF-26">Pernambuco</option>
+              <option value="UF-53">Distrito Federal</option>
             </select>
             <button
               type="button"
-              onClick={() => handleSyncDataset()}
+              onClick={() => handleSyncDataset(undefined)}
               disabled={syncAllLoading}
-              className="inline-flex items-center gap-1.5 border border-[#245784] bg-[#245784] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1c466b] disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-sm bg-[#1D4E7A] px-3.5 py-1.5 text-xs font-semibold text-[#FFFFFF] hover:bg-[#163D61] disabled:opacity-60"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncAllLoading ? 'animate-spin' : ''}`} />
-              {syncAllLoading ? 'Atualizando...' : 'Atualizar dados oficiais'}
+              {syncAllLoading ? 'Atualizando fontes...' : 'Atualizar dados disponíveis'}
             </button>
             <button
               type="button"
-              onClick={() => onNavigateModule('base-dados')}
-              className="inline-flex items-center gap-1 border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-1.5 text-xs font-medium text-[#245784] hover:bg-[#DCEBFA]"
+              onClick={() => onNavigateModule('instituicoes')}
+              className="rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#1D4E7A] hover:bg-[#E8F2FC]"
             >
-              <Layers className="h-3.5 w-3.5" /> Repositório 6 Camadas
+              Ver instituições de referência
             </button>
           </div>
         </div>
 
         {feedback && (
-          <div className="mt-3 border border-[#D3DEE8] bg-[#DCEBFA]/50 p-2.5 text-xs text-[#25364A]">
+          <div className="mt-4 rounded-sm border border-[#BBD5EE] bg-[#E8F2FC] p-3 text-xs text-[#163D61]">
             {feedback}
           </div>
         )}
+      </section>
 
-        <div className="mt-4 overflow-x-auto">
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+        <h3 className="mb-3 font-display text-sm font-semibold text-[#1E2F42]">
+          Bases públicas acompanhadas ({datasets.length})
+        </h3>
+        <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
-                <th className="px-2.5 py-2">Dataset / Órgão</th>
-                <th className="px-2.5 py-2">Status do Conector</th>
-                <th className="px-2.5 py-2">Matrizes</th>
-                <th className="px-2.5 py-2">Calendário / Frescor</th>
-                <th className="px-2.5 py-2 text-right">Ação Explícita</th>
+              <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                <th className="px-3 py-2 font-semibold">Fonte de informação</th>
+                <th className="px-3 py-2 font-semibold">Órgão responsável</th>
+                <th className="px-3 py-2 font-semibold">Temas relacionados</th>
+                <th className="px-3 py-2 font-semibold">Atualização</th>
+                <th className="px-3 py-2 font-semibold">Disponibilidade</th>
+                <th className="px-3 py-2 font-semibold">Ação</th>
               </tr>
             </thead>
             <tbody>
-              {datasets.map((ds) => (
-                <tr key={ds.dataset_id} className="border-b border-[#E7EDF2] hover:bg-[#F7FAFC]">
-                  <td className="px-2.5 py-2">
-                    <div className="font-semibold text-[#25364A]">{ds.title}</div>
-                    <div className="font-mono text-[10px] text-[#52657A]">
-                      {ds.dataset_id} · {ds.organ} · {ds.grain}
-                    </div>
-                    {ds.structural_breaks.length > 0 && (
-                      <div className="mt-0.5 text-[10px] text-[#9A3412]">
-                        <AlertTriangle className="mr-1 inline h-3 w-3" />
-                        {ds.structural_breaks[0]}
+              {datasets.map((ds) => {
+                const status = formatAdapterStatusHuman(ds.adapter_status);
+                const statusCls =
+                  status.tone === 'emerald'
+                    ? 'text-[#185C37]'
+                    : status.tone === 'amber'
+                      ? 'text-[#7A4B00]'
+                      : 'text-[#52657A]';
+                return (
+                  <tr key={ds.dataset_id} className="border-b border-[#EDF2F7] hover:bg-[#F7FAFC]">
+                    <td className="px-3 py-2.5">
+                      <div className="font-semibold text-[#1E2F42]">{ds.title}</div>
+                      <div className="mt-0.5 text-[11px] text-[#52657A]">
+                        {formatSourceCategoryHuman(ds.access_class)} · {ds.territorial_coverage}
                       </div>
-                    )}
-                  </td>
-                  <td className="px-2.5 py-2 font-mono text-[11px]">
-                    <span
-                      className={`px-1.5 py-0.5 font-semibold ${
-                        ds.adapter_status === 'IMPLEMENTADO_LIVE'
-                          ? 'bg-[#E8F4EC] text-[#166534]'
-                          : ds.adapter_status === 'CATALOGADO_PORTAL'
-                            ? 'bg-[#DCEBFA] text-[#245784]'
-                            : 'bg-[#FFF0D3] text-[#9A3412]'
-                      }`}
-                    >
-                      {ds.adapter_status}
-                    </span>
-                  </td>
-                  <td className="px-2.5 py-2 font-mono text-[11px] text-[#245784]">{ds.target_matrices.join(', ')}</td>
-                  <td className="px-2.5 py-2 font-mono text-[11px] text-[#52657A]">
-                    {ds.periodicity} · tol. {ds.freshness_tolerance_days}d
-                  </td>
-                  <td className="px-2.5 py-2 text-right">
-                    <button
-                      type="button"
-                      disabled={syncingId === ds.dataset_id}
-                      onClick={() => handleSyncDataset(ds.dataset_id)}
-                      className="inline-flex items-center gap-1 whitespace-nowrap border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1 text-xs font-semibold text-[#25364A] hover:bg-[#DCEBFA] disabled:opacity-60"
-                    >
-                      <Globe className="h-3 w-3" />
-                      {syncingId === ds.dataset_id
-                        ? 'Consultando...'
-                        : ds.adapter_status === 'IMPLEMENTADO_LIVE'
-                          ? 'Sincronizar'
-                          : 'Registrar status'}
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="px-3 py-2.5 text-[#25364A]">{ds.organ}</td>
+                    <td className="px-3 py-2.5 text-[#4F647A]">
+                      {ds.target_matrices
+                        .slice(0, 3)
+                        .map((m) => formatMatrixNameHuman(m))
+                        .join('; ')}
+                    </td>
+                    <td className="px-3 py-2.5 text-[#4F647A]">{formatPeriodicityHuman(ds.periodicity)}</td>
+                    <td className={`px-3 py-2.5 font-medium ${statusCls}`}>{status.label}</td>
+                    <td className="px-3 py-2.5">
+                      {ds.adapter_status === 'IMPLEMENTADO_LIVE' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleSyncDataset(ds.dataset_id)}
+                          disabled={syncingId === ds.dataset_id}
+                          className="rounded-sm border border-[#1D4E7A] bg-[#E8F2FC] px-2.5 py-1 text-xs font-semibold text-[#163D61] hover:bg-[#D4E7FA] disabled:opacity-60"
+                        >
+                          {syncingId === ds.dataset_id ? 'Consultando...' : 'Atualizar'}
+                        </button>
+                      ) : (
+                        <a
+                          href={ds.verified_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs font-medium text-[#1D4E7A] underline hover:text-[#163D61]"
+                        >
+                          Abrir portal oficial
+                        </a>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-4">
-          <h3 className="mb-2 flex items-center gap-1.5 font-display text-sm font-semibold text-[#25364A]">
-            <ShieldCheck className="h-4 w-4 text-[#245784]" />
-            Livro de Acessos Recentes ({accessLedger.length})
+      {syncHistory.length > 0 && (
+        <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+          <h3 className="mb-3 font-display text-sm font-semibold text-[#1E2F42]">
+            Atualizações recentes nesta sessão
           </h3>
-          {accessLedger.length === 0 ? (
-            <p className="text-xs text-[#52657A]">
-              Nenhum acesso externo disparado nesta sessão (ZERO autoexecução).
-            </p>
-          ) : (
-            <div className="max-h-60 space-y-1.5 overflow-y-auto text-xs">
-              {accessLedger.slice(0, 15).map((acc) => (
-                <div key={acc.accessId} className="border border-[#E7EDF2] bg-[#F7FAFC] p-2">
-                  <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
-                    <span className="font-semibold text-[#245784]">{acc.sourceId}</span>
-                    <span>
-                      {acc.accessLevel} · HTTP {acc.httpStatus ?? 'N/A'}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#52657A]">{acc.notes}</div>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="space-y-2">
+            {syncHistory.slice(0, 5).map((rep) => (
+              <div
+                key={rep.sync_id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] px-3.5 py-2.5 text-xs"
+              >
+                <span className="font-medium text-[#1E2F42]">
+                  {rep.territory_name} ({formatPeriodHuman(rep.period.canonical_period)})
+                </span>
+                <span className="text-[#4F647A]">
+                  {rep.total_real_cells_ingested} registro(s) atualizado(s) em {rep.datasets_attempted} fonte(s)
+                </span>
+              </div>
+            ))}
+          </div>
         </section>
-
-        <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-4">
-          <h3 className="mb-2 flex items-center gap-1.5 font-display text-sm font-semibold text-[#25364A]">
-            <Database className="h-4 w-4 text-[#245784]" />
-            Histórico de Sincronizações ({syncHistory.length})
-          </h3>
-          {syncHistory.length === 0 ? (
-            <p className="text-xs text-[#52657A]">
-              Nenhuma sincronização explícita executada nesta sessão.
-            </p>
-          ) : (
-            <div className="max-h-60 space-y-1.5 overflow-y-auto text-xs">
-              {syncHistory.map((rep) => (
-                <div key={rep.sync_id} className="border border-[#E7EDF2] bg-[#F7FAFC] p-2">
-                  <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
-                    <span className="font-semibold text-[#25364A]">{rep.sync_id}</span>
-                    <span>
-                      {rep.territory_name} ({rep.period.canonical_period})
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#52657A]">
-                    Células reais: {rep.total_real_cells_ingested} · Live: {rep.datasets_synced_live} · Cache: {rep.datasets_reused_fresh}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </div>
+      )}
     </div>
   );
 };
