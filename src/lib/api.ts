@@ -6,17 +6,23 @@
 import type {
   AccessRecord,
   AnalysisTaskRecord,
+  AutoJobProgress,
   CorpusReadReport,
   CrossAuditDossierReport,
   DataLayer,
+  DatasetCatalogEntry,
   FinalAcceptanceReport,
   FullVerificationSuiteReport,
+  GeminiProposalBundle,
   MISUSDataCell,
   OECDCompositeInput,
   OECDCompositeResult,
+  OrchestrationPolicy,
   RuleEntry,
   ScenarioEvaluationResult,
   ScientificMethodCatalogSummary,
+  SyncJobReport,
+  Territory,
   TokenBudgetState,
   TokenCheckpoint,
 } from '../../shared/contracts/misus.ts';
@@ -206,4 +212,96 @@ export const misusApi = {
     }
     return resp.text();
   },
+  // MISUS-AUTO-DATA-1.0 endpoints
+  getTerritories: (params?: { q?: string; type?: string; ufCode?: string; parentId?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.type && params.type !== 'ALL') qs.set('type', params.type);
+    if (params?.ufCode) qs.set('ufCode', params.ufCode);
+    if (params?.parentId) qs.set('parentId', params.parentId);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    return requestJson<{
+      stats: {
+        catalogVersion: string;
+        totalTerritories: number;
+        byType: Record<string, number>;
+        liveSyncedMunicipalitiesCount: number;
+        liveSyncedHealthRegionsCount: number;
+        fullNationalMunicipalitiesLoaded: boolean;
+        lastSyncedAt: string | null;
+      };
+      territories: Territory[];
+    }>(`/api/territories?${qs.toString()}`);
+  },
+  syncTerritories: (body?: { territoryId?: string; forceRefresh?: boolean }) =>
+    requestJson<{ stats: Record<string, unknown>; syncReport: SyncJobReport }>('/api/territories/sync', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  getDatasets: () =>
+    requestJson<{
+      datasets: DatasetCatalogEntry[];
+      cache: Array<{
+        cacheKey: string;
+        datasetId: string;
+        competence: string;
+        cachedAt: string;
+        watermark: string | null;
+        cellsCount: number;
+      }>;
+      accessLedger: AccessRecord[];
+      syncHistory: SyncJobReport[];
+    }>('/api/datasets'),
+  syncOfficialData: (body: {
+    territoryId?: string;
+    territoryQuery?: string;
+    period?: string;
+    profileId?: string;
+    datasetIds?: string[];
+    forceRefresh?: boolean;
+    jobKey?: string;
+  }) =>
+    requestJson<{ job: AutoJobProgress; report: SyncJobReport; reusedIdempotent: boolean }>('/api/data/sync', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  runAutomatedAnalysis: (body: {
+    profileId?: string;
+    territoryId?: string;
+    territoryQuery?: string;
+    period?: string;
+    question?: string;
+    orchestrationPolicy?: OrchestrationPolicy;
+    omega0Only?: boolean;
+    useGemini?: boolean;
+    enableSearchGrounding?: boolean;
+    forceRefresh?: boolean;
+    seed?: number;
+    jobKey?: string;
+  }) =>
+    requestJson<{ job: AutoJobProgress; task: AnalysisTaskRecord; reusedIdempotent: boolean }>(
+      '/api/automation/analyze',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  getAutomationJobs: () => requestJson<{ jobs: AutoJobProgress[] }>('/api/automation/jobs'),
+  cancelAutomationJob: (jobId: string) =>
+    requestJson<{ cancelled: boolean; progress: AutoJobProgress | null; reason: string }>(
+      `/api/automation/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  proposeWithGemini: (body: {
+    question: string;
+    profileId?: string;
+    territoryQuery?: string;
+    periodHint?: string;
+    enableSearchGrounding?: boolean;
+    forceDeterministic?: boolean;
+  }) =>
+    requestJson<GeminiProposalBundle>('/api/ai/propose', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };

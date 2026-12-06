@@ -2441,6 +2441,15 @@ export interface AnalysisTaskRecord {
     revocationReason?: string;
   };
   provenance: ProvenanceRecord;
+  /** MISUS-AUTO-DATA-1.0 optional metadata (preserves full backwards compatibility & closed SATYA taxonomies) */
+  orchestrationPolicy?: OrchestrationPolicy;
+  territoryRef?: Territory;
+  resolvedPeriod?: PeriodNormalization;
+  coverageBreakdown?: CoverageBreakdown;
+  requiredCellSpecs?: RequiredCellSpec[];
+  engineBindings?: EngineInputBinding[];
+  syncReport?: SyncJobReport;
+  geminiDiscovery?: GeminiProposalBundle;
 }
 
 export type TestSuiteGroup =
@@ -2835,5 +2844,349 @@ export interface FinalAcceptanceReport {
   closureSha256: string;
   susDisclaimer: string;
 }
+
+// ---------------------------------------------------------------------------
+// MISUS-AUTO-DATA-1.0 — Automated Real-First Orchestration, Versioned Territory,
+// Dataset-Level Catalog, Key-Level Freshness, Engine Bindings & Gemini Proposals
+// Note: Closed SATYA taxonomies above remain strictly unaltered.
+// ---------------------------------------------------------------------------
+
+export const ORCHESTRATION_POLICIES = [
+  'AUTO_REAL_FIRST',
+  'STRICT_REAL',
+  'HYBRID_AUTHORIZED',
+  'SYNTHETIC_ISOLATED',
+] as const;
+export type OrchestrationPolicy = (typeof ORCHESTRATION_POLICIES)[number];
+
+export const TERRITORY_TYPES = [
+  'BRASIL',
+  'GRANDE_REGIAO',
+  'UF',
+  'DISTRITO_FEDERAL',
+  'MUNICIPIO',
+  'REGIAO_IMEDIATA',
+  'REGIAO_INTERMEDIARIA',
+  'REGIAO_SAUDE',
+  'MACRORREGIAO_SAUDE',
+  'REGIAO_ADMINISTRATIVA_DF',
+] as const;
+export type TerritoryType = (typeof TERRITORY_TYPES)[number];
+
+export const TERRITORY_SCHEMES = [
+  'IBGE_BR',
+  'IBGE_REGIAO',
+  'IBGE_UF',
+  'IBGE_MUN7',
+  'IBGE_MUN6',
+  'IBGE_RG_IMEDIATA',
+  'IBGE_RG_INTERMEDIARIA',
+  'MS_CIR',
+  'MS_MACRORREGIAO',
+  'DF_RA',
+] as const;
+export type TerritoryScheme = (typeof TERRITORY_SCHEMES)[number];
+
+export interface Territory {
+  territory_id: string;
+  scheme: TerritoryScheme;
+  type: TerritoryType;
+  /** Always stored as string to preserve leading zeros and prevent float/integer truncation */
+  official_code: string;
+  /** Official 6-digit DATASUS/IBGE municipality prefix when applicable (never guessed) */
+  code_ibge6?: string | null;
+  name: string;
+  short_name?: string;
+  uf_sigla?: string | null;
+  uf_code?: string | null;
+  parent_id: string | null;
+  valid_from: string;
+  valid_to: string | null;
+  catalog_version: string;
+  source_ref: string;
+  is_df_administrative?: boolean;
+  selectable_in_ui: boolean;
+}
+
+export interface TerritoryMembership {
+  membership_id: string;
+  child_territory_id: string;
+  parent_territory_id: string;
+  relation_type: 'CONTAINED_IN' | 'HEALTH_REGION_MEMBER' | 'MACRO_REGION_MEMBER' | 'IMMEDIATE_REGION_MEMBER';
+  valid_from: string;
+  valid_to: string | null;
+  weight: number;
+  source_ref: string;
+}
+
+export interface TerritoryCrosswalk {
+  crosswalk_id: string;
+  from_territory_id: string;
+  to_territory_id: string;
+  from_scheme: TerritoryScheme;
+  to_scheme: TerritoryScheme;
+  weight: number;
+  valid_from: string;
+  valid_to: string | null;
+  source_ref: string;
+  method_note: string;
+}
+
+export type DatasetAccessClass = 'PUBLIC_API' | 'PUBLIC_PORTAL' | 'RESTRICTED_INSTITUTIONAL';
+export type DatasetPeriodicity = 'CONTINUOUS' | 'MONTHLY' | 'BIMONTHLY' | 'QUARTERLY' | 'ANNUAL' | 'CENSUS' | 'EVENT_DRIVEN';
+export type DatasetAdapterStatus = 'IMPLEMENTADO_LIVE' | 'CATALOGADO_PORTAL' | 'RESTRITO_NAO_PACTUADO';
+
+export interface DatasetCatalogEntry {
+  dataset_id: string;
+  source_id: string;
+  organ: string;
+  title: string;
+  resource_id: string;
+  verified_url: string;
+  allowed_host: string;
+  allowed_path_prefix: string;
+  access_class: DatasetAccessClass;
+  adapter_status: DatasetAdapterStatus;
+  license: string;
+  schema_version: string;
+  fields: string[];
+  grain: string;
+  territory_schemes: TerritoryScheme[];
+  unit: string;
+  temporal_coverage: string;
+  territorial_coverage: string;
+  periodicity: DatasetPeriodicity;
+  publication_lag_days: number;
+  freshness_tolerance_days: number;
+  max_page_size: number;
+  rate_limit_rpm: number;
+  pagination_strategy: 'NONE' | 'OFFSET_LIMIT' | 'YEAR_PARTITION' | 'TERRITORY_PARTITION';
+  target_matrices: MatrixId[];
+  variables_provided: string[];
+  latest_published_competence: string | null;
+  watermark: string | null;
+  structural_breaks: string[];
+  notes: string;
+}
+
+export interface PeriodNormalization {
+  raw_input: string;
+  canonical_period: string;
+  granularity: 'ANNUAL' | 'QUARTERLY' | 'MONTHLY' | 'BIMONTHLY' | 'RANGE';
+  valid_from: string;
+  valid_to: string;
+  year: number;
+  quarter?: number | null;
+  month?: number | null;
+  resolved_latest_official: boolean;
+  notes: string;
+}
+
+export interface FreshnessAssessment {
+  dataset_id: string;
+  competence: string;
+  checked_at: string;
+  cached_at: string | null;
+  periodicity: DatasetPeriodicity;
+  fresh: boolean;
+  reason: string;
+  requires_refresh: boolean;
+  reopened_competence: boolean;
+}
+
+export type VariableDataKind =
+  | 'DISCRETE_COUNT'
+  | 'PROPORTION_OR_RATE'
+  | 'SIGNED_MONETARY_BALANCE'
+  | 'STOCK_FLOW_QUEUE'
+  | 'CONTINUOUS_POSITIVE'
+  | 'IDENTITY_OR_NORM';
+
+export interface RequiredCellSpec {
+  spec_key: string;
+  matrix_id: MatrixId;
+  variable_id: string;
+  variable_name: string;
+  territory_scheme: TerritoryScheme;
+  territory_id: string;
+  territory_code: string;
+  territory_name: string;
+  reference_period: string;
+  stratum_id: string;
+  entity_key: string;
+  measure_definition_version: string;
+  unit_id: string;
+  grain: string;
+  variable_kind: VariableDataKind;
+  synthesizable: boolean;
+  non_synthesizable_reason?: string | null;
+  formula_consumers: string[];
+  dataset_priority: string[];
+}
+
+export type CellResolutionBucket = 'Q_REAL' | 'Q_SYNTH' | 'Q_BLOCK';
+
+export interface KeyResolutionEntry {
+  spec_key: string;
+  matrix_id: MatrixId;
+  variable_id: string;
+  bucket: CellResolutionBucket;
+  cell_id: string | null;
+  dataset_id: string | null;
+  reason: string;
+  superseded_prior_synthetic_id?: string | null;
+}
+
+export interface CoverageBreakdown {
+  total_required_keys: number;
+  real_keys_count: number;
+  synthetic_keys_count: number;
+  blocked_keys_count: number;
+  cobertura_real_pct: number;
+  cobertura_sintetica_pct: number;
+  lacunas_pct: number;
+  effective_data_nature: DataNature;
+  by_matrix: Array<{
+    matrix_id: MatrixId;
+    total: number;
+    real: number;
+    synthetic: number;
+    blocked: number;
+    real_pct: number;
+    synthetic_pct: number;
+    blocked_pct: number;
+  }>;
+  entries: KeyResolutionEntry[];
+}
+
+export interface EngineInputBinding {
+  binding_id: string;
+  consumer_engine: 'ECONOMIC_SUS' | 'OECD_COMPOSITE' | 'SCENARIO_OPTIMIZER' | 'MATH_DETERMINANT_CHECK' | 'TERNARY_MISSINGNESS_BOUNDS';
+  executed: boolean;
+  blocked_reason: string | null;
+  input_cell_ids: string[];
+  real_input_count: number;
+  synthetic_input_count: number;
+  effective_input_nature: DataNature | 'NONE';
+  formula_unchanged_verified: true;
+  notes: string;
+}
+
+export interface SyncDatasetOutcome {
+  dataset_id: string;
+  source_id: string;
+  organ: string;
+  status: 'SYNCED_LIVE' | 'FRESH_CACHE_REUSED' | 'UNAVAILABLE_NETWORK' | 'CATALOG_PORTAL_ONLY' | 'RESTRICTED_NOT_PACTUATED' | 'REJECTED_NON_DATA' | 'CANCELLED';
+  competence: string;
+  pages_fetched: number;
+  records_parsed: number;
+  cells_emitted: number;
+  quarantined_count: number;
+  superseded_synthetic_count: number;
+  access_record: AccessRecord | null;
+  freshness: FreshnessAssessment | null;
+  raw_sha256: string | null;
+  message: string;
+}
+
+export interface SyncJobReport {
+  sync_id: string;
+  job_key: string;
+  territory_id: string;
+  territory_name: string;
+  period: PeriodNormalization;
+  started_at: string;
+  completed_at: string;
+  sync_only: boolean;
+  cancelled: boolean;
+  datasets_attempted: number;
+  datasets_synced_live: number;
+  datasets_reused_fresh: number;
+  datasets_unavailable: number;
+  total_real_cells_ingested: number;
+  total_superseded_synthetic_cells: number;
+  f23_invalidated_task_ids: string[];
+  outcomes: SyncDatasetOutcome[];
+  sus_disclaimer: string;
+}
+
+export interface AutoJobProgress {
+  job_id: string;
+  job_key: string;
+  kind: 'SYNC_ONLY' | 'AUTO_ANALYSIS';
+  status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'CANCELLED' | 'FAILED';
+  stage:
+    | 'VALIDATING_SCOPE'
+    | 'RESOLVING_TERRITORY'
+    | 'PLANNING_REQUIREMENTS'
+    | 'SYNCING_OFFICIAL_DATASETS'
+    | 'SELECTIVE_SYNTHETIC_FALLBACK'
+    | 'RUNNING_ENGINES_AND_SATYA'
+    | 'DONE'
+    | 'CANCELLED'
+    | 'FAILED';
+  progress_pct: number;
+  message: string;
+  started_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  task_id: string | null;
+  sync_report: SyncJobReport | null;
+  error: string | null;
+}
+
+export interface GeminiProposalBundle {
+  proposal_id: string;
+  mode: 'GEMINI_GROUNDED' | 'DETERMINISTIC_FALLBACK';
+  model: string;
+  generated_at: string;
+  question_literal: string;
+  interpreted_intent: {
+    suggested_profile_id: ProfileId;
+    suggested_route_id: RouteId;
+    suggested_matrices: MatrixId[];
+    suggested_territory_query: string | null;
+    suggested_period_hint: string | null;
+    rationale: string;
+  };
+  data_requirements: Array<{
+    matrix_id: MatrixId;
+    variable_id: string;
+    description: string;
+    priority_dataset_ids: string[];
+  }>;
+  source_candidates: Array<{
+    title: string;
+    url: string;
+    organ: string;
+    discovery_only: true;
+    allowlisted: boolean;
+    rejection_reason?: string | null;
+  }>;
+  mapping_proposals: Array<{
+    dataset_id: string;
+    source_field: string;
+    target_matrix: MatrixId;
+    target_variable: string;
+    validated_by_backend: boolean;
+  }>;
+  synthetic_spec_proposals: Array<{
+    matrix_id: MatrixId;
+    variable_id: string;
+    suggested_kind: VariableDataKind;
+    admissible: boolean;
+    backend_note: string;
+  }>;
+  evidence_extraction_proposals: Array<{
+    claim_hint: string;
+    source_url: string;
+    status: 'DISCOVERY_ONLY_UNVERIFIED';
+  }>;
+  grounding_urls: string[];
+  rejected_llm_claims: string[];
+  tool_calls_executed: string[];
+  disclaimer: string;
+}
+
 
 

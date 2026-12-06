@@ -44,6 +44,9 @@ import { misusApi, type HealthResponse } from '../lib/api.ts';
 export type NavSectionId =
   | 'inicio'
   | 'nova-analise'
+  | 'resultados'
+  | 'dados-fontes'
+  | 'historico-auditoria'
   | 'protocolos'
   | 'fontes'
   | 'base-dados'

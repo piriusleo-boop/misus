@@ -27,6 +27,7 @@ import {
   SYNTHETIC_METHODS,
   validateMISUSDataCell,
 } from '../../shared/contracts/misus.ts';
+import { normalizePeriodInterval } from './RequirementPlanner.ts';
 import { sha256Canonical } from './TransformationEngine.ts';
 
 function mulberry32(seed: number): () => number {
@@ -673,6 +674,7 @@ export function executeSyntheticRun(spec: SyntheticSpec): SyntheticRun {
       syntheticSpecSha256: spec.specSha256,
     };
 
+    const normalizedPeriod = normalizePeriodInterval(spec.period);
     return {
       cell_id: `CELL-SYN-${spec.seed}-${idx + 1}`,
       version: 1,
@@ -686,8 +688,8 @@ export function executeSyntheticRun(spec: SyntheticSpec): SyntheticRun {
       territory: spec.territory,
       stratum: v.stratum,
       layer: v.layer,
-      valid_from: `${spec.period}-01`,
-      valid_to: null,
+      valid_from: normalizedPeriod.valid_from,
+      valid_to: normalizedPeriod.valid_to,
       system_from: executedAt,
       system_to: null,
       epistemic_state: 'ESTIMADO',

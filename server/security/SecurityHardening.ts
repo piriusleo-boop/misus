@@ -11,6 +11,8 @@
  * - Hardened SSRF URL guard (blocking credentials, non-443 ports, backslashes, numeric/octal/IPv6 loopback/private/CGNAT hosts).
  */
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import type { NextFunction, Request, Response } from 'express';
 
 export const ALLOWED_PUBLIC_OFFICIAL_HOSTS = new Set<string>([
@@ -18,7 +20,16 @@ export const ALLOWED_PUBLIC_OFFICIAL_HOSTS = new Set<string>([
   'apisidra.ibge.gov.br',
   'apidatalake.tesouro.gov.br',
   'apidadosabertos.saude.gov.br',
+  'www.ipeadata.gov.br',
 ]);
+
+export const ALLOWED_HOST_PATH_PREFIXES: Record<string, string[]> = {
+  'servicodados.ibge.gov.br': ['/api/v1/localidades', '/api/v3/agregados', '/api/v1/projecoes'],
+  'apisidra.ibge.gov.br': ['/values/', '/desctabapi.aspx'],
+  'apidatalake.tesouro.gov.br': ['/ords/siconfi/tt/'],
+  'apidadosabertos.saude.gov.br': ['/cnes/', '/macrorregiao', '/v1/'],
+  'www.ipeadata.gov.br': ['/api/odata4/'],
+};
 
 export const REPORT_HTML_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -148,13 +159,396 @@ export function hardenOfficialSourceUrl(urlString: string): { allowed: boolean; 
     if (!ALLOWED_PUBLIC_OFFICIAL_HOSTS.has(host)) {
       return {
         allowed: false,
-        reason: `Host '${host}' não está habilitado para consulta direta automática neste protótipo (somente APIs públicas oficiais IBGE/SICONFI/DEMAS).`,
+        reason: `Host '${host}' não está habilitado para consulta direta automática neste protótipo (somente APIs públicas oficiais IBGE/SICONFI/DEMAS/Ipeadata).`,
+      };
+    }
+    if (parsed.pathname.includes('..') || parsed.pathname.toLowerCase().includes('%2e%2e')) {
+      return {
+        allowed: false,
+        reason: `Path traversal detectado em '${parsed.pathname}' (proteção SSRF).`,
+      };
+    }
+    const allowedPrefixes = ALLOWED_HOST_PATH_PREFIXES[host] ?? [];
+    if (allowedPrefixes.length > 0 && !allowedPrefixes.some((p) => parsed.pathname.startsWith(p))) {
+      return {
+        allowed: false,
+        reason: `Caminho '${parsed.pathname}' fora dos prefixos de API autorizados para '${host}' (proteção SSRF).`,
       };
     }
     return { allowed: true, reason: 'URL oficial permitida.' };
   } catch {
     return { allowed: false, reason: 'URL malformada.' };
   }
+}
+
+/**
+ * Checks whether a resolved IPv4 or IPv6 address is loopback, RFC1918 private,
+ * link-local/cloud metadata (169.254.x.x), CGNAT (100.64.0.0/10), multicast, or unspecified (AUTO-23).
+ */
+export function isDisallowedIpAddress(ip: string): boolean {
+  const clean = ip.replace(/^\[|\]$/g, '').trim().toLowerCase();
+  const ver = net.isIP(clean);
+  if (ver === 0) return true;
+  if (ver === 4) {
+    const parts = clean.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 192 && b === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (clean === '::' || clean === '::1') return true;
+  if (clean.startsWith('::ffff:')) {
+    const mappedV4 = clean.slice('::ffff:'.length);
+    if (net.isIP(mappedV4) === 4) return isDisallowedIpAddress(mappedV4);
+  }
+  if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('ff')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Async SSRF guard verifying static host/path allowlist AND DNS resolution to public IPs only (AUTO-23).
+ */
+export async function resolveAndVerifyPublicOfficialUrl(
+  rawUrl: string,
+  lookupOverride?: (hostname: string) => Promise<Array<{ address: string; family: number }>>,
+): Promise<{ allowed: boolean; normalizedUrl: string | null; resolvedIps: string[]; reason: string }> {
+  const staticCheck = hardenOfficialSourceUrl(rawUrl);
+  if (!staticCheck.allowed) {
+    return { allowed: false, normalizedUrl: null, resolvedIps: [], reason: staticCheck.reason };
+  }
+  const parsed = new URL(rawUrl);
+  try {
+    const records = lookupOverride
+      ? await lookupOverride(parsed.hostname)
+      : await dns.lookup(parsed.hostname, { all: true });
+    if (!records || records.length === 0) {
+      return {
+        allowed: false,
+        normalizedUrl: null,
+        resolvedIps: [],
+        reason: `DNS não retornou registros para '${parsed.hostname}'.`,
+      };
+    }
+    const ips = records.map((r) => r.address);
+    for (const ip of ips) {
+      if (isDisallowedIpAddress(ip)) {
+        return {
+          allowed: false,
+          normalizedUrl: null,
+          resolvedIps: ips,
+          reason: `SSRF bloqueado (AUTO-23): '${parsed.hostname}' resolveu para IP privado/loopback/metadata '${ip}'.`,
+        };
+      }
+    }
+    return {
+      allowed: true,
+      normalizedUrl: parsed.toString(),
+      resolvedIps: ips,
+      reason: `URL e DNS validados (${ips.length} IP(s) público(s)).`,
+    };
+  } catch (err: unknown) {
+    return {
+      allowed: false,
+      normalizedUrl: null,
+      resolvedIps: [],
+      reason: `Erro na resolução DNS para '${parsed.hostname}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/**
+ * Rejects HTTP 200 HTML, login pages, WAF/captcha challenges, or non-data pages (AUTO-08).
+ */
+export function detectNonDataHtmlPayload(
+  rawBody: string,
+  contentType: string | null,
+): { isNonData: boolean; reason: string | null } {
+  const ct = (contentType ?? '').toLowerCase();
+  const trimmed = rawBody.trim().slice(0, 1200).toLowerCase();
+  if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) {
+    return {
+      isNonData: true,
+      reason: `Payload rejeitado como dado observado (AUTO-08): Content-Type '${contentType}' indica HTML.`,
+    };
+  }
+  if (
+    trimmed.startsWith('<!doctype html') ||
+    trimmed.startsWith('<html') ||
+    /<html[\s>]/i.test(trimmed) ||
+    /<head[\s>]/i.test(trimmed) ||
+    /<body[\s>]/i.test(trimmed)
+  ) {
+    return {
+      isNonData: true,
+      reason: 'Payload rejeitado como dado observado (AUTO-08): corpo HTML em vez de dados estruturados.',
+    };
+  }
+  if (
+    /(acesso negado|faça login|fazer login|autentica[çc][ãa]o obrigat[óo]ria|cloudflare|captcha|service unavailable|bad gateway)/i.test(
+      trimmed,
+    ) &&
+    !trimmed.startsWith('[') &&
+    !trimmed.startsWith('{')
+  ) {
+    return {
+      isNonData: true,
+      reason: 'Payload rejeitado como dado observado (AUTO-08): página de bloqueio, login ou erro.',
+    };
+  }
+  return { isNonData: false, reason: null };
+}
+
+/**
+ * Hardened server-side fetch for public official APIs with DNS/IP check, manual redirect re-validation,
+ * timeout, byte cap, Retry-After exponential backoff, and HTML/non-data rejection (AUTO-08 / AUTO-23).
+ */
+export async function safeFetchPublicOfficial(
+  rawUrl: string,
+  options?: {
+    timeoutMs?: number;
+    maxBytes?: number;
+    maxRetries?: number;
+    signal?: AbortSignal;
+    accept?: string;
+    fetchOverride?: typeof fetch;
+    lookupOverride?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+  },
+): Promise<{
+  ok: boolean;
+  finalUrl: string;
+  httpStatus: number | null;
+  contentType: string | null;
+  rawText: string;
+  rawSha256: string | null;
+  byteLength: number;
+  rejectedReason: string | null;
+}> {
+  const timeoutMs = Math.min(30_000, Math.max(1000, options?.timeoutMs ?? 12_000));
+  const maxBytes = Math.min(15 * 1024 * 1024, Math.max(1024, options?.maxBytes ?? 6 * 1024 * 1024));
+  const maxRetries = Math.min(3, Math.max(0, options?.maxRetries ?? 2));
+  const fetchImpl = options?.fetchOverride ?? fetch;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (options?.signal?.aborted) {
+      return {
+        ok: false,
+        finalUrl: rawUrl,
+        httpStatus: null,
+        contentType: null,
+        rawText: '',
+        rawSha256: null,
+        byteLength: 0,
+        rejectedReason: 'Requisição cancelada pelo usuário.',
+      };
+    }
+
+    let hopUrl = rawUrl;
+    let response: globalThis.Response | null = null;
+    let hopErr: string | null = null;
+
+    for (let hop = 0; hop < 4; hop++) {
+      const dnsCheck = await resolveAndVerifyPublicOfficialUrl(hopUrl, options?.lookupOverride);
+      if (!dnsCheck.allowed || !dnsCheck.normalizedUrl) {
+        return {
+          ok: false,
+          finalUrl: hopUrl,
+          httpStatus: null,
+          contentType: null,
+          rawText: '',
+          rawSha256: null,
+          byteLength: 0,
+          rejectedReason: dnsCheck.reason,
+        };
+      }
+      hopUrl = dnsCheck.normalizedUrl;
+
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      options?.signal?.addEventListener('abort', onAbort, { once: true });
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        response = await fetchImpl(hopUrl, {
+          method: 'GET',
+          headers: {
+            Accept: options?.accept ?? 'application/json, text/plain;q=0.9',
+            'User-Agent': 'MISUS-SATYA-AutoData/1.0 (Academic Public SUS Prototype)',
+          },
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+      } catch (err: unknown) {
+        hopErr = err instanceof Error ? err.message : String(err);
+        response = null;
+      } finally {
+        clearTimeout(timer);
+        options?.signal?.removeEventListener('abort', onAbort);
+      }
+
+      if (!response) break;
+
+      if (response.status >= 300 && response.status < 400) {
+        const loc = response.headers.get('location');
+        if (!loc) {
+          return {
+            ok: false,
+            finalUrl: hopUrl,
+            httpStatus: response.status,
+            contentType: response.headers.get('content-type'),
+            rawText: '',
+            rawSha256: null,
+            byteLength: 0,
+            rejectedReason: `Redirecionamento HTTP ${response.status} sem Location.`,
+          };
+        }
+        try {
+          hopUrl = new URL(loc, hopUrl).toString();
+        } catch {
+          return {
+            ok: false,
+            finalUrl: hopUrl,
+            httpStatus: response.status,
+            contentType: response.headers.get('content-type'),
+            rawText: '',
+            rawSha256: null,
+            byteLength: 0,
+            rejectedReason: 'Location de redirecionamento inválido.',
+          };
+        }
+        if (hop === 3) {
+          return {
+            ok: false,
+            finalUrl: hopUrl,
+            httpStatus: response.status,
+            contentType: response.headers.get('content-type'),
+            rawText: '',
+            rawSha256: null,
+            byteLength: 0,
+            rejectedReason: 'Limite máximo de 3 redirecionamentos excedido.',
+          };
+        }
+        continue;
+      }
+      break;
+    }
+
+    if (!response) {
+      if (attempt < maxRetries && !options?.signal?.aborted) {
+        const waitMs = 250 * 2 ** attempt + Math.floor(Math.random() * 100);
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      return {
+        ok: false,
+        finalUrl: hopUrl,
+        httpStatus: null,
+        contentType: null,
+        rawText: '',
+        rawSha256: null,
+        byteLength: 0,
+        rejectedReason: `Falha de rede/timeout em '${hopUrl}': ${hopErr ?? 'sem resposta'}.`,
+      };
+    }
+
+    if ((response.status === 429 || response.status === 503 || response.status === 502) && attempt < maxRetries) {
+      const retryAfter = Number(response.headers.get('retry-after'));
+      const waitMs =
+        Number.isFinite(retryAfter) && retryAfter > 0 && retryAfter <= 10
+          ? retryAfter * 1000
+          : 300 * 2 ** attempt + Math.floor(Math.random() * 120);
+      await new Promise((r) => setTimeout(r, waitMs));
+      continue;
+    }
+
+    const contentType = response.headers.get('content-type');
+    const contentLength = Number(response.headers.get('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      return {
+        ok: false,
+        finalUrl: hopUrl,
+        httpStatus: response.status,
+        contentType,
+        rawText: '',
+        rawSha256: null,
+        byteLength: contentLength,
+        rejectedReason: `Payload excede teto seguro de ${maxBytes} bytes.`,
+      };
+    }
+
+    const rawText = await response.text();
+    const byteLength = Buffer.byteLength(rawText, 'utf8');
+    if (byteLength > maxBytes) {
+      return {
+        ok: false,
+        finalUrl: hopUrl,
+        httpStatus: response.status,
+        contentType,
+        rawText: '',
+        rawSha256: null,
+        byteLength,
+        rejectedReason: `Corpo excede teto seguro de ${maxBytes} bytes.`,
+      };
+    }
+
+    const rawSha256 = crypto.createHash('sha256').update(rawText, 'utf8').digest('hex');
+    if (!response.ok) {
+      return {
+        ok: false,
+        finalUrl: hopUrl,
+        httpStatus: response.status,
+        contentType,
+        rawText,
+        rawSha256,
+        byteLength,
+        rejectedReason: `API pública retornou HTTP ${response.status}.`,
+      };
+    }
+
+    const htmlCheck = detectNonDataHtmlPayload(rawText, contentType);
+    if (htmlCheck.isNonData) {
+      return {
+        ok: false,
+        finalUrl: hopUrl,
+        httpStatus: response.status,
+        contentType,
+        rawText,
+        rawSha256,
+        byteLength,
+        rejectedReason: htmlCheck.reason,
+      };
+    }
+
+    return {
+      ok: true,
+      finalUrl: hopUrl,
+      httpStatus: response.status,
+      contentType,
+      rawText,
+      rawSha256,
+      byteLength,
+      rejectedReason: null,
+    };
+  }
+
+  return {
+    ok: false,
+    finalUrl: rawUrl,
+    httpStatus: null,
+    contentType: null,
+    rawText: '',
+    rawSha256: null,
+    byteLength: 0,
+    rejectedReason: 'Tentativas esgotadas sem resposta válida.',
+  };
 }
 
 /**

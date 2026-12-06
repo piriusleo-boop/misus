@@ -42,9 +42,11 @@ import {
   evaluateScenariosPlans,
   misusDataStore,
   provenancePropagator,
-  sourceResolver,
   syntheticDataEngine,
 } from '../data/MISUSDataEngine.ts';
+import { officialDatasetConnectors } from '../data/OfficialDatasetConnectors.ts';
+import { normalizePeriodInterval } from '../data/RequirementPlanner.ts';
+import { territoryCatalog } from '../data/TerritoryCatalogEngine.ts';
 import { sha256Canonical } from '../data/TransformationEngine.ts';
 import { computeOECDComposite } from '../indicators/OECDCompositeEngine.ts';
 import {
@@ -393,6 +395,8 @@ export class MetaMatrixOrchestrator {
     explicitModules?: AnalyticalModuleId[];
     explicitMatrices?: string[];
     realCells?: MISUSDataCell[];
+    preResolvedSyntheticCells?: MISUSDataCell[];
+    preResolvedAccessRecords?: AccessRecord[];
     scenarioPlans?: ScenarioPlanSpec[];
     oecdInput?: OECDCompositeInput;
     economicInput?: {
@@ -513,85 +517,46 @@ export class MetaMatrixOrchestrator {
       });
     }
 
+    if (Array.isArray(params.preResolvedAccessRecords) && params.preResolvedAccessRecords.length > 0) {
+      accessRecords.push(...params.preResolvedAccessRecords);
+      externalFetchAttempted = true;
+    }
+
     if (params.mode === 'SINTÉTICO') {
       if (params.tryLiveOfficialSource) {
         externalFetchBlockedBySyntheticMode = true;
       }
-      accessRecords.push({
-        accessId: `ACC-${Date.now()}-SYN`,
-        sourceId: 'SYNTHETIC_MODE',
-        sourceName: 'Modo Sintético Isolado Solicitado pelo Usuário',
-        url: 'local://synthetic-engine',
-        method: 'SYNTHETIC_PRNG',
-        timestamp: createdAt,
-        httpStatus: null,
-        accessLevel: 'INDIRECT',
-        sha256: null,
-        byteLength: 0,
-        notes: externalFetchBlockedBySyntheticMode
-          ? 'Execução em modo SINTÉTICO (UNECE/ONS). Consulta externa ao vivo bloqueada por isolamento NC05.'
-          : 'Execução explicitamente solicitada em modo SINTÉTICO isolado (UNECE/ONS).',
-      });
-    } else if (params.tryLiveOfficialSource) {
-      externalFetchAttempted = true;
-      const resolved = await sourceResolver.resolveSource('SRC-IBGE-LOCALIDADES');
-      accessRecords.push(resolved.record);
-      if (resolved.record.accessLevel === 'ACCESS_DIRECT_STRUCTURED' && Array.isArray(resolved.samplePayload)) {
-        const count = resolved.samplePayload.length;
-        realCells.push({
-          cell_id: `CELL-REAL-${taskId}-IBGE`,
-          version: 1,
-          entity_id: `${params.territory}:MI01`,
-          matrix_id: 'MI01',
-          variable_id: 'IBGE_LOCALIDADES_SAMPLE',
-          variable_name: 'Amostra verificada de UFs via API oficial IBGE Localidades',
-          value: count,
-          unit: 'unidades federativas (amostra)',
-          period: params.period,
-          territory: params.territory,
-          stratum: 'Territorial oficial IBGE',
-          layer: 'RAW',
-          valid_from: `${params.period}-01`,
-          valid_to: null,
-          system_from: createdAt,
-          system_to: null,
-          epistemic_state: 'OBSERVADO',
-          operational_status: 'PASS',
-          satya_operational_status: 'PROCESSADO',
-          data_nature: 'REAL',
-          observation_mask: 1,
-          value_defined_mask: 1,
-          admissibility_mask: 1,
-          missing_reason: null,
-          provenance: {
-            id: `PROV-REAL-${taskId}`,
-            origin: 'REAL',
-            originLabel: 'REAL — OBSERVADO',
-            whyNotReal: 'Dado real obtido diretamente de API pública oficial IBGE.',
-            realSourceAttempted: resolved.record.url,
-            realAccessStatus: resolved.record.accessLevel,
-            realAccessTimestamp: resolved.record.timestamp,
-            generationOrImputationMethod: 'Captura HTTP GET oficial sem alteração',
-            methodReference: 'IBGE API Localidades v1',
-            parametersAndSeed: 'N/A (dado observado)',
-            modelAssumptions: 'Divisão territorial oficial vigente',
-            missingnessMechanism: 'UNASSESSED',
-            uncertaintyAndInterval: 'Registro administrativo oficial (erro de amostragem N/A)',
-            imputationRatioPct: 0,
-            syntheticRatioPct: 0,
-            sensitivitySummary: 'Não aplicável (dado cadastral primário)',
-            epistemicState: 'OBSERVADO',
-            operationalStatus: 'PASS',
-            versionAndTimestamp: `REAL-RAW @ ${resolved.record.timestamp}`,
-            lineagePath: ['IBGE_API_RAW', 'SHA256_VERIFIED'],
-            allowedUses: ['Harmonização territorial MI01/MI06'],
-            prohibitedUses: ['Não substitui microdados assistenciais ou fiscais não acessados'],
-            susDisclaimer: MANDATORY_SUS_DISCLAIMER,
-          },
-          lineage_ids: [resolved.record.accessId],
+      if (accessRecords.length === 0) {
+        accessRecords.push({
+          accessId: `ACC-${Date.now()}-SYN`,
+          sourceId: 'SYNTHETIC_MODE',
+          sourceName: 'Modo Sintético Isolado Solicitado pelo Usuário',
+          url: 'local://synthetic-engine',
+          method: 'SYNTHETIC_PRNG',
+          timestamp: createdAt,
+          httpStatus: null,
+          accessLevel: 'INDIRECT',
+          sha256: null,
+          byteLength: 0,
+          notes: externalFetchBlockedBySyntheticMode
+            ? 'Execução em modo SINTÉTICO (UNECE/ONS). Consulta externa ao vivo bloqueada por isolamento NC05.'
+            : 'Execução explicitamente solicitada em modo SINTÉTICO isolado (UNECE/ONS).',
         });
       }
-    } else if (realCells.length === 0) {
+    } else if (params.tryLiveOfficialSource) {
+      externalFetchAttempted = true;
+      const resolvedTerritory = territoryCatalog.resolveTerritory(params.territory) ?? territoryCatalog.getById('BR')!;
+      const normalizedPeriod = normalizePeriodInterval(params.period);
+      const { result } = await officialDatasetConnectors.syncDataset({
+        datasetId: 'DS-IBGE-LOCALIDADES-MUN',
+        territory: resolvedTerritory,
+        period: normalizedPeriod,
+      });
+      if (result.accessRecord) accessRecords.push(result.accessRecord);
+      if (result.cells.length > 0) {
+        realCells.push(...result.cells);
+      }
+    } else if (realCells.length === 0 && accessRecords.length === 0) {
       accessRecords.push({
         accessId: `ACC-${Date.now()}-${params.mode === 'REAL' ? 'REAL-UNAVAIL' : 'HYBRID-GAP'}`,
         sourceId: 'SRC-SIOPS',
@@ -619,8 +584,11 @@ export class MetaMatrixOrchestrator {
       if (realCells.length === 0 || executionPlan.blockedModuleIds.length > 0) {
         syntheticFallbackBlocked = true;
       }
+    } else if (Array.isArray(params.preResolvedSyntheticCells)) {
+      // Key-level resolved synthetic cells provided by AutoDataOrchestrator (never overwriting real keys)
+      syntheticCells = params.preResolvedSyntheticCells.filter((c) => c.data_nature === 'SINTÉTICO');
     } else {
-      // SINTÉTICO or HÍBRIDO: scope synthetic generation strictly to matrices in targetMatrices not already covered by realCells
+      // Legacy caller fallback: scope synthetic generation strictly to matrices not already covered by realCells
       const realCoveredMatrices = new Set(realCells.map((c) => c.matrix_id));
       const matricesNeedingSynthetic =
         params.mode === 'SINTÉTICO'
@@ -1476,6 +1444,11 @@ export class MetaMatrixOrchestrator {
       ...(task.isolationReport
         ? [
             `- **Isolamento de Modos (NC05):** Reais = ${task.isolationReport.realCellsCount} (${task.isolationReport.realRatioPct}%) | Sintéticas = ${task.isolationReport.syntheticCellsCount} (${task.isolationReport.syntheticRatioPct}%) | Fallback sintético bloqueado = \`${String(task.isolationReport.syntheticFallbackBlocked)}\``,
+          ]
+        : []),
+      ...(task.coverageBreakdown
+        ? [
+            `- **Cobertura por Chave Lógica (AUTO-21):** Real = ${task.coverageBreakdown.real_keys_count}/${task.coverageBreakdown.total_required_keys} (${task.coverageBreakdown.cobertura_real_pct}%) | Sintética = ${task.coverageBreakdown.synthetic_keys_count}/${task.coverageBreakdown.total_required_keys} (${task.coverageBreakdown.cobertura_sintetica_pct}%) | Lacunas bloqueadas = ${task.coverageBreakdown.blocked_keys_count}/${task.coverageBreakdown.total_required_keys} (${task.coverageBreakdown.lacunas_pct}%)`,
           ]
         : []),
       ...(task.syntheticRun

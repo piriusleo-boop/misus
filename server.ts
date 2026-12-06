@@ -40,7 +40,9 @@ import {
   buildGroundTruthFromTask,
 } from './server/ai/SynthesisAuditor.ts';
 import { tokenBudgetManager, type AllowedGeminiModel } from './server/ai/TokenBudgetManager.ts';
+import { geminiAutomationAgent } from './server/ai/GeminiAutomationAgent.ts';
 import { corpusReader } from './server/corpus/CorpusReader.ts';
+import { autoDataOrchestrator } from './server/data/AutoDataOrchestrator.ts';
 import {
   ED_ARCHITECTURE_BINDINGS,
   evaluateScenarioPortfolio,
@@ -53,6 +55,8 @@ import {
   syntheticDataEngine,
   transformationEngine,
 } from './server/data/MISUSDataEngine.ts';
+import { officialDatasetConnectors } from './server/data/OfficialDatasetConnectors.ts';
+import { territoryCatalog } from './server/data/TerritoryCatalogEngine.ts';
 import { computeOECDComposite } from './server/indicators/OECDCompositeEngine.ts';
 import { ExportBlockedError, metaMatrixOrchestrator } from './server/matrices/MetaMatrixOrchestrator.ts';
 import {
@@ -1119,6 +1123,148 @@ export function createMisusApiApp(): express.Express {
     res.setHeader('Content-Disposition', `inline; filename="${exported.fileName}"`);
     res.setHeader('X-Closure-SHA256', cached.closureSha256);
     res.send(exported.body);
+  });
+
+  // 16. MISUS-AUTO-DATA-1.0 — Versioned Territorial Catalog, Dataset-Level Sync, Automated Analysis & Gemini Proposals
+  app.get('/api/territories', (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const type = typeof req.query.type === 'string' ? (req.query.type as never) : undefined;
+    const ufCode = typeof req.query.ufCode === 'string' ? req.query.ufCode : undefined;
+    const parentId = typeof req.query.parentId === 'string' ? req.query.parentId : undefined;
+    const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 80;
+    const limit = Number.isInteger(limitRaw) ? Math.min(200, Math.max(1, limitRaw)) : 80;
+    res.json({
+      stats: territoryCatalog.getStats(),
+      territories: territoryCatalog.search({ q, type, ufCode, parentId, limit }),
+    });
+  });
+
+  app.post('/api/territories/sync', async (req, res) => {
+    try {
+      const b = req.body ?? {};
+      const territoryId = typeof b.territoryId === 'string' ? b.territoryId : 'BR';
+      const forceRefresh = parseOptionalStrictBoolean(b.forceRefresh, 'forceRefresh') ?? true;
+      const syncRes = await autoDataOrchestrator.runSyncOnlyJob({
+        territoryId,
+        period: 'LATEST_OFFICIAL',
+        datasetIds: ['DS-IBGE-LOCALIDADES-MUN', 'DS-DEMAS-MACRORREGIOES-SAUDE'],
+        forceRefresh,
+      });
+      res.json({
+        stats: territoryCatalog.getStats(),
+        syncReport: syncRes.report,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao sincronizar catálogo territorial.' });
+    }
+  });
+
+  app.get('/api/datasets', (_req, res) => {
+    res.json({
+      datasets: officialDatasetConnectors.listCatalog(),
+      cache: officialDatasetConnectors.getCacheSummary(),
+      accessLedger: officialDatasetConnectors.getAccessLedger().slice(0, 60),
+      syncHistory: autoDataOrchestrator.getSyncHistory().slice(0, 20),
+    });
+  });
+
+  app.post('/api/data/sync', async (req, res) => {
+    try {
+      const b = req.body ?? {};
+      const forceRefresh = parseOptionalStrictBoolean(b.forceRefresh, 'forceRefresh') ?? false;
+      const reopenedCompetence = parseOptionalStrictBoolean(b.reopenedCompetence, 'reopenedCompetence') ?? false;
+      const result = await autoDataOrchestrator.runSyncOnlyJob({
+        territoryId: typeof b.territoryId === 'string' ? b.territoryId : undefined,
+        territoryQuery: typeof b.territoryQuery === 'string' ? b.territoryQuery : undefined,
+        period: typeof b.period === 'string' ? b.period : 'LATEST_OFFICIAL',
+        profileId: typeof b.profileId === 'string' ? b.profileId : undefined,
+        datasetIds: Array.isArray(b.datasetIds) ? b.datasetIds.map(String) : undefined,
+        forceRefresh,
+        reopenedCompetence,
+        jobKey: typeof b.jobKey === 'string' ? b.jobKey : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar dados oficiais.' });
+    }
+  });
+
+  app.post('/api/automation/analyze', async (req, res) => {
+    try {
+      const b = req.body ?? {};
+      const policy =
+        b.orchestrationPolicy === 'STRICT_REAL' ||
+        b.orchestrationPolicy === 'HYBRID_AUTHORIZED' ||
+        b.orchestrationPolicy === 'SYNTHETIC_ISOLATED' ||
+        b.orchestrationPolicy === 'AUTO_REAL_FIRST'
+          ? b.orchestrationPolicy
+          : 'AUTO_REAL_FIRST';
+      const omega0Only = parseOptionalStrictBoolean(b.omega0Only, 'omega0Only') ?? false;
+      const useGemini = parseOptionalStrictBoolean(b.useGemini, 'useGemini');
+      const enableSearchGrounding = parseOptionalStrictBoolean(b.enableSearchGrounding, 'enableSearchGrounding') ?? false;
+      const forceRefresh = parseOptionalStrictBoolean(b.forceRefresh, 'forceRefresh') ?? false;
+      const seed = parseOptionalStrictSafeInteger(b.seed, 'seed') ?? 20260401;
+
+      const result = await autoDataOrchestrator.runAutomatedAnalysis({
+        profileId: typeof b.profileId === 'string' ? b.profileId : undefined,
+        routeId: typeof b.routeId === 'string' ? b.routeId : undefined,
+        territoryId: typeof b.territoryId === 'string' ? b.territoryId : undefined,
+        territoryQuery: typeof b.territoryQuery === 'string' ? b.territoryQuery : undefined,
+        period: typeof b.period === 'string' ? b.period : 'LATEST_OFFICIAL',
+        question: typeof b.question === 'string' ? b.question : undefined,
+        title: typeof b.title === 'string' ? b.title : undefined,
+        orchestrationPolicy: policy,
+        omega0Only,
+        seed,
+        useGemini,
+        enableSearchGrounding,
+        model: b.model as AllowedGeminiModel | undefined,
+        forceRefresh,
+        jobKey: typeof b.jobKey === 'string' ? b.jobKey : undefined,
+        explicitMatrices: Array.isArray(b.explicitMatrices) ? b.explicitMatrices : undefined,
+        userRealCells: Array.isArray(b.userRealCells) ? (b.userRealCells as MISUSDataCell[]) : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao executar análise automatizada MISUS.' });
+    }
+  });
+
+  app.get('/api/automation/jobs', (_req, res) => {
+    res.json({ jobs: autoDataOrchestrator.listJobs() });
+  });
+
+  app.get('/api/automation/jobs/:jobId', (req, res) => {
+    const job = autoDataOrchestrator.getJob(req.params.jobId);
+    if (!job) {
+      res.status(404).json({ error: `Job '${req.params.jobId}' não encontrado.` });
+      return;
+    }
+    res.json(job);
+  });
+
+  app.post('/api/automation/jobs/:jobId/cancel', (req, res) => {
+    const cancelled = autoDataOrchestrator.cancelJob(req.params.jobId);
+    res.status(cancelled.progress ? 200 : 404).json(cancelled);
+  });
+
+  app.post('/api/ai/propose', async (req, res) => {
+    try {
+      const b = req.body ?? {};
+      const enableSearchGrounding = parseOptionalStrictBoolean(b.enableSearchGrounding, 'enableSearchGrounding') ?? false;
+      const forceDeterministic = parseOptionalStrictBoolean(b.forceDeterministic, 'forceDeterministic') ?? false;
+      const proposal = await geminiAutomationAgent.generateStructuredProposal({
+        question: typeof b.question === 'string' ? b.question : '',
+        profileId: typeof b.profileId === 'string' ? b.profileId : undefined,
+        territoryQuery: typeof b.territoryQuery === 'string' ? b.territoryQuery : undefined,
+        periodHint: typeof b.periodHint === 'string' ? b.periodHint : undefined,
+        enableSearchGrounding,
+        forceDeterministic,
+      });
+      res.json(proposal);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao gerar proposta estruturada.' });
+    }
   });
 
   return app;
