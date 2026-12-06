@@ -203,11 +203,11 @@ export const NovaAnalisePage: React.FC<{
   const [question, setQuestion] = useState(
     'Quais planos da carteira A–G são admissíveis sem violar piso assistencial (AX03), capacidade (MI08) e liquidez de caixa (MI15)?',
   );
-  const [territory, setTerritory] = useState('Região de Saúde Metropolitana (Simulação)');
-  const [period, setPeriod] = useState('2026-Q1');
+  const [territory, setTerritory] = useState('');
+  const [period, setPeriod] = useState('');
   const [profileId, setProfileId] = useState('MIS-12');
   const [routeId, setRouteId] = useState('R-E');
-  const [mode, setMode] = useState<ExecutionMode>('SINTÉTICO');
+  const [mode, setMode] = useState<ExecutionMode>('REAL');
   const [seed, setSeed] = useState(20260401);
   const [omega0Only, setOmega0Only] = useState(false);
   const [tryLiveOfficialSource, setTryLiveOfficialSource] = useState(false);

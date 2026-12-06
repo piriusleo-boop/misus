@@ -18,7 +18,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type {
+  AnalysisPurpose,
   AnalysisTaskRecord,
+  DataAccessMode,
   DatasetCatalogEntry,
   GeminiProposalBundle,
   OrchestrationPolicy,
@@ -69,7 +71,6 @@ const OriginIndicator: React.FC<{ nature: DataNature }> = ({ nature }) => {
 };
 
 const PERIOD_PRESETS: Array<{ value: string; label: string }> = [
-  { value: 'LATEST_OFFICIAL', label: 'Último período oficial disponível (2024)' },
   { value: '2024', label: 'Ano de 2024' },
   { value: '2023', label: 'Ano de 2023' },
   { value: '2022-2024', label: 'Período de 2022 a 2024' },
@@ -77,9 +78,19 @@ const PERIOD_PRESETS: Array<{ value: string; label: string }> = [
   { value: '2024-B6', label: 'Final de 2024 (6º bimestre fiscal)' },
 ];
 
+const PURPOSE_OPTIONS: Array<{ value: AnalysisPurpose; label: string }> = [
+  { value: 'DIAGNOSTICO_SITUACIONAL', label: 'Diagnóstico situacional do SUS' },
+  { value: 'FORMULACAO_POLITICA_PROGRAMA', label: 'Formulação de política ou programa' },
+  { value: 'IMPLEMENTACAO_ORGANIZACAO_SERVICO', label: 'Implementação e organização de serviço' },
+  { value: 'MONITORAMENTO_DESEMPENHO', label: 'Monitoramento de desempenho' },
+  { value: 'AVALIACAO_IMPACTO_EFETIVIDADE', label: 'Avaliação de impacto e efetividade' },
+  { value: 'GESTAO_ALOCACAO_FINANCIAMENTO', label: 'Gestão, alocação e financiamento' },
+  { value: 'REVISAO_REORGANIZACAO_REDE', label: 'Revisão e reorganização da rede' },
+];
+
 const POLICY_KEYS: OrchestrationPolicy[] = [
-  'AUTO_REAL_FIRST',
   'STRICT_REAL',
+  'AUTO_REAL_FIRST',
   'HYBRID_AUTHORIZED',
   'SYNTHETIC_ISOLATED',
 ];
@@ -96,33 +107,32 @@ export const AnalisarSusWorkspace: React.FC<{
   compact?: boolean;
   onTaskCreated: (task: AnalysisTaskRecord) => void;
   onSyncCompleted?: (report: SyncJobReport) => void;
-}> = ({ compact = false, onTaskCreated, onSyncCompleted }) => {
+  initialExplicitMatrices?: string[];
+  onClearExplicitMatrices?: () => void;
+}> = ({
+  compact = false,
+  onTaskCreated,
+  onSyncCompleted,
+  initialExplicitMatrices,
+  onClearExplicitMatrices,
+}) => {
   const [profileSearch, setProfileSearch] = useState('');
   const [profileId, setProfileId] = useState('MIS-12');
-  const [selectedTerritory, setSelectedTerritory] = useState<Territory | null>({
-    territory_id: 'BR',
-    scheme: 'IBGE_BR',
-    type: 'BRASIL',
-    official_code: '0',
-    code_ibge6: null,
-    name: 'Brasil',
-    short_name: 'BR',
-    uf_sigla: null,
-    uf_code: null,
-    parent_id: null,
-    valid_from: '2017-01-01',
-    valid_to: null,
-    catalog_version: 'IBGE-DGC-2024.1',
-    source_ref: 'IBGE/Localidades',
-    selectable_in_ui: true,
-  });
-  const [periodPreset, setPeriodPreset] = useState('LATEST_OFFICIAL');
+  const [purpose, setPurpose] = useState<AnalysisPurpose>('DIAGNOSTICO_SITUACIONAL');
+  const [dataAccess, setDataAccess] = useState<DataAccessMode>('LOCAL_SNAPSHOT');
+  const [explicitMatrices, setExplicitMatrices] = useState<string[] | undefined>(initialExplicitMatrices);
+  const [selectedTerritory, setSelectedTerritory] = useState<Territory | null>(null);
+  const [periodPreset, setPeriodPreset] = useState('');
   const [customPeriod, setCustomPeriod] = useState('');
   const [question, setQuestion] = useState('');
 
+  useEffect(() => {
+    setExplicitMatrices(initialExplicitMatrices);
+  }, [initialExplicitMatrices]);
+
   // Opções complementares recolhidas por padrão
   const [showOptions, setShowOptions] = useState(false);
-  const [orchestrationPolicy, setOrchestrationPolicy] = useState<OrchestrationPolicy>('AUTO_REAL_FIRST');
+  const [orchestrationPolicy, setOrchestrationPolicy] = useState<OrchestrationPolicy>('STRICT_REAL');
   const [omega0Only, setOmega0Only] = useState(false);
 
   const [runningAnalyze, setRunningAnalyze] = useState(false);
@@ -143,23 +153,35 @@ export const AnalisarSusWorkspace: React.FC<{
     });
   }, [profileSearch]);
 
-  const effectivePeriod = customPeriod.trim() || periodPreset;
+  const effectivePeriod = (customPeriod.trim() || periodPreset).trim();
   const activeProfile = PROFILES_MIS.find((p) => p.id === profileId) ?? PROFILES_MIS[11];
 
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedTerritory) {
+      setErrorMsg('Selecione explicitamente o território (país, estado, região, município ou estabelecimento CNES) antes de realizar a análise.');
+      return;
+    }
+    if (!effectivePeriod) {
+      setErrorMsg('Selecione ou informe explicitamente o período ou competência antes de realizar a análise.');
+      return;
+    }
     setRunningAnalyze(true);
     setErrorMsg(null);
-    setStatusMessage('Consultando informações oficiais e organizando os dados disponíveis...');
+    setStatusMessage('Consultando informações oficiais e organizando os dados disponíveis para o recorte selecionado...');
     try {
       const res = await misusApi.runAutomatedAnalysis({
         profileId,
-        territoryId: selectedTerritory?.territory_id ?? 'BR',
+        purpose,
+        dataAccess,
+        explicitMatrices,
+        territoryId: selectedTerritory.territory_id,
+        territoryQuery: selectedTerritory.name,
         period: effectivePeriod,
         question: question.trim() || undefined,
         orchestrationPolicy,
         omega0Only,
-        useGemini: true,
+        useGemini: false,
         enableSearchGrounding: false,
       });
       setStatusMessage('Análise concluída. Preparando a apresentação dos resultados...');
@@ -168,7 +190,7 @@ export const AnalisarSusWorkspace: React.FC<{
       setErrorMsg(
         sanitizeUserError(
           err,
-          'Não foi possível concluir a análise neste momento. Verifique as opções escolhidas e tente novamente.',
+          'Não foi possível concluir a análise neste momento. Verifique o território e o período escolhidos e tente novamente.',
         ),
       );
       setStatusMessage(null);
@@ -178,14 +200,24 @@ export const AnalisarSusWorkspace: React.FC<{
   };
 
   const handleSyncOnly = async () => {
+    if (!selectedTerritory) {
+      setErrorMsg('Selecione explicitamente o território antes de atualizar os dados das fontes oficiais.');
+      return;
+    }
+    if (!effectivePeriod) {
+      setErrorMsg('Selecione ou informe explicitamente o período antes de atualizar os dados das fontes oficiais.');
+      return;
+    }
     setRunningSync(true);
     setErrorMsg(null);
     setStatusMessage('Consultando fontes oficiais para atualizar as informações disponíveis...');
     try {
       const res = await misusApi.syncOfficialData({
-        territoryId: selectedTerritory?.territory_id ?? 'BR',
+        territoryId: selectedTerritory.territory_id,
+        territoryQuery: selectedTerritory.name,
         period: effectivePeriod,
         profileId,
+        explicitMatrices,
         forceRefresh: true,
       });
       setLastSyncReport(res.report);
@@ -218,15 +250,11 @@ export const AnalisarSusWorkspace: React.FC<{
         question: question.trim(),
         profileId: undefined,
         territoryQuery: selectedTerritory?.name,
-        periodHint: effectivePeriod === 'LATEST_OFFICIAL' ? undefined : effectivePeriod,
+        periodHint: effectivePeriod || undefined,
         enableSearchGrounding: false,
         forceDeterministic: false,
       });
       setProposal(prop);
-      setProfileId(prop.interpreted_intent.suggested_profile_id);
-      if (prop.interpreted_intent.suggested_period_hint) {
-        setCustomPeriod(prop.interpreted_intent.suggested_period_hint);
-      }
     } catch (err: unknown) {
       setErrorMsg(
         sanitizeUserError(err, 'Não foi possível sugerir um tema a partir desta pergunta.'),
@@ -236,24 +264,71 @@ export const AnalisarSusWorkspace: React.FC<{
     }
   };
 
+  const handleApplyProposal = () => {
+    if (!proposal) return;
+    if (proposal.interpreted_intent.suggested_profile_id) {
+      setProfileId(proposal.interpreted_intent.suggested_profile_id);
+    }
+    if (proposal.interpreted_intent.suggested_period_hint && !effectivePeriod) {
+      setCustomPeriod(proposal.interpreted_intent.suggested_period_hint);
+    }
+    if (
+      Array.isArray(proposal.interpreted_intent.suggested_matrices) &&
+      proposal.interpreted_intent.suggested_matrices.length > 0
+    ) {
+      setExplicitMatrices(proposal.interpreted_intent.suggested_matrices);
+    }
+  };
+
   return (
     <form onSubmit={handleAnalyze} className="space-y-5 rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5 sm:p-6">
       <div className="border-b border-[#E7EDF2] pb-3.5">
         <h2 className="font-display text-base font-semibold text-[#1E2F42]">
-          Realizar uma análise do SUS
+          Realizar uma análise do SUS por recorte territorial e período explícitos
         </h2>
         <p className="mt-1 text-xs leading-relaxed text-[#52657A]">
-          Escolha o tema, o território e o período desejados. A ferramenta consulta informações públicas oficiais disponíveis e indica com clareza o que é dado real, o que é estimado ou simulado e onde existem lacunas.
+          Escolha o tema, a finalidade institucional, o território e o período desejados. A ferramenta preserva o vínculo exato de cada indicador ao território e ao período selecionados e sinaliza explicitamente quando há lacuna de informação oficial.
         </p>
       </div>
+
+      {explicitMatrices && explicitMatrices.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#BBD5EE] bg-[#E8F2FC] px-3.5 py-2.5 text-xs text-[#163D61]">
+          <div>
+            <strong>Escopo focado em dimensão específica:</strong>{' '}
+            <span>{explicitMatrices.map((m) => formatMatrixNameHuman(m)).join(', ')}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setExplicitMatrices(undefined);
+              onClearExplicitMatrices?.();
+            }}
+            className="rounded-sm border border-[#1D4E7A] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-semibold text-[#163D61] hover:bg-[#EDF2F7]"
+          >
+            Usar todas as dimensões do tema
+          </button>
+        </div>
+      )}
 
       {/* Perguntas 1 e 2 */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* 1. O que você deseja analisar? */}
         <div className="space-y-2.5 rounded-sm border border-[#D3DEE8] bg-[#F7FAFC] p-3.5 lg:col-span-5">
           <label htmlFor="auto-profile-search" className="block text-xs font-semibold text-[#1E2F42]">
-            1. O que você deseja analisar?
+            1. O que você deseja analisar e qual a finalidade no SUS?
           </label>
+          <select
+            aria-label="Finalidade institucional no SUS"
+            value={purpose}
+            onChange={(e) => setPurpose(e.target.value as AnalysisPurpose)}
+            className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#1E2F42]"
+          >
+            {PURPOSE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#52657A]" />
             <input
@@ -300,7 +375,7 @@ export const AnalisarSusWorkspace: React.FC<{
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="space-y-2.5 rounded-sm border border-[#D3DEE8] bg-[#F7FAFC] p-3.5 lg:col-span-5">
           <label htmlFor="auto-period-preset" className="block text-xs font-semibold text-[#1E2F42]">
-            3. Qual período deseja investigar?
+            3. Qual período deseja investigar? (obrigatório)
           </label>
           <select
             id="auto-period-preset"
@@ -311,6 +386,7 @@ export const AnalisarSusWorkspace: React.FC<{
             }}
             className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#1E2F42]"
           >
+            <option value="">Selecione explicitamente o período...</option>
             {PERIOD_PRESETS.map((p) => (
               <option key={p.value} value={p.value}>
                 {p.label}
@@ -322,7 +398,7 @@ export const AnalisarSusWorkspace: React.FC<{
             value={customPeriod}
             onChange={(e) => setCustomPeriod(e.target.value)}
             aria-label="Outro período opcional"
-            placeholder="Ou informe outro ano/período (ex.: 2024, 2022-2024)"
+            placeholder="Ou informe outro ano/competência (ex.: 2024, 2022-2024, 2024-06)"
             className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#1E2F42]"
           />
         </div>
@@ -352,8 +428,17 @@ export const AnalisarSusWorkspace: React.FC<{
           />
           {proposal && (
             <div className="rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-2.5 text-xs text-[#25364A]">
-              <div className="font-semibold text-[#1D4E7A]">
-                Tema sugerido: {formatProfileNameHuman(proposal.interpreted_intent.suggested_profile_id)}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-[#1D4E7A]">
+                  Tema sugerido: {formatProfileNameHuman(proposal.interpreted_intent.suggested_profile_id)}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleApplyProposal}
+                  className="rounded-sm bg-[#1D4E7A] px-2.5 py-1 text-[11px] font-semibold text-[#FFFFFF] hover:bg-[#163D61]"
+                >
+                  Aplicar sugestão
+                </button>
               </div>
               <p className="mt-0.5 text-[11px] leading-relaxed text-[#4F647A]">
                 {cleanInternalCodes(proposal.interpreted_intent.rationale)}
@@ -373,7 +458,7 @@ export const AnalisarSusWorkspace: React.FC<{
         >
           <span className="inline-flex items-center gap-1.5">
             {showOptions ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            Opções sobre o tipo de informação utilizada (opcional)
+            Opções sobre o tipo de informação e modo de acesso (opcional)
           </span>
           <span className="hidden text-xs font-normal text-[#52657A] sm:inline">
             {formatOrchestrationPolicyHuman(orchestrationPolicy)}
@@ -383,6 +468,42 @@ export const AnalisarSusWorkspace: React.FC<{
         {showOptions && (
           <div className="space-y-3 border-t border-[#E3ECF3] bg-[#FFFFFF] p-3.5 text-xs">
             <div className="space-y-2">
+              <div className="font-semibold text-[#1E2F42]">Modo de acesso às bases de dados</div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="flex cursor-pointer items-start gap-2 rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
+                  <input
+                    type="radio"
+                    name="dataAccessMode"
+                    checked={dataAccess === 'LOCAL_SNAPSHOT'}
+                    onChange={() => setDataAccess('LOCAL_SNAPSHOT')}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold text-[#1E2F42]">Base local verificada (padrão)</div>
+                    <div className="text-[11px] text-[#52657A]">
+                      Utiliza apenas registros já presentes e verificados localmente para o recorte selecionado.
+                    </div>
+                  </div>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2 rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
+                  <input
+                    type="radio"
+                    name="dataAccessMode"
+                    checked={dataAccess === 'AUTHORIZED_REFRESH'}
+                    onChange={() => setDataAccess('AUTHORIZED_REFRESH')}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold text-[#1E2F42]">Consulta online autorizada às fontes oficiais</div>
+                    <div className="text-[11px] text-[#52657A]">
+                      Autoriza consultar os conectores oficiais (IBGE SIDRA, DEMAS/CNES, SICONFI) para o território e período escolhidos.
+                    </div>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-[#EDF2F7] pt-2.5">
               <div className="font-semibold text-[#1E2F42]">Como tratar informações ausentes</div>
               {POLICY_KEYS.map((key) => {
                 const opt = ORCHESTRATION_POLICY_HUMAN[key];
@@ -428,7 +549,7 @@ export const AnalisarSusWorkspace: React.FC<{
 
       {/* Nota de transparência antes da execução */}
       <div className="rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] px-3.5 py-2.5 text-xs leading-relaxed text-[#4F647A]">
-        <strong className="font-semibold text-[#1E2F42]">Como os dados são tratados:</strong> a ferramenta busca primeiro informações públicas oficiais disponíveis. Quando algum dado estiver ausente e você permitir simulação de lacunas, os valores simulados serão claramente separados e identificados como demonstrativos, sem jamais substituir registros oficiais do SUS.
+        <strong className="font-semibold text-[#1E2F42]">Como os dados são tratados:</strong> por padrão, a ferramenta exige dados oficiais verificados para o território e período exatos selecionados e registra qualquer ausência como lacuna explícita, sem substituir silenciosamente por Brasil ou por outro ano.
       </div>
 
       {errorMsg && (
@@ -491,7 +612,7 @@ export const AnalisarSusWorkspace: React.FC<{
 export const ResultadosUnificadosPage: React.FC<{
   tasks: AnalysisTaskRecord[];
   selectedTask: AnalysisTaskRecord | null;
-  onSelectTask: (task: AnalysisTaskRecord) => void;
+  onSelectTask: (task: AnalysisTaskRecord | null) => void;
   onGoNewAnalysis: () => void;
   onNavigateModule: (moduleKey: string) => void;
 }> = ({ tasks, selectedTask, onSelectTask, onGoNewAnalysis, onNavigateModule }) => {
@@ -500,7 +621,7 @@ export const ResultadosUnificadosPage: React.FC<{
   const [exportFmt, setExportFmt] = useState<'markdown' | 'html' | 'csv' | 'json'>('markdown');
   const [exportError, setExportError] = useState<string | null>(null);
 
-  const task = selectedTask ?? tasks[0] ?? null;
+  const task = selectedTask;
 
   const handlePreviewExport = async (fmt: 'markdown' | 'html' | 'csv' | 'json') => {
     if (!task) return;
@@ -515,7 +636,7 @@ export const ResultadosUnificadosPage: React.FC<{
     }
   };
 
-  if (!task) {
+  if (tasks.length === 0) {
     return (
       <HonestEmptyState
         title="Nenhuma análise foi realizada ainda"
@@ -526,6 +647,39 @@ export const ResultadosUnificadosPage: React.FC<{
     );
   }
 
+  if (!task) {
+    return (
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5 space-y-3">
+        <h2 className="font-display text-base font-semibold text-[#1E2F42]">
+          Selecione explicitamente qual análise realizada deseja visualizar
+        </h2>
+        <p className="text-xs text-[#52657A]">
+          Para preservar a separação entre recortes territoriais e temporais distintos, nenhuma análise anterior é aberta sem seleção explícita.
+        </p>
+        <div className="space-y-2">
+          {tasks.map((t) => (
+            <button
+              key={t.taskId}
+              type="button"
+              onClick={() => onSelectTask(t)}
+              className="flex w-full flex-wrap items-center justify-between gap-2 rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3.5 py-2.5 text-left text-xs hover:bg-[#E8F2FC]"
+            >
+              <div>
+                <div className="font-semibold text-[#1E2F42]">
+                  {formatProfileNameHuman(t.profileId, t.title)}
+                </div>
+                <div className="text-[11px] text-[#52657A]">
+                  {t.territory} · {formatPeriodHuman(t.period)}
+                </div>
+              </div>
+              <span className="font-semibold text-[#1D4E7A]">Abrir análise</span>
+            </button>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
   const cov = task.coverageBreakdown;
   const realPct = cov ? cov.cobertura_real_pct : (task.isolationReport?.realRatioPct ?? 0);
   const synthPct = cov ? cov.cobertura_sintetica_pct : (task.isolationReport?.syntheticRatioPct ?? 0);
@@ -533,15 +687,15 @@ export const ResultadosUnificadosPage: React.FC<{
 
   return (
     <div className="space-y-5">
-      {tasks.length > 1 && (
+      {tasks.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] px-4 py-2.5 text-xs">
           <span className="font-semibold text-[#1E2F42]">Análise exibida:</span>
           <select
             aria-label="Escolher análise realizada"
             value={task.taskId}
             onChange={(e) => {
-              const found = tasks.find((t) => t.taskId === e.target.value);
-              if (found) onSelectTask(found);
+              const found = tasks.find((t) => t.taskId === e.target.value) ?? null;
+              onSelectTask(found);
             }}
             className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1 text-xs text-[#1E2F42]"
           >
@@ -669,6 +823,128 @@ export const ResultadosUnificadosPage: React.FC<{
               </div>
             )}
           </section>
+
+          {task.matrixSummaries && task.matrixSummaries.length > 0 && (
+            <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+              <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
+                Achados por dimensão do SUS ({task.matrixSummaries.length})
+              </h3>
+              <p className="mb-3 text-xs text-[#52657A]">
+                Síntese factual por dimensão do SUS para o território {task.territory} no período {formatPeriodHuman(task.period)}.
+              </p>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {task.matrixSummaries.map((ms) => (
+                  <div key={ms.matrixId} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#1E2F42]">
+                        {formatMatrixNameHuman(ms.matrixId, ms.matrixName)}
+                      </span>
+                      <span className="text-[11px] font-medium text-[#1D4E7A]">
+                        {ms.observedCount} oficial(is) · {ms.missingCount} lacuna(s)
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-[#25364A]">
+                      {cleanInternalCodes(ms.keyFindings[0] ?? ms.interpretationRule)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {task.relationships && task.relationships.length > 0 && (
+            <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+              <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
+                Relações verificadas entre dimensões ({task.relationships.length})
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                      <th className="px-3 py-2 font-semibold">Relação</th>
+                      <th className="px-3 py-2 font-semibold">Situação</th>
+                      <th className="px-3 py-2 font-semibold">Justificativa</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {task.relationships.map((rel, idx) => (
+                      <tr key={`${rel.fromMatrix}-${rel.toMatrix}-${idx}`} className="border-b border-[#EDF2F7]">
+                        <td className="px-3 py-2 font-medium text-[#1E2F42]">
+                          {formatMatrixNameHuman(rel.fromMatrix)} → {formatMatrixNameHuman(rel.toMatrix)}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`inline-block rounded-sm px-2 py-0.5 text-[11px] font-semibold ${
+                              rel.status === 'COMPATIVEL'
+                                ? 'bg-[#E7F4EC] text-[#185C37]'
+                                : 'bg-[#FFF5E0] text-[#7A4B00]'
+                            }`}
+                          >
+                            {rel.status === 'COMPATIVEL'
+                              ? 'Compatível no recorte'
+                              : rel.status === 'BLOQUEADA'
+                                ? 'Bloqueada'
+                                : 'Sem dados suficientes'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-[#4F647A]">{cleanInternalCodes(rel.reason)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {task.comparisons && task.comparisons.length > 0 && (
+            <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+              <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
+                Comparações e distribuição territorial ou temporal ({task.comparisons.length})
+              </h3>
+              <div className="space-y-2 text-xs">
+                {task.comparisons.map((cmp, idx) => (
+                  <div key={idx} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
+                    <div className="font-semibold text-[#1E2F42]">
+                      {cleanInternalCodes(cmp.variableName)} ({cmp.kind === 'TEMPORAL' ? 'Série temporal' : 'Comparação territorial'})
+                    </div>
+                    <p className="mt-1 text-[#4F647A]">{cleanInternalCodes(cmp.reason ?? '')}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {task.dataGaps && task.dataGaps.length > 0 && (
+            <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+              <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
+                Lacunas explícitas e ações de obtenção de dados ({task.dataGaps.length})
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
+                      <th className="px-3 py-2 font-semibold">Dimensão</th>
+                      <th className="px-3 py-2 font-semibold">Variável</th>
+                      <th className="px-3 py-2 font-semibold">Motivo da lacuna</th>
+                      <th className="px-3 py-2 font-semibold">Como obter o dado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {task.dataGaps.map((gap) => (
+                      <tr key={gap.specKey} className="border-b border-[#EDF2F7]">
+                        <td className="px-3 py-2 font-medium text-[#1E2F42]">
+                          {formatMatrixNameHuman(gap.matrixId)}
+                        </td>
+                        <td className="px-3 py-2 text-[#1E2F42]">{cleanInternalCodes(gap.variableName)}</td>
+                        <td className="px-3 py-2 text-[#7A4B00]">{cleanInternalCodes(gap.reason)}</td>
+                        <td className="px-3 py-2 text-[#4F647A]">{cleanInternalCodes(gap.recommendedAction)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           {cov && cov.entries.length > 0 && (
             <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
@@ -941,7 +1217,8 @@ export const DadosEFontesPage: React.FC<{
   const [syncHistory, setSyncHistory] = useState<SyncJobReport[]>([]);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [syncAllLoading, setSyncAllLoading] = useState(false);
-  const [territoryForSync, setTerritoryForSync] = useState('BR');
+  const [territoryForSync, setTerritoryForSync] = useState('');
+  const [periodForSync, setPeriodForSync] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const loadDatasets = async () => {
@@ -959,13 +1236,17 @@ export const DadosEFontesPage: React.FC<{
   }, []);
 
   const handleSyncDataset = async (datasetId?: string) => {
+    if (!territoryForSync || !periodForSync) {
+      setFeedback('Selecione explicitamente o território e o período antes de atualizar dados das fontes oficiais.');
+      return;
+    }
     if (datasetId) setSyncingId(datasetId);
     else setSyncAllLoading(true);
     setFeedback(null);
     try {
       const res = await misusApi.syncOfficialData({
         territoryId: territoryForSync,
-        period: 'LATEST_OFFICIAL',
+        period: periodForSync,
         datasetIds: datasetId ? [datasetId] : undefined,
         forceRefresh: true,
       });
@@ -992,7 +1273,7 @@ export const DadosEFontesPage: React.FC<{
               Dados e fontes públicas oficiais
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-[#52657A]">
-              Conheça os órgãos públicos e as bases de informação utilizadas nas análises do SUS. Você pode atualizar as informações disponíveis para o Brasil ou para um estado específico sem precisar iniciar uma nova análise.
+              Conheça os órgãos públicos e as bases de informação utilizadas nas análises do SUS. Selecione explicitamente o território e o período para atualizar informações oficiais sob demanda.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1002,6 +1283,7 @@ export const DadosEFontesPage: React.FC<{
               onChange={(e) => setTerritoryForSync(e.target.value)}
               className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1.5 text-xs text-[#1E2F42]"
             >
+              <option value="">Selecione o território...</option>
               <option value="BR">Brasil</option>
               <option value="UF-35">São Paulo</option>
               <option value="UF-33">Rio de Janeiro</option>
@@ -1009,6 +1291,17 @@ export const DadosEFontesPage: React.FC<{
               <option value="UF-29">Bahia</option>
               <option value="UF-26">Pernambuco</option>
               <option value="UF-53">Distrito Federal</option>
+            </select>
+            <select
+              aria-label="Escolher período para atualização"
+              value={periodForSync}
+              onChange={(e) => setPeriodForSync(e.target.value)}
+              className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1.5 text-xs text-[#1E2F42]"
+            >
+              <option value="">Selecione o período...</option>
+              <option value="2024">2024</option>
+              <option value="2023">2023</option>
+              <option value="2022">2022</option>
             </select>
             <button
               type="button"

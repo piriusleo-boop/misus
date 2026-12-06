@@ -1619,6 +1619,7 @@ test('P07 / NC10: Formal SyntheticSpec/SyntheticRun/SyntheticValidation & ancest
     realCells: [hybridCell],
     hybridAuthorizationReason: 'Teste P07 de propagação de ancestralidade real.',
     forceDemoMode: true,
+    useIsolatedDemoFixture: true,
   });
 
   assert.ok(hybridTask.syntheticRun, 'Tarefa híbrida com geração sintética deve anexar SyntheticRun formal.');

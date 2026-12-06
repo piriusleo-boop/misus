@@ -33,7 +33,7 @@ import {
   SELF_INSTRUCTIONAL_GLOSSARY,
   TRANSFORMATION_ROUTINES_TR,
 } from './shared/registry/catalogs.ts';
-import type { MISUSDataCell, OECDCompositeInput, TernaryValue } from './shared/contracts/misus.ts';
+import type { AnalysisPurpose, MISUSDataCell, OECDCompositeInput, TernaryValue } from './shared/contracts/misus.ts';
 import { validateMISUSDataCell } from './shared/contracts/misus.ts';
 import {
   auditGeneratedSynthesis,
@@ -56,6 +56,7 @@ import {
   transformationEngine,
 } from './server/data/MISUSDataEngine.ts';
 import { officialDatasetConnectors } from './server/data/OfficialDatasetConnectors.ts';
+import { serverScopeReceiptVerifier } from './server/data/RequirementPlanner.ts';
 import { territoryCatalog } from './server/data/TerritoryCatalogEngine.ts';
 import { computeOECDComposite } from './server/indicators/OECDCompositeEngine.ts';
 import { ExportBlockedError, metaMatrixOrchestrator } from './server/matrices/MetaMatrixOrchestrator.ts';
@@ -492,6 +493,107 @@ export function createMisusApiApp(): express.Express {
     const b = req.body ?? {};
     const fromMatrix = typeof b.fromMatrix === 'string' ? b.fromMatrix : '';
     const toMatrix = typeof b.toMatrix === 'string' ? b.toMatrix : '';
+    const taskId = typeof b.taskId === 'string' && b.taskId.trim() ? b.taskId.trim() : undefined;
+    const hasCellIdArrays = Array.isArray(b.fromCellIds) || Array.isArray(b.toCellIds);
+
+    if (taskId || hasCellIdArrays) {
+      if (
+        b.leftCells !== undefined ||
+        b.rightCells !== undefined ||
+        b.leftKeys !== undefined ||
+        b.rightKeys !== undefined ||
+        b.allowTerritoryBridge !== undefined ||
+        b.allowPeriodBridge !== undefined
+      ) {
+        res.status(400).json({
+          error:
+            'CRUZAMENTO FACTUAL BLOQUEADO (D14): Em cruzamento de tarefa factual (taskId), células brutas (leftCells/rightCells), chaves arbitrárias (leftKeys/rightKeys) e flags booleanas de ponte (allowTerritoryBridge/allowPeriodBridge) enviadas pelo cliente são rejeitadas.',
+        });
+        return;
+      }
+      if (!taskId) {
+        res.status(400).json({
+          error: 'CRUZAMENTO FACTUAL BLOQUEADO (D14): taskId é obrigatório ao informar fromCellIds/toCellIds.',
+        });
+        return;
+      }
+      const task = metaMatrixOrchestrator.getTask(taskId);
+      if (!task) {
+        res.status(404).json({ error: `Tarefa '${taskId}' não encontrada no servidor.` });
+        return;
+      }
+
+      const taskCellById = new Map(task.cells.map((c) => [c.cell_id, c]));
+      const fromIds: string[] = Array.isArray(b.fromCellIds)
+        ? b.fromCellIds.map(String)
+        : task.cells.filter((c) => c.matrix_id === fromMatrix && !c.revoked).map((c) => c.cell_id);
+      const toIds: string[] = Array.isArray(b.toCellIds)
+        ? b.toCellIds.map(String)
+        : task.cells.filter((c) => c.matrix_id === toMatrix && !c.revoked).map((c) => c.cell_id);
+
+      const leftCells: MISUSDataCell[] = [];
+      for (const id of fromIds) {
+        const cell = taskCellById.get(id);
+        if (!cell) {
+          res.status(400).json({ error: `Célula de origem '${id}' não pertence à tarefa '${taskId}' (D14).` });
+          return;
+        }
+        if (cell.matrix_id !== fromMatrix) {
+          res.status(400).json({
+            error: `Célula de origem '${id}' pertence à matriz '${cell.matrix_id}', divergente de fromMatrix='${fromMatrix}' (D14).`,
+          });
+          return;
+        }
+        if (cell.data_nature === 'REAL' && cell.scopeBinding && !serverScopeReceiptVerifier(cell.scopeBinding, cell)) {
+          res.status(400).json({
+            error: `Célula de origem '${id}' possui scopeBinding inválido ou não emitido pelo servidor (D14).`,
+          });
+          return;
+        }
+        leftCells.push(cell);
+      }
+
+      const rightCells: MISUSDataCell[] = [];
+      for (const id of toIds) {
+        const cell = taskCellById.get(id);
+        if (!cell) {
+          res.status(400).json({ error: `Célula de destino '${id}' não pertence à tarefa '${taskId}' (D14).` });
+          return;
+        }
+        if (cell.matrix_id !== toMatrix) {
+          res.status(400).json({
+            error: `Célula de destino '${id}' pertence à matriz '${cell.matrix_id}', divergente de toMatrix='${toMatrix}' (D14).`,
+          });
+          return;
+        }
+        if (cell.data_nature === 'REAL' && cell.scopeBinding && !serverScopeReceiptVerifier(cell.scopeBinding, cell)) {
+          res.status(400).json({
+            error: `Célula de destino '${id}' possui scopeBinding inválido ou não emitido pelo servidor (D14).`,
+          });
+          return;
+        }
+        rightCells.push(cell);
+      }
+
+      const deriveServerKey = (c: MISUSDataCell): string =>
+        c.scopeBinding
+          ? `${c.scopeBinding.territoryId}::${c.scopeBinding.period}::${c.scopeBinding.grain}`
+          : `${c.territory}::${c.period}::${c.stratum || 'GERAL'}`;
+
+      const result = metaMatrixOrchestrator.executeMetamatrixCrossing({
+        fromMatrix,
+        toMatrix,
+        leftKeys: leftCells.map(deriveServerKey),
+        rightKeys: rightCells.map(deriveServerKey),
+        leftCells,
+        rightCells,
+        bridgeWeights: Array.isArray(b.bridgeWeights) ? b.bridgeWeights : undefined,
+        strictFactualMode: true,
+      });
+      res.json(result);
+      return;
+    }
+
     const leftKeys = Array.isArray(b.leftKeys) ? b.leftKeys.map(String) : undefined;
     const rightKeys = Array.isArray(b.rightKeys) ? b.rightKeys.map(String) : undefined;
     const result = metaMatrixOrchestrator.executeMetamatrixCrossing({
@@ -516,6 +618,7 @@ export function createMisusApiApp(): express.Express {
       bridgeWeights: Array.isArray(b.bridgeWeights) ? b.bridgeWeights : undefined,
       allowPeriodBridge: Boolean(b.allowPeriodBridge),
       allowTerritoryBridge: Boolean(b.allowTerritoryBridge),
+      strictFactualMode: Boolean(b.strictFactualMode),
     });
     res.json(result);
   });
@@ -1142,11 +1245,12 @@ export function createMisusApiApp(): express.Express {
   app.post('/api/territories/sync', async (req, res) => {
     try {
       const b = req.body ?? {};
-      const territoryId = typeof b.territoryId === 'string' ? b.territoryId : 'BR';
+      const territoryId = typeof b.territoryId === 'string' && b.territoryId.trim() ? b.territoryId.trim() : 'BR';
+      const period = typeof b.period === 'string' && b.period.trim() ? b.period.trim() : '2024';
       const forceRefresh = parseOptionalStrictBoolean(b.forceRefresh, 'forceRefresh') ?? true;
       const syncRes = await autoDataOrchestrator.runSyncOnlyJob({
         territoryId,
-        period: 'LATEST_OFFICIAL',
+        period,
         datasetIds: ['DS-IBGE-LOCALIDADES-MUN', 'DS-DEMAS-MACRORREGIOES-SAUDE'],
         forceRefresh,
       });
@@ -1176,7 +1280,7 @@ export function createMisusApiApp(): express.Express {
       const result = await autoDataOrchestrator.runSyncOnlyJob({
         territoryId: typeof b.territoryId === 'string' ? b.territoryId : undefined,
         territoryQuery: typeof b.territoryQuery === 'string' ? b.territoryQuery : undefined,
-        period: typeof b.period === 'string' ? b.period : 'LATEST_OFFICIAL',
+        period: typeof b.period === 'string' ? b.period : undefined,
         profileId: typeof b.profileId === 'string' ? b.profileId : undefined,
         datasetIds: Array.isArray(b.datasetIds) ? b.datasetIds.map(String) : undefined,
         forceRefresh,
@@ -1198,7 +1302,12 @@ export function createMisusApiApp(): express.Express {
         b.orchestrationPolicy === 'SYNTHETIC_ISOLATED' ||
         b.orchestrationPolicy === 'AUTO_REAL_FIRST'
           ? b.orchestrationPolicy
-          : 'AUTO_REAL_FIRST';
+          : 'STRICT_REAL';
+      const dataAccess =
+        b.dataAccess === 'LOCAL_SNAPSHOT' || b.dataAccess === 'AUTHORIZED_REFRESH'
+          ? b.dataAccess
+          : undefined;
+      const purpose = typeof b.purpose === 'string' ? (b.purpose as AnalysisPurpose) : undefined;
       const omega0Only = parseOptionalStrictBoolean(b.omega0Only, 'omega0Only') ?? false;
       const useGemini = parseOptionalStrictBoolean(b.useGemini, 'useGemini');
       const enableSearchGrounding = parseOptionalStrictBoolean(b.enableSearchGrounding, 'enableSearchGrounding') ?? false;
@@ -1206,11 +1315,13 @@ export function createMisusApiApp(): express.Express {
       const seed = parseOptionalStrictSafeInteger(b.seed, 'seed') ?? 20260401;
 
       const result = await autoDataOrchestrator.runAutomatedAnalysis({
+        purpose,
+        dataAccess,
         profileId: typeof b.profileId === 'string' ? b.profileId : undefined,
         routeId: typeof b.routeId === 'string' ? b.routeId : undefined,
         territoryId: typeof b.territoryId === 'string' ? b.territoryId : undefined,
         territoryQuery: typeof b.territoryQuery === 'string' ? b.territoryQuery : undefined,
-        period: typeof b.period === 'string' ? b.period : 'LATEST_OFFICIAL',
+        period: typeof b.period === 'string' ? b.period : undefined,
         question: typeof b.question === 'string' ? b.question : undefined,
         title: typeof b.title === 'string' ? b.title : undefined,
         orchestrationPolicy: policy,

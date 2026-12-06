@@ -116,8 +116,9 @@ export default function App() {
     void refreshReadOnlyState();
   }, []);
 
-  const selectedTask =
-    (selectedTaskId ? tasks.find((t) => t.taskId === selectedTaskId) : null) ?? tasks[0] ?? null;
+  const [scopedMatricesForAnalysis, setScopedMatricesForAnalysis] = useState<string[] | undefined>(undefined);
+
+  const selectedTask = selectedTaskId ? tasks.find((t) => t.taskId === selectedTaskId) ?? null : null;
 
   const handleSelectNav = (id: NavSectionId) => {
     setActiveNav(id);
@@ -132,6 +133,13 @@ export default function App() {
     setSelectedMatrixId(matrixId);
     setActiveNav('matrizes');
     setMoreOpen(true);
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleAnalyzeMatrixInScope = (matrixId: string) => {
+    setScopedMatricesForAnalysis([matrixId]);
+    setActiveNav('nova-analise');
+    setMobileMenuOpen(false);
     if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -193,15 +201,27 @@ export default function App() {
       </div>
 
       <div className="border-t border-[#E7EDF2] pt-3">
-        <button
-          type="button"
-          onClick={() => setMoreOpen((v) => !v)}
-          aria-expanded={moreOpen}
-          className="flex w-full items-center justify-between rounded-sm px-2 py-1.5 text-left text-[11px] font-semibold text-[#52657A] transition-colors hover:bg-[#EDF2F7] hover:text-[#1E2F42]"
-        >
-          <span>Explorar dimensões do SUS</span>
-          {moreOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        </button>
+        <div className="flex items-center justify-between gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setMoreOpen(true);
+              handleSelectNav('matrizes');
+            }}
+            className="flex-1 rounded-sm px-2 py-1.5 text-left text-[11px] font-semibold text-[#52657A] transition-colors hover:bg-[#EDF2F7] hover:text-[#1E2F42]"
+          >
+            Explorar dimensões do SUS
+          </button>
+          <button
+            type="button"
+            onClick={() => setMoreOpen((v) => !v)}
+            aria-expanded={moreOpen}
+            aria-label={moreOpen ? 'Recolher menu de dimensões do SUS' : 'Expandir menu de dimensões do SUS'}
+            className="rounded-sm p-1.5 text-[#52657A] transition-colors hover:bg-[#EDF2F7] hover:text-[#1E2F42]"
+          >
+            {moreOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+          </button>
+        </div>
 
         {moreOpen && (
           <ul className="mt-1.5 space-y-0.5">
@@ -348,6 +368,8 @@ export default function App() {
                 compact
                 onTaskCreated={handleTaskCreated}
                 onSyncCompleted={() => void refreshReadOnlyState()}
+                initialExplicitMatrices={scopedMatricesForAnalysis}
+                onClearExplicitMatrices={() => setScopedMatricesForAnalysis(undefined)}
               />
 
               {tasks.length > 0 && (
@@ -399,6 +421,8 @@ export default function App() {
             <AnalisarSusWorkspace
               onTaskCreated={handleTaskCreated}
               onSyncCompleted={() => void refreshReadOnlyState()}
+              initialExplicitMatrices={scopedMatricesForAnalysis}
+              onClearExplicitMatrices={() => setScopedMatricesForAnalysis(undefined)}
             />
           )}
 
@@ -407,7 +431,7 @@ export default function App() {
             <ResultadosUnificadosPage
               tasks={tasks}
               selectedTask={selectedTask}
-              onSelectTask={(t) => setSelectedTaskId(t.taskId)}
+              onSelectTask={(t) => setSelectedTaskId(t ? t.taskId : null)}
               onGoNewAnalysis={() => handleSelectNav('nova-analise')}
               onNavigateModule={handleNavigateModule}
             />
@@ -491,11 +515,17 @@ export default function App() {
 
           {/* DIMENSÕES SECUNDÁRIAS VOLTADAS AO USUÁRIO */}
           {activeNav === 'matrizes' && (
-            <MatrizesPage latestTask={selectedTask} initialMatrixId={selectedMatrixId} />
+            <MatrizesPage
+              latestTask={selectedTask}
+              tasks={tasks}
+              onSelectTask={(t) => setSelectedTaskId(t ? t.taskId : null)}
+              onAnalyzeDimension={handleAnalyzeMatrixInScope}
+              initialMatrixId={selectedMatrixId}
+            />
           )}
           {activeNav === 'perfis' && <PerfisPage onOpenMatrix={handleOpenMatrix} />}
-          {activeNav === 'metamatriz' && <MetamatrizPage />}
-          {activeNav === 'cruzamentos' && <CruzamentosPage />}
+          {activeNav === 'metamatriz' && <MetamatrizPage latestTask={selectedTask} />}
+          {activeNav === 'cruzamentos' && <CruzamentosPage latestTask={selectedTask} />}
           {activeNav === 'cenarios' && <CenariosPage latestTask={selectedTask} />}
           {activeNav === 'indicadores' && <IndicadoresPage />}
           {activeNav === 'metodos' && <MetodosPage />}

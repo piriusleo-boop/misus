@@ -110,9 +110,12 @@ export class TerritoryCatalogEngine {
   private memberships = new Map<string, TerritoryMembership>();
   private crosswalks = new Map<string, TerritoryCrosswalk>();
   private byCode7 = new Map<string, Territory>();
+  private byCnesCode7 = new Map<string, Territory>();
   private byCode6 = new Map<string, Territory>();
+  private verifiedCompleteParentIds = new Set<string>();
   private liveSyncedMunicipalitiesCount = 0;
   private liveSyncedHealthRegionsCount = 0;
+  private liveSyncedEstablishmentsCount = 0;
   private lastSyncedAt: string | null = null;
 
   constructor() {
@@ -126,6 +129,8 @@ export class TerritoryCatalogEngine {
       if (t.code_ibge6 && /^\d{6}$/.test(t.code_ibge6)) {
         this.byCode6.set(t.code_ibge6, t);
       }
+    } else if (t.scheme === 'CNES_ESTAB' && /^\d{7}$/.test(t.official_code)) {
+      this.byCnesCode7.set(t.official_code, t);
     }
   }
 
@@ -265,6 +270,12 @@ export class TerritoryCatalogEngine {
         method_note: 'Correspondência oficial IBGE 6 dígitos (DATASUS) ↔ 7 dígitos (IBGE/SICONFI).',
       });
     }
+    // Brasil -> 5 Grandes Regiões -> 27 UFs and DF -> MUN-5300108 are complete in baseline
+    this.verifiedCompleteParentIds.add('BR');
+    for (const reg of REGIOES_SEED) {
+      this.verifiedCompleteParentIds.add(`REG-${reg.code}`);
+    }
+    this.verifiedCompleteParentIds.add('UF-53');
   }
 
   /**
@@ -422,6 +433,8 @@ export class TerritoryCatalogEngine {
 
   /**
    * Ingests official SUS Macrorregiões / Regiões de Saúde returned by DEMAS / OpenDataSUS.
+   * Uses composite IDs (MACROSUS-<ufCode>-<code> / CIR-<ufCode>-<code>) when UF is present to prevent
+   * cross-UF collisions, and NEVER fabricates municipal memberships or unobserved valid_from dates (§05.2).
    */
   public ingestSusHealthRegionsPayload(
     items: Array<{
@@ -431,21 +444,29 @@ export class TerritoryCatalogEngine {
       nome_regiao_saude?: string;
       codigo_uf?: string | number;
       sigla_uf?: string;
+      codigo_municipio?: string | number;
+      co_municipio_ibge?: string | number;
+      valid_from?: string;
+      valid_to?: string | null;
     }>,
     sourceRef = 'DEMAS/OpenDataSUS Macrorregiões e Regiões de Saúde',
-  ): { ingestedCount: number } {
+  ): { ingestedCount: number; membershipsIngested: number } {
     let count = 0;
+    let membershipsIngested = 0;
     for (const item of items) {
       const ufCode = item.codigo_uf ? String(item.codigo_uf).padStart(2, '0') : null;
       const ufSigla = item.sigla_uf ?? (ufCode ? this.territories.get(`UF-${ufCode}`)?.uf_sigla ?? null : null);
       const parentId = ufCode ? `UF-${ufCode}` : 'BR';
+      const observedValidFrom = typeof item.valid_from === 'string' && item.valid_from.trim() ? item.valid_from.trim() : '';
+      const observedValidTo = item.valid_to ?? null;
 
+      let macroId: string | null = null;
       if (item.codigo_macrorregiao_saude && item.nome_macrorregiao_saude) {
         const code = String(item.codigo_macrorregiao_saude).trim();
-        const id = `MACROSUS-${code}`;
-        if (!this.territories.has(id)) {
+        macroId = ufCode ? `MACROSUS-${ufCode}-${code}` : `MACROSUS-${code}`;
+        if (!this.territories.has(macroId)) {
           this.addTerritory({
-            territory_id: id,
+            territory_id: macroId,
             scheme: 'MS_MACRORREGIAO',
             type: 'MACRORREGIAO_SAUDE',
             official_code: code,
@@ -457,8 +478,8 @@ export class TerritoryCatalogEngine {
             uf_sigla: ufSigla,
             uf_code: ufCode,
             parent_id: parentId,
-            valid_from: BASELINE_VALID_FROM,
-            valid_to: null,
+            valid_from: observedValidFrom,
+            valid_to: observedValidTo,
             catalog_version: TERRITORY_CATALOG_VERSION,
             source_ref: sourceRef,
             selectable_in_ui: true,
@@ -467,12 +488,13 @@ export class TerritoryCatalogEngine {
         }
       }
 
+      let cirId: string | null = null;
       if (item.codigo_regiao_saude && item.nome_regiao_saude) {
         const code = String(item.codigo_regiao_saude).trim();
-        const id = `CIR-${code}`;
-        if (!this.territories.has(id)) {
+        cirId = ufCode ? `CIR-${ufCode}-${code}` : `CIR-${code}`;
+        if (!this.territories.has(cirId)) {
           this.addTerritory({
-            territory_id: id,
+            territory_id: cirId,
             scheme: 'MS_CIR',
             type: 'REGIAO_SAUDE',
             official_code: code,
@@ -483,9 +505,9 @@ export class TerritoryCatalogEngine {
             short_name: item.nome_regiao_saude,
             uf_sigla: ufSigla,
             uf_code: ufCode,
-            parent_id: parentId,
-            valid_from: BASELINE_VALID_FROM,
-            valid_to: null,
+            parent_id: macroId ?? parentId,
+            valid_from: observedValidFrom,
+            valid_to: observedValidTo,
             catalog_version: TERRITORY_CATALOG_VERSION,
             source_ref: sourceRef,
             selectable_in_ui: true,
@@ -493,14 +515,170 @@ export class TerritoryCatalogEngine {
           count++;
         }
       }
+
+      // Only register municipal membership if the official item explicitly carries a verified municipality code
+      const rawMunCode = String(item.codigo_municipio ?? item.co_municipio_ibge ?? '').trim();
+      if (rawMunCode) {
+        const munTerritory =
+          (/^\d{7}$/.test(rawMunCode) ? this.byCode7.get(rawMunCode) : null) ??
+          (/^\d{6}$/.test(rawMunCode) ? this.byCode6.get(rawMunCode) : null) ??
+          null;
+        if (munTerritory && observedValidFrom) {
+          if (cirId) {
+            this.addMembership({
+              membership_id: `MEM-${munTerritory.territory_id}-${cirId}`,
+              child_territory_id: munTerritory.territory_id,
+              parent_territory_id: cirId,
+              relation_type: 'HEALTH_REGION_MEMBER',
+              valid_from: observedValidFrom,
+              valid_to: observedValidTo,
+              weight: 1,
+              source_ref: sourceRef,
+            });
+            membershipsIngested++;
+          }
+          if (macroId) {
+            this.addMembership({
+              membership_id: `MEM-${munTerritory.territory_id}-${macroId}`,
+              child_territory_id: munTerritory.territory_id,
+              parent_territory_id: macroId,
+              relation_type: 'MACRO_REGION_MEMBER',
+              valid_from: observedValidFrom,
+              valid_to: observedValidTo,
+              weight: 1,
+              source_ref: sourceRef,
+            });
+            membershipsIngested++;
+          }
+        }
+      }
     }
     this.liveSyncedHealthRegionsCount += count;
-    if (count > 0) this.lastSyncedAt = new Date().toISOString();
+    if (count > 0 || membershipsIngested > 0) this.lastSyncedAt = new Date().toISOString();
+    return { ingestedCount: count, membershipsIngested };
+  }
+
+  /**
+   * Registers verified CNES health establishments from official CNES records (§05.1).
+   * Never fabricates CNES codes or parent municipalities.
+   */
+  public ingestVerifiedCnesEstablishments(
+    items: Array<{
+      codigo_cnes: string | number;
+      nome_fantasia?: string;
+      no_fantasia?: string;
+      razao_social?: string;
+      codigo_municipio?: string | number;
+      co_municipio_gestor?: string | number;
+      codigo_uf?: string | number;
+      sigla_uf?: string;
+      valid_from?: string;
+      valid_to?: string | null;
+    }>,
+    sourceRef = 'DEMAS/OpenDataSUS CNES Estabelecimentos',
+  ): { ingestedEstablishments: number } {
+    let ingested = 0;
+    for (const item of items) {
+      const cnesCode = String(item.codigo_cnes ?? '').trim().padStart(7, '0');
+      if (!/^\d{7}$/.test(cnesCode)) continue;
+      const name = String(item.nome_fantasia ?? item.no_fantasia ?? item.razao_social ?? '').trim();
+      if (!name) continue;
+
+      const rawMun = String(item.codigo_municipio ?? item.co_municipio_gestor ?? '').trim();
+      const parentMun =
+        (/^\d{7}$/.test(rawMun) ? this.byCode7.get(rawMun) : null) ??
+        (/^\d{6}$/.test(rawMun) ? this.byCode6.get(rawMun) : null) ??
+        null;
+
+      const ufCode =
+        parentMun?.uf_code ??
+        (item.codigo_uf ? String(item.codigo_uf).padStart(2, '0') : /^\d{6,7}$/.test(rawMun) ? rawMun.slice(0, 2) : null);
+      const ufSigla =
+        parentMun?.uf_sigla ??
+        item.sigla_uf ??
+        (ufCode ? this.territories.get(`UF-${ufCode}`)?.uf_sigla ?? null : null);
+      const parentId = parentMun?.territory_id ?? (ufCode ? `UF-${ufCode}` : null);
+      const validFrom = typeof item.valid_from === 'string' && item.valid_from.trim() ? item.valid_from.trim() : '';
+      const estabId = `CNES-${cnesCode}`;
+
+      this.addTerritory({
+        territory_id: estabId,
+        scheme: 'CNES_ESTAB',
+        type: 'ESTABELECIMENTO',
+        official_code: cnesCode,
+        code_ibge6: parentMun?.code_ibge6 ?? null,
+        name: ufSigla ? `${name} (CNES ${cnesCode} · ${ufSigla})` : `${name} (CNES ${cnesCode})`,
+        short_name: name,
+        uf_sigla: ufSigla,
+        uf_code: ufCode,
+        parent_id: parentId,
+        valid_from: validFrom,
+        valid_to: item.valid_to ?? null,
+        catalog_version: TERRITORY_CATALOG_VERSION,
+        source_ref: sourceRef,
+        selectable_in_ui: true,
+      });
+
+      if (parentMun && validFrom) {
+        this.addMembership({
+          membership_id: `MEM-${estabId}-${parentMun.territory_id}`,
+          child_territory_id: estabId,
+          parent_territory_id: parentMun.territory_id,
+          relation_type: 'CONTAINED_IN',
+          valid_from: validFrom,
+          valid_to: item.valid_to ?? null,
+          weight: 1,
+          source_ref: sourceRef,
+        });
+      }
+      ingested++;
+    }
+    this.liveSyncedEstablishmentsCount += ingested;
+    if (ingested > 0) this.lastSyncedAt = new Date().toISOString();
+    return { ingestedEstablishments: ingested };
+  }
+
+  /**
+   * Registers verified regional/municipal memberships with explicit vigência and completeness flag (§05.2).
+   */
+  public ingestVerifiedMemberships(
+    entries: TerritoryMembership[],
+    options?: { markParentComplete?: string[] },
+  ): { ingestedCount: number } {
+    let count = 0;
+    for (const m of entries) {
+      if (!m.membership_id || !m.child_territory_id || !m.parent_territory_id || !m.valid_from) continue;
+      this.addMembership(m);
+      count++;
+    }
+    for (const parentId of options?.markParentComplete ?? []) {
+      this.verifiedCompleteParentIds.add(parentId);
+    }
     return { ingestedCount: count };
   }
 
+  public hasVerifiedCompleteMembership(parentTerritoryId: string, competenceDate?: string): boolean {
+    if (!this.verifiedCompleteParentIds.has(parentTerritoryId)) return false;
+    const childMemberships = this.getMemberships(parentTerritoryId, competenceDate).filter(
+      (m) => m.parent_territory_id === parentTerritoryId,
+    );
+    return childMemberships.length > 0;
+  }
+
   public getById(territoryId: string): Territory | null {
-    return this.territories.get(territoryId) ?? null;
+    const direct = this.territories.get(territoryId);
+    if (direct) return direct;
+    // Support unambiguous legacy CIR-<code> / MACROSUS-<code> lookup if only one UF holds that code
+    if (territoryId.startsWith('CIR-') || territoryId.startsWith('MACROSUS-')) {
+      const isCir = territoryId.startsWith('CIR-');
+      const code = territoryId.slice(isCir ? 4 : 9);
+      const scheme: TerritoryScheme = isCir ? 'MS_CIR' : 'MS_MACRORREGIAO';
+      const matches = Array.from(this.territories.values()).filter(
+        (t) => t.scheme === scheme && t.official_code === code,
+      );
+      if (matches.length === 1) return matches[0];
+    }
+    return null;
   }
 
   /**
@@ -548,21 +726,32 @@ export class TerritoryCatalogEngine {
   }
 
   /**
-   * Resolves a user-provided territory ID, official IBGE code (2, 6 or 7 digits), UF sigla, or name.
-   * Returns null if not found — NEVER fabricates an official IBGE code.
+   * Resolves a user-provided territory ID, official IBGE code (2, 6 or 7 digits), CNES code, UF sigla, or exact name.
+   * Returns null if not found or if ambiguous (e.g. homonymous municipalities across UFs or colliding 7-digit IBGE/CNES) —
+   * NEVER falls back to substring search or first-match bias (§05.1 / D07).
    */
   public resolveTerritory(query: string): Territory | null {
     const raw = String(query ?? '').trim();
     if (!raw) return null;
 
-    if (this.territories.has(raw)) return this.territories.get(raw)!;
+    const byId = this.getById(raw);
+    if (byId) return byId;
+
     if (raw.toUpperCase() === 'BR' || normalizeSearchText(raw) === 'brasil') {
       return this.territories.get('BR') ?? null;
     }
 
-    // Exact 7-digit IBGE municipality code
+    const cnesPrefixMatch = /^CNES[-\s:]?(\d{7})$/i.exec(raw);
+    if (cnesPrefixMatch) {
+      return this.byCnesCode7.get(cnesPrefixMatch[1]) ?? null;
+    }
+
+    // Exact 7-digit code: check both IBGE_MUN7 and CNES_ESTAB; fail closed on collision
     if (/^\d{7}$/.test(raw)) {
-      return this.byCode7.get(raw) ?? null;
+      const mun = this.byCode7.get(raw) ?? null;
+      const cnes = this.byCnesCode7.get(raw) ?? null;
+      if (mun && cnes) return null;
+      return mun ?? cnes;
     }
     // Exact 6-digit DATASUS municipality code
     if (/^\d{6}$/.test(raw)) {
@@ -574,18 +763,48 @@ export class TerritoryCatalogEngine {
     }
 
     const norm = normalizeSearchText(raw);
+    const exactMatches: Territory[] = [];
     for (const t of this.territories.values()) {
-      if (t.short_name && normalizeSearchText(t.short_name) === norm) return t;
-      if (normalizeSearchText(t.name) === norm) return t;
-      if (t.uf_sigla && t.type === 'UF' && normalizeSearchText(t.uf_sigla) === norm) return t;
-      if (t.uf_sigla && t.type === 'DISTRITO_FEDERAL' && t.scheme === 'IBGE_UF' && normalizeSearchText(t.uf_sigla) === norm) {
-        return t;
+      const sameShort = Boolean(t.short_name && normalizeSearchText(t.short_name) === norm);
+      const sameName = normalizeSearchText(t.name) === norm;
+      const sameUfSigla =
+        Boolean(t.uf_sigla) &&
+        (t.type === 'UF' || (t.type === 'DISTRITO_FEDERAL' && t.scheme === 'IBGE_UF')) &&
+        normalizeSearchText(t.uf_sigla!) === norm;
+
+      if (sameShort || sameName || sameUfSigla) {
+        exactMatches.push(t);
       }
     }
 
-    // Substring match prioritizing higher hierarchy when unambiguous
-    const matches = this.search({ q: raw, limit: 10 });
-    return matches[0] ?? null;
+    const unique = Array.from(new Map(exactMatches.map((t) => [t.territory_id, t])).values());
+    return unique.length === 1 ? unique[0] : null;
+  }
+
+  /**
+   * Fail-closed territorial resolution (§05.1 / D06 / D07):
+   * Never defaults to 'BR' when territoryId/territoryQuery is missing, unknown, or ambiguous.
+   */
+  public requireTerritory(territoryId?: string | null, territoryQuery?: string | null): Territory {
+    const idTrim = String(territoryId ?? '').trim();
+    if (idTrim) {
+      const byId = this.getById(idTrim);
+      if (!byId) {
+        throw new Error(`Território '${idTrim}' não encontrado no catálogo oficial.`);
+      }
+      return byId;
+    }
+    const qTrim = String(territoryQuery ?? '').trim();
+    if (qTrim) {
+      const resolved = this.resolveTerritory(qTrim);
+      if (!resolved) {
+        throw new Error(`Território '${qTrim}' ausente ou ambíguo; selecione o recorte na lista oficial.`);
+      }
+      return resolved;
+    }
+    throw new Error(
+      'Recorte territorial obrigatório: selecione país, região, UF, região de saúde, município ou estabelecimento CNES.',
+    );
   }
 
   public search(params?: {
@@ -629,8 +848,13 @@ export class TerritoryCatalogEngine {
         case 'REGIAO_INTERMEDIARIA':
         case 'REGIAO_IMEDIATA':
           return 4;
-        default:
+        case 'MUNICIPIO':
+        case 'REGIAO_ADMINISTRATIVA_DF':
           return 5;
+        case 'ESTABELECIMENTO':
+          return 6;
+        default:
+          return 7;
       }
     };
 
@@ -652,6 +876,7 @@ export class TerritoryCatalogEngine {
     crosswalksCount: number;
     liveSyncedMunicipalitiesCount: number;
     liveSyncedHealthRegionsCount: number;
+    liveSyncedEstablishmentsCount: number;
     fullNationalMunicipalitiesLoaded: boolean;
     lastSyncedAt: string | null;
   } {
@@ -668,21 +893,32 @@ export class TerritoryCatalogEngine {
       crosswalksCount: this.crosswalks.size,
       liveSyncedMunicipalitiesCount: this.liveSyncedMunicipalitiesCount,
       liveSyncedHealthRegionsCount: this.liveSyncedHealthRegionsCount,
+      liveSyncedEstablishmentsCount: this.liveSyncedEstablishmentsCount,
       fullNationalMunicipalitiesLoaded: munCount >= 5570,
       lastSyncedAt: this.lastSyncedAt,
     };
   }
 
-  public getMemberships(territoryId: string): TerritoryMembership[] {
-    return Array.from(this.memberships.values()).filter(
-      (m) => m.child_territory_id === territoryId || m.parent_territory_id === territoryId,
-    );
+  public getMemberships(territoryId: string, competenceDate?: string): TerritoryMembership[] {
+    return Array.from(this.memberships.values()).filter((m) => {
+      if (m.child_territory_id !== territoryId && m.parent_territory_id !== territoryId) return false;
+      if (competenceDate) {
+        if (m.valid_from && m.valid_from > competenceDate) return false;
+        if (m.valid_to && m.valid_to < competenceDate) return false;
+      }
+      return true;
+    });
   }
 
-  public getCrosswalks(territoryId: string): TerritoryCrosswalk[] {
-    return Array.from(this.crosswalks.values()).filter(
-      (c) => c.from_territory_id === territoryId || c.to_territory_id === territoryId,
-    );
+  public getCrosswalks(territoryId: string, competenceDate?: string): TerritoryCrosswalk[] {
+    return Array.from(this.crosswalks.values()).filter((c) => {
+      if (c.from_territory_id !== territoryId && c.to_territory_id !== territoryId) return false;
+      if (competenceDate) {
+        if (c.valid_from && c.valid_from > competenceDate) return false;
+        if (c.valid_to && c.valid_to < competenceDate) return false;
+      }
+      return true;
+    });
   }
 }
 
@@ -813,3 +1049,8 @@ export function applyConservativeCrosswalk(
 }
 
 export const territoryCatalog = new TerritoryCatalogEngine();
+
+export function requireTerritory(territoryId?: string | null, territoryQuery?: string | null): Territory {
+  return territoryCatalog.requireTerritory(territoryId, territoryQuery);
+}
+

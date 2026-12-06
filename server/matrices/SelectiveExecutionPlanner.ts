@@ -47,6 +47,7 @@ export interface SelectivePlanningInput {
   mathMatrixInput?: number[][];
   ternaryInput?: TernaryValue[];
   hasMissingValuesInCells?: boolean;
+  useIsolatedDemoFixture?: boolean;
 }
 
 const REGEX_SCENARIO = /\b(plano[s]?|carteira|cen[áa]rio[s]?|pareto|veto[s]?|admiss[íi]ve|omega\s*0|ω0|a[–-]g|mi17|mi18)\b/i;
@@ -64,9 +65,10 @@ export function planSelectiveExecution(input: SelectivePlanningInput): Selective
   const explicitSet = new Set<AnalyticalModuleId>(input.explicitModules ?? []);
   const q = input.question ?? '';
 
-  const hasUserRealFinancialCells = Boolean(
-    input.realCells?.some((c) => c.data_nature === 'REAL' && ['MI13', 'MI14', 'MI15', 'MI16'].includes(c.matrix_id)),
-  );
+  const allowDemoFixture =
+    (input.mode === 'SINTÉTICO' && input.useIsolatedDemoFixture !== false) ||
+    input.useIsolatedDemoFixture === true;
+
   const hasRealScenarioPlans = Boolean(input.scenarioPlans && input.scenarioPlans.length > 0);
   const hasRealEconomicInput = Boolean(input.economicInput);
   const hasRealOecdInput = Boolean(input.oecdInput);
@@ -107,11 +109,11 @@ export function planSelectiveExecution(input: SelectivePlanningInput): Selective
       triggerBasis: 'NOT_NEEDED',
       matricesInvolved: ['MI12', 'MI17', 'MI18'],
     });
-  } else if (input.mode === 'REAL' && !hasRealScenarioPlans) {
+  } else if (!hasRealScenarioPlans && !allowDemoFixture) {
     modules.push({
       moduleId: 'SCENARIO_OPTIMIZER',
       disposition: 'BLOCKED_MISSING_REAL_DATA',
-      reason: 'Modo REAL estrito bloqueia uso de fixtures demonstrativos Planos A–G sem planos reais fornecidos.',
+      reason: 'Execução factual bloqueia uso de fixtures demonstrativos Planos A–G sem planos reais fornecidos.',
       triggerBasis: 'MISSING_REAL_INPUTS',
       matricesInvolved: ['MI12', 'MI17', 'MI18'],
     });
@@ -152,11 +154,11 @@ export function planSelectiveExecution(input: SelectivePlanningInput): Selective
       triggerBasis: 'NOT_NEEDED',
       matricesInvolved: ['MI13', 'MI14', 'MI15', 'MI16'],
     });
-  } else if (input.mode === 'REAL' && !hasRealEconomicInput && !hasUserRealFinancialCells) {
+  } else if (!hasRealEconomicInput && !allowDemoFixture) {
     modules.push({
       moduleId: 'ECONOMIC_SUS',
       disposition: 'BLOCKED_MISSING_REAL_DATA',
-      reason: 'Modo REAL estrito bloqueia parâmetros econômicos demonstrativos sem dados reais de custo/orçamento/caixa.',
+      reason: 'Execução factual bloqueia parâmetros econômicos demonstrativos sem alternativas comparativas reais (economicInput).',
       triggerBasis: 'MISSING_REAL_INPUTS',
       matricesInvolved: ['MI13', 'MI14', 'MI15', 'MI16'],
     });
@@ -196,11 +198,11 @@ export function planSelectiveExecution(input: SelectivePlanningInput): Selective
       triggerBasis: 'NOT_NEEDED',
       matricesInvolved: ['MI19'],
     });
-  } else if (input.mode === 'REAL' && !hasRealOecdInput) {
+  } else if (!hasRealOecdInput && !allowDemoFixture) {
     modules.push({
       moduleId: 'OECD_COMPOSITE',
       disposition: 'BLOCKED_MISSING_REAL_DATA',
-      reason: 'Modo REAL estrito bloqueia matriz demonstrativa OCDE/JRC sem indicadores reais fornecidos em oecdInput.',
+      reason: 'Execução factual bloqueia matriz demonstrativa OCDE/JRC sem indicadores comparativos multiterritoriais reais fornecidos em oecdInput.',
       triggerBasis: 'MISSING_REAL_INPUTS',
       matricesInvolved: ['MI19'],
     });
@@ -232,11 +234,11 @@ export function planSelectiveExecution(input: SelectivePlanningInput): Selective
       triggerBasis: 'NOT_NEEDED',
       matricesInvolved: [],
     });
-  } else if (input.mode === 'REAL' && !hasMathMatrixInput) {
+  } else if (!hasMathMatrixInput && !allowDemoFixture) {
     modules.push({
       moduleId: 'MATH_DETERMINANT_CHECK',
       disposition: 'BLOCKED_MISSING_REAL_DATA',
-      reason: 'Modo REAL estrito exige matriz real explícita (mathMatrixInput) para cálculo de determinante.',
+      reason: 'Execução factual exige matriz real explícita (mathMatrixInput) para cálculo de determinante.',
       triggerBasis: 'MISSING_REAL_INPUTS',
       matricesInvolved: [],
     });
@@ -268,11 +270,11 @@ export function planSelectiveExecution(input: SelectivePlanningInput): Selective
       triggerBasis: 'NOT_NEEDED',
       matricesInvolved: [],
     });
-  } else if (input.mode === 'REAL' && !hasTernaryInput && !hasNullInRealCells) {
+  } else if (!hasTernaryInput && !hasNullInRealCells && !allowDemoFixture) {
     modules.push({
       moduleId: 'TERNARY_MISSINGNESS_BOUNDS',
       disposition: 'BLOCKED_MISSING_REAL_DATA',
-      reason: 'Modo REAL estrito bloqueia vetor ternário demonstrativo sem vetor real ou células nulas.',
+      reason: 'Execução factual bloqueia vetor ternário demonstrativo sem vetor real ou células nulas.',
       triggerBasis: 'MISSING_REAL_INPUTS',
       matricesInvolved: [],
     });

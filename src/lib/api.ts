@@ -97,7 +97,19 @@ export const misusApi = {
       '/api/data/generate-synthetic',
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  executeMetamatrix: (body: { fromMatrix: string; toMatrix: string; leftKeys?: string[]; rightKeys?: string[] }) =>
+  executeMetamatrix: (body: { fromMatrix: string; toMatrix: string; leftKeys?: string[]; rightKeys?: string[]; strictFactualMode?: boolean }) =>
+    requestJson<Record<string, unknown>>('/api/metamatrix/execute', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  executeTaskCrossing: (body: {
+    taskId: string;
+    fromMatrix: string;
+    toMatrix: string;
+    fromCellIds?: string[];
+    toCellIds?: string[];
+    bridgeWeights?: Array<{ fromKey: string; toKey: string; weight: number }>;
+  }) =>
     requestJson<Record<string, unknown>>('/api/metamatrix/execute', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -257,6 +269,7 @@ export const misusApi = {
     territoryQuery?: string;
     period?: string;
     profileId?: string;
+    explicitMatrices?: string[];
     datasetIds?: string[];
     forceRefresh?: boolean;
     jobKey?: string;
@@ -266,12 +279,15 @@ export const misusApi = {
       body: JSON.stringify(body),
     }),
   runAutomatedAnalysis: (body: {
+    purpose?: string;
+    dataAccess?: 'LOCAL_SNAPSHOT' | 'AUTHORIZED_REFRESH';
     profileId?: string;
     territoryId?: string;
     territoryQuery?: string;
     period?: string;
     question?: string;
     orchestrationPolicy?: OrchestrationPolicy;
+    explicitMatrices?: string[];
     omega0Only?: boolean;
     useGemini?: boolean;
     enableSearchGrounding?: boolean;

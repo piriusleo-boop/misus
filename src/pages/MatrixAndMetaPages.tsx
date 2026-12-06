@@ -6,7 +6,7 @@
  * - CruzamentosPage ("Relações entre informações")
  * - CenariosPage ("Alternativas e cenários")
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, GitMerge, Grid3X3, Play, ShieldAlert } from 'lucide-react';
 import type { AnalysisTaskRecord, ScenarioEvaluationResult } from '../../shared/contracts/misus.ts';
 import {
@@ -34,8 +34,17 @@ import {
 /* ========================= QUADROS DE ANÁLISE ========================= */
 export const MatrizesPage: React.FC<{
   latestTask: AnalysisTaskRecord | null;
+  tasks?: AnalysisTaskRecord[];
+  onSelectTask?: (task: AnalysisTaskRecord | null) => void;
+  onAnalyzeDimension?: (matrixId: string) => void;
   initialMatrixId?: string;
-}> = ({ latestTask, initialMatrixId = 'MI01' }) => {
+}> = ({
+  latestTask,
+  tasks = [],
+  onSelectTask,
+  onAnalyzeDimension,
+  initialMatrixId = 'MI01',
+}) => {
   const [selectedId, setSelectedId] = useState(initialMatrixId);
   const [filterText, setFilterText] = useState('');
 
@@ -50,21 +59,79 @@ export const MatrizesPage: React.FC<{
       (!filterText.trim() ||
         `${c.variable_name} ${c.territory} ${c.stratum}`.toLowerCase().includes(filterText.toLowerCase())),
   );
+  const requiredSpecsForMatrix = (latestTask?.requiredCellSpecs ?? []).filter(
+    (r) => r.matrix_id === spec.id,
+  );
+  const coverageEntriesForMatrix = (latestTask?.coverageBreakdown?.entries ?? []).filter(
+    (e) => e.matrix_id === spec.id,
+  );
+  const matrixSummaryForTask = (latestTask?.matrixSummaries ?? []).find(
+    (ms) => ms.matrixId === spec.id,
+  );
+  const comparisonsForMatrix = (latestTask?.comparisons ?? []).filter(
+    (cmp) => cmp.matrixId === spec.id,
+  );
+  const dataGapsForMatrix = (latestTask?.dataGaps ?? []).filter(
+    (g) => g.matrixId === spec.id,
+  );
+  const relationshipsForMatrix = (latestTask?.relationships ?? []).filter(
+    (r) => r.fromMatrix === spec.id || r.toMatrix === spec.id,
+  );
   const outgoing = INTERFACE_CONTRACTS_K.filter((k) => k.from === spec.id);
   const incoming = INTERFACE_CONTRACTS_K.filter((k) => k.to === spec.id);
 
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="Quadros de análise do SUS"
-        purpose="Organiza as 20 dimensões do Sistema Único de Saúde — da base legal e epidemiológica até a rede de serviços, financiamento, transparência e visão integrada."
+        title="Quadros de análise do SUS (MI01–MI20)"
+        purpose="Organiza as 20 dimensões do Sistema Único de Saúde — da base legal e epidemiológica até a rede de serviços, financiamento, transparência e visão integrada — por recorte territorial e período explícitos."
         howToUse={[
-          'Escolha qualquer uma das 20 dimensões do SUS no seletor abaixo.',
-          'Consulte a pergunta principal, os cuidados de interpretação e os valores preenchidos pela análise atual.',
-          'Clique no selo de origem em qualquer linha para verificar de onde veio a informação.',
+          'Escolha uma análise ativa (ou opere em modo somente catálogo, sem recorte ativo) e selecione qualquer uma das 20 dimensões do SUS abaixo.',
+          'Consulte as 5 seções analíticas da dimensão: o que se sabe do recorte, como interpretar, como se distribui, como se conecta e o que requer ação.',
+          'Use "Analisar esta dimensão em novo recorte" para configurar território e período focados nesta dimensão.',
         ]}
         caution="Custos assistenciais, autorização orçamentária e fluxo de caixa são mantidos sempre separados para evitar interpretações distorcidas."
       />
+
+      {/* Barra de Contexto Territorial / Tarefa Ativa (§04.2) */}
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-[#1E2F42]">Recorte territorial e temporal em leitura:</span>
+          {tasks.length > 0 && onSelectTask ? (
+            <select
+              aria-label="Escolher recorte analisado para leitura nas dimensões"
+              value={latestTask?.taskId ?? ''}
+              onChange={(e) => {
+                const found = tasks.find((t) => t.taskId === e.target.value) ?? null;
+                onSelectTask(found);
+              }}
+              className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1 text-xs text-[#1E2F42]"
+            >
+              <option value="">Modo somente catálogo (sem recorte territorial ativo)</option>
+              {tasks.map((t) => (
+                <option key={t.taskId} value={t.taskId}>
+                  {t.territory} · {formatPeriodHuman(t.period)} — {formatProfileNameHuman(t.profileId, t.title)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] px-2.5 py-1 text-[#52657A]">
+              Modo somente catálogo (nenhuma análise executada ainda)
+            </span>
+          )}
+        </div>
+
+        {onAnalyzeDimension && (
+          <button
+            type="button"
+            onClick={() => onAnalyzeDimension(spec.id)}
+            className="inline-flex items-center gap-1.5 rounded-sm bg-[#1D4E7A] px-3.5 py-1.5 text-xs font-semibold text-[#FFFFFF] hover:bg-[#163D61]"
+          >
+            <Play className="h-3.5 w-3.5" />
+            Analisar esta dimensão no recorte
+          </button>
+        )}
+      </section>
 
       <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-4">
         <div className="mb-2.5 text-xs font-semibold text-[#1E2F42]">
@@ -91,7 +158,7 @@ export const MatrizesPage: React.FC<{
         </div>
       </section>
 
-      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+      <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E7EDF2] pb-3.5">
           <div>
             {spec.transversal && (
@@ -103,40 +170,16 @@ export const MatrizesPage: React.FC<{
             <p className="mt-1 text-xs leading-relaxed text-[#4F647A]">{cleanInternalCodes(spec.centralQuestion)}</p>
           </div>
           <div className="rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] px-3 py-1.5 text-xs text-[#25364A]">
-            <span className="font-semibold text-[#1D4E7A]">Nível de detalhamento:</span>{' '}
+            <span className="font-semibold text-[#1D4E7A]">Grão canônico:</span>{' '}
             <span>{cleanInternalCodes(spec.grain)}</span>
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
-            <div className="mb-1.5 font-semibold text-[#1E2F42]">O que esta dimensão observa</div>
-            <p className="leading-relaxed text-[#4F647A]">{cleanInternalCodes(spec.functionSummary)}</p>
-          </div>
-
-          <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
-            <div className="mb-1.5 font-semibold text-[#1E2F42]">Como ler este quadro</div>
-            <ol className="list-decimal space-y-1 pl-4 leading-relaxed text-[#25364A]">
-              {spec.guideSteps.map((g, idx) => (
-                <li key={idx}>{cleanInternalCodes(g)}</li>
-              ))}
-            </ol>
-          </div>
-
-          <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3.5 text-xs">
-            <div className="mb-1.5 font-semibold text-[#5C3A00]">Cuidados e limites de interpretação</div>
-            <ul className="list-disc space-y-1 pl-4 leading-relaxed text-[#5C3A00]">
-              {spec.blockers.map((b, idx) => (
-                <li key={idx}>{cleanInternalCodes(b)}</li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        <div className="mt-5">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        {/* SEÇÃO 1 (§11.1): 1. O que se sabe deste recorte? */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
-              Informações disponíveis nesta dimensão ({cellsForMatrix.length})
+              1. O que se sabe deste recorte? ({cellsForMatrix.length} indicador(es) preenchido(s))
             </h3>
             <input
               type="text"
@@ -146,13 +189,18 @@ export const MatrizesPage: React.FC<{
               className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1 text-xs text-[#1E2F42]"
             />
           </div>
+
           {cellsForMatrix.length === 0 ? (
             <HonestEmptyState
-              title="Nenhuma informação preenchida nesta dimensão até o momento"
+              title={
+                latestTask
+                  ? `Nenhum valor observado para ${formatMatrixNameHuman(spec.id)} em ${latestTask.territory} (${formatPeriodHuman(latestTask.period)})`
+                  : 'Nenhum recorte territorial ativo selecionado'
+              }
               description={
                 latestTask
-                  ? 'A análise aberta atualmente não inclui valores para esta dimensão ou não encontrou registros reais no filtro informado.'
-                  : 'Realize uma análise na tela inicial para preencher automaticamente os quadros correspondentes ao tema escolhido.'
+                  ? 'Veja abaixo os indicadores planejados para esta dimensão e o motivo exato de qualquer lacuna ou bloqueio no recorte atual.'
+                  : 'Selecione uma análise já realizada no seletor acima ou clique em "Analisar esta dimensão no recorte" para consultar dados de um território e período específicos.'
               }
             />
           ) : (
@@ -161,10 +209,10 @@ export const MatrizesPage: React.FC<{
                 <thead>
                   <tr className="border-b border-[#D8E2EC] bg-[#F7FAFC] text-[#4F647A]">
                     <th className="px-3 py-2 font-semibold">Indicador</th>
-                    <th className="px-3 py-2 font-semibold">Território e recorte</th>
+                    <th className="px-3 py-2 font-semibold">Território e competência</th>
                     <th className="px-3 py-2 text-right font-semibold">Valor</th>
-                    <th className="px-3 py-2 font-semibold">Classificação</th>
-                    <th className="px-3 py-2 font-semibold">Origem</th>
+                    <th className="px-3 py-2 font-semibold">Estado epistêmico</th>
+                    <th className="px-3 py-2 font-semibold">Proveniência</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -191,39 +239,166 @@ export const MatrizesPage: React.FC<{
               </table>
             </div>
           )}
+
+          {latestTask && (requiredSpecsForMatrix.length > 0 || coverageEntriesForMatrix.length > 0) && (
+            <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
+              <div className="mb-2 font-semibold text-[#1E2F42]">
+                Cobertura planejada para esta dimensão no recorte ({latestTask.territory} · {formatPeriodHuman(latestTask.period)})
+              </div>
+              <div className="space-y-1.5">
+                {coverageEntriesForMatrix.map((entry) => (
+                  <div
+                    key={entry.spec_key}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#E3ECF3] bg-[#FFFFFF] px-3 py-1.5"
+                  >
+                    <span className="font-medium text-[#1E2F42]">
+                      {cleanInternalCodes(entry.variable_id)}
+                    </span>
+                    <span className="text-[11px] text-[#4F647A]">
+                      {entry.bucket === 'Q_REAL'
+                        ? 'Preenchido com fonte oficial verificada'
+                        : entry.bucket === 'Q_SYNTH'
+                          ? 'Preenchido com simulação rotulada'
+                          : `Lacuna explícita: ${cleanInternalCodes(entry.reason)}`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
-        <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[#E7EDF2] pt-4 md:grid-cols-2">
-          <div className="text-xs">
-            <div className="mb-1.5 font-semibold text-[#1E2F42]">Dimensões que recebem informações daqui</div>
-            {outgoing.length === 0 ? (
-              <p className="text-[#52657A]">Nenhuma relação direta adicional além da integração geral.</p>
-            ) : (
-              <ul className="space-y-1.5">
-                {outgoing.map((k) => (
-                  <li key={k.id} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
-                    <span className="font-semibold text-[#1D4E7A]">{formatMatrixNameHuman(k.to)}:</span>{' '}
-                    <span className="text-[#25364A]">{cleanInternalCodes(k.description)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
+        {/* SEÇÃO 2 (§11.1): 2. Como interpretar? */}
+        <div className="grid grid-cols-1 gap-4 border-t border-[#E7EDF2] pt-4 md:grid-cols-3">
+          <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
+            <div className="mb-1.5 font-semibold text-[#1E2F42]">2. Como interpretar? — O que observa</div>
+            <p className="leading-relaxed text-[#4F647A]">{cleanInternalCodes(spec.functionSummary)}</p>
           </div>
-          <div className="text-xs">
-            <div className="mb-1.5 font-semibold text-[#1E2F42]">Dimensões que fornecem informações para cá</div>
-            {incoming.length === 0 ? (
-              <p className="text-[#52657A]">Nenhuma dependência direta adicional além da base legal e síntese.</p>
-            ) : (
-              <ul className="space-y-1.5">
-                {incoming.map((k) => (
-                  <li key={k.id} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
-                    <span className="font-semibold text-[#1D4E7A]">{formatMatrixNameHuman(k.from)}:</span>{' '}
-                    <span className="text-[#25364A]">{cleanInternalCodes(k.description)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
+
+          <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
+            <div className="mb-1.5 font-semibold text-[#1E2F42]">Passos de leitura técnica</div>
+            <ol className="list-decimal space-y-1 pl-4 leading-relaxed text-[#25364A]">
+              {spec.guideSteps.map((g, idx) => (
+                <li key={idx}>{cleanInternalCodes(g)}</li>
+              ))}
+            </ol>
           </div>
+
+          <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3.5 text-xs">
+            <div className="mb-1.5 font-semibold text-[#5C3A00]">Regras de bloqueio e não-compensabilidade</div>
+            <ul className="list-disc space-y-1 pl-4 leading-relaxed text-[#5C3A00]">
+              {spec.blockers.map((b, idx) => (
+                <li key={idx}>{cleanInternalCodes(b)}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+
+        {/* SEÇÃO 3 (§11.1): 3. Como se distribui? */}
+        <div className="border-t border-[#E7EDF2] pt-4 text-xs">
+          <h3 className="mb-2 font-display text-sm font-semibold text-[#1E2F42]">
+            3. Como se distribui no tempo e no território?
+          </h3>
+          {comparisonsForMatrix.length > 0 ? (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {comparisonsForMatrix.map((cmp, idx) => (
+                <div key={idx} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
+                  <div className="font-semibold text-[#1E2F42]">
+                    {cleanInternalCodes(cmp.variableName)} ({cmp.kind === 'TEMPORAL' ? 'Série histórica' : 'Comparação territorial'})
+                  </div>
+                  <p className="mt-1 text-[#4F647A]">{cleanInternalCodes(cmp.reason ?? '')}</p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-[#52657A]">
+              {latestTask
+                ? `A análise ativa (${latestTask.territory} · ${formatPeriodHuman(latestTask.period)}) contempla um único ponto territorial/temporal para esta dimensão. Para série histórica ou comparação entre pares, selecione um intervalo plurianual ou múltiplos recortes.`
+                : 'Selecione uma análise com série temporal ou comparação territorial para visualizar variações absolutas e relativas auditadas.'}
+            </p>
+          )}
+        </div>
+
+        {/* SEÇÃO 4 (§11.1): 4. Como se conecta? */}
+        <div className="border-t border-[#E7EDF2] pt-4 text-xs space-y-3">
+          <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
+            4. Como se conecta com outras dimensões do SUS?
+          </h3>
+          {relationshipsForMatrix.length > 0 && (
+            <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3 space-y-1.5">
+              <div className="font-semibold text-[#1D4E7A]">
+                Estado das conexões no recorte ativo ({latestTask?.territory} · {latestTask ? formatPeriodHuman(latestTask.period) : ''}):
+              </div>
+              {relationshipsForMatrix.map((rel, idx) => (
+                <div key={idx} className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E3ECF3] pb-1 last:border-b-0">
+                  <span className="font-medium text-[#1E2F42]">
+                    {formatMatrixNameHuman(rel.fromMatrix)} → {formatMatrixNameHuman(rel.toMatrix)}
+                  </span>
+                  <span className="text-[11px] text-[#4F647A]">
+                    {rel.status === 'COMPATIVEL' ? '● Compatível' : '✕ Bloqueada / Sem dados'} — {cleanInternalCodes(rel.reason)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div>
+              <div className="mb-1.5 font-semibold text-[#1E2F42]">Dimensões que recebem informações daqui</div>
+              {outgoing.length === 0 ? (
+                <p className="text-[#52657A]">Nenhuma relação direta adicional além da integração geral.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {outgoing.map((k) => (
+                    <li key={k.id} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
+                      <span className="font-semibold text-[#1D4E7A]">{formatMatrixNameHuman(k.to)}:</span>{' '}
+                      <span className="text-[#25364A]">{cleanInternalCodes(k.description)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div>
+              <div className="mb-1.5 font-semibold text-[#1E2F42]">Dimensões que fornecem informações para cá</div>
+              {incoming.length === 0 ? (
+                <p className="text-[#52657A]">Nenhuma dependência direta adicional além da base legal e síntese.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {incoming.map((k) => (
+                    <li key={k.id} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
+                      <span className="font-semibold text-[#1D4E7A]">{formatMatrixNameHuman(k.from)}:</span>{' '}
+                      <span className="text-[#25364A]">{cleanInternalCodes(k.description)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* SEÇÃO 5 (§11.1): 5. O que requer ação? */}
+        <div className="border-t border-[#E7EDF2] pt-4 text-xs">
+          <h3 className="mb-2 font-display text-sm font-semibold text-[#1E2F42]">
+            5. O que requer ação técnica ou obtenção de dados?
+          </h3>
+          {dataGapsForMatrix.length > 0 ? (
+            <div className="space-y-2">
+              {dataGapsForMatrix.map((gap) => (
+                <div key={gap.specKey} className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-[#5C3A00]">
+                  <div className="font-semibold">{cleanInternalCodes(gap.variableName)} — Lacuna explícita</div>
+                  <p className="mt-0.5">{cleanInternalCodes(gap.reason)}</p>
+                  <p className="mt-1 font-medium">Ação recomendada: {cleanInternalCodes(gap.recommendedAction)}</p>
+                </div>
+              ))}
+            </div>
+          ) : matrixSummaryForTask ? (
+            <div className="rounded-sm border border-[#CDE6D6] bg-[#EFF8F2] p-3 text-[#185C37]">
+              Todos os indicadores planejados para esta dimensão no recorte ativo estão preenchidos. Valide os resultados junto à equipe técnica antes de deliberação institucional.
+            </div>
+          ) : (
+            <p className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3 text-[#52657A]">
+              Execute uma análise para este recorte ou clique em "Analisar esta dimensão no recorte" acima para verificar pendências de cobertura oficial e pontos de atenção.
+            </p>
+          )}
         </div>
       </section>
     </div>
@@ -283,12 +458,15 @@ export const PerfisPage: React.FC<{ onOpenMatrix: (matrixId: string) => void }> 
 };
 
 /* ========================= VISÃO INTEGRADA ========================= */
-export const MetamatrizPage: React.FC = () => {
+export const MetamatrizPage: React.FC<{ latestTask?: AnalysisTaskRecord | null }> = ({ latestTask = null }) => {
   const [selectedPair, setSelectedPair] = useState<{ from: string; to: string }>({ from: 'MI14', to: 'MI15' });
 
   const contractMap = new Map(INTERFACE_CONTRACTS_K.map((c) => [`${c.from}->${c.to}`, c]));
   const activeContract = contractMap.get(`${selectedPair.from}->${selectedPair.to}`) ?? null;
   const reverseContract = contractMap.get(`${selectedPair.to}->${selectedPair.from}`) ?? null;
+  const activeTaskRelationship = (latestTask?.relationships ?? []).find(
+    (r) => r.fromMatrix === selectedPair.from && r.toMatrix === selectedPair.to,
+  );
 
   return (
     <div className="space-y-5">
@@ -394,6 +572,19 @@ export const MetamatrizPage: React.FC = () => {
               <p><strong>Condição de compatibilidade:</strong> {cleanInternalCodes(activeContract.compatibilityRule)}</p>
               <p><strong>Por que a direção importa:</strong> {cleanInternalCodes(activeContract.nonSymmetricReason)}</p>
               <p className="text-[#7A4B00]"><strong>Quando a relação é bloqueada:</strong> {cleanInternalCodes(activeContract.vetoCondition)}</p>
+              {activeTaskRelationship && (
+                <p className="mt-2 rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-3 py-2">
+                  <strong>Estado na análise ativa ({latestTask?.territory} · {latestTask ? formatPeriodHuman(latestTask.period) : ''}):</strong>{' '}
+                  <span>
+                    {activeTaskRelationship.status === 'COMPATIVEL'
+                      ? 'Compatível e verificada com células observadas'
+                      : activeTaskRelationship.status === 'BLOQUEADA'
+                        ? 'Bloqueada no recorte'
+                        : 'Sem dados suficientes no recorte'}{' '}
+                    — {cleanInternalCodes(activeTaskRelationship.reason)}
+                  </span>
+                </p>
+              )}
             </div>
           ) : (
             <p className="mt-2 text-[#52657A]">
@@ -443,57 +634,96 @@ export const MetamatrizPage: React.FC = () => {
 };
 
 /* ========================= RELAÇÕES ENTRE INFORMAÇÕES ========================= */
-export const CruzamentosPage: React.FC = () => {
+export const CruzamentosPage: React.FC<{ latestTask?: AnalysisTaskRecord | null }> = ({ latestTask = null }) => {
   const [fromMatrix, setFromMatrix] = useState('MI14');
   const [toMatrix, setToMatrix] = useState('MI15');
-  const [leftKeysStr, setLeftKeysStr] = useState('Município A, Município B, Município C');
-  const [rightKeysStr, setRightKeysStr] = useState('Município A, Município B, Município C');
+  const [leftKeysStr, setLeftKeysStr] = useState('');
+  const [rightKeysStr, setRightKeysStr] = useState('');
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+
+  const fromTaskCells = (latestTask?.cells ?? []).filter((c) => c.matrix_id === fromMatrix);
+  const toTaskCells = (latestTask?.cells ?? []).filter((c) => c.matrix_id === toMatrix);
 
   const handleExecute = async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     try {
-      const leftKeys = leftKeysStr.split(',').map((s) => s.trim()).filter(Boolean);
-      const rightKeys = rightKeysStr.split(',').map((s) => s.trim()).filter(Boolean);
-      const res = await misusApi.executeMetamatrix({ fromMatrix, toMatrix, leftKeys, rightKeys });
-      setResult(res);
+      if (latestTask && fromTaskCells.length > 0 && toTaskCells.length > 0 && !leftKeysStr.trim() && !rightKeysStr.trim()) {
+        const res = await misusApi.executeTaskCrossing({
+          taskId: latestTask.taskId,
+          fromMatrix,
+          toMatrix,
+          fromCellIds: fromTaskCells.map((c) => c.cell_id),
+          toCellIds: toTaskCells.map((c) => c.cell_id),
+        });
+        if (seq === reqSeqRef.current) setResult(res);
+      } else {
+        const leftKeys = leftKeysStr.split(',').map((s) => s.trim()).filter(Boolean);
+        const rightKeys = rightKeysStr.split(',').map((s) => s.trim()).filter(Boolean);
+        if (leftKeys.length === 0 || rightKeys.length === 0) {
+          if (seq === reqSeqRef.current) {
+            setErrorMsg(
+              'Informe explicitamente os códigos territoriais de origem e destino (ou selecione uma análise ativa com células observadas nas duas dimensões).',
+            );
+          }
+          return;
+        }
+        const res = await misusApi.executeMetamatrix({ fromMatrix, toMatrix, leftKeys, rightKeys });
+        if (seq === reqSeqRef.current) setResult(res);
+      }
     } catch (err: unknown) {
-      setErrorMsg(
-        sanitizeUserError(err, 'Não foi possível verificar o cruzamento entre essas dimensões.'),
-      );
+      if (seq === reqSeqRef.current) {
+        setErrorMsg(
+          sanitizeUserError(err, 'Não foi possível verificar o cruzamento entre essas dimensões.'),
+        );
+      }
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
-  const compatible = Boolean(result?.compatible ?? result?.allowed ?? result?.ok);
-  const joinCheck = (result?.joinCheck ?? result?.cardinalityCheck) as Record<string, unknown> | undefined;
-  const blockedManyToMany = Boolean(joinCheck?.manyToManyDetected || result?.blocked);
+  const compatR = result?.compatR as { compatValue?: number; reason?: string } | undefined;
+  const joinAnalysis = result?.joinAnalysis as { isFanoutManyToMany?: boolean; reason?: string } | undefined;
+  const blockers = Array.isArray(result?.blockers) ? (result?.blockers as string[]) : [];
+  const compatible = compatR ? compatR.compatValue === 1 : Boolean(result?.compatible ?? result?.allowed ?? result?.ok);
+  const blockedManyToMany = Boolean(joinAnalysis?.isFanoutManyToMany || blockers.length > 0);
   const summaryReason =
-    typeof result?.reason === 'string'
-      ? cleanInternalCodes(result.reason)
-      : typeof joinCheck?.message === 'string'
-        ? cleanInternalCodes(joinCheck.message)
-        : compatible
-          ? 'As dimensões escolhidas são compatíveis e os identificadores informados permitem cruzamento seguro sem duplicação indevida.'
-          : 'O cruzamento foi bloqueado para evitar duplicação indevida ou ligação entre dimensões sem compatibilidade direta.';
+    blockers.length > 0
+      ? cleanInternalCodes(blockers.join(' '))
+      : typeof compatR?.reason === 'string'
+        ? cleanInternalCodes(compatR.reason)
+        : typeof joinAnalysis?.reason === 'string'
+          ? cleanInternalCodes(joinAnalysis.reason)
+          : compatible
+            ? 'As dimensões escolhidas são compatíveis e os identificadores verificados permitem cruzamento seguro sem duplicação indevida.'
+            : 'O cruzamento foi bloqueado para evitar duplicação indevida ou ligação entre dimensões sem compatibilidade verificada.';
 
   return (
     <div className="space-y-5">
       <ContextualGuide
         title="Relações entre informações do SUS"
-        purpose="Verifica se duas dimensões do SUS podem ser cruzadas com segurança e impede automaticamente combinações que duplicariam registros ou distorceriam totais."
+        purpose="Verifica se duas dimensões do SUS podem ser cruzadas com segurança e impede automaticamente combinações que duplicariam registros ou misturariam territórios/períodos distintos."
         howToUse={[
           'Escolha a dimensão de origem e a dimensão de destino.',
-          'Informe os territórios ou unidades de cada conjunto separados por vírgula.',
-          'Clique em Verificar relação para confirmar se o cruzamento é seguro.',
+          'Se houver uma análise ativa com células nas duas dimensões, o cruzamento usa diretamente as células auditadas no servidor.',
+          'Caso contrário, informe códigos territoriais explícitos para testar a cardinalidade e a compatibilidade.',
         ]}
       />
 
       <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+        {latestTask && (
+          <div className="mb-4 rounded-sm border border-[#BBD5EE] bg-[#E8F2FC] px-3.5 py-2.5 text-xs text-[#163D61]">
+            <strong>Análise ativa vinculada:</strong> {latestTask.territory} ({formatPeriodHuman(latestTask.period)}) —{' '}
+            {fromTaskCells.length} célula(s) em {formatMatrixNameHuman(fromMatrix)} e {toTaskCells.length} célula(s) em {formatMatrixNameHuman(toMatrix)}.
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">Dimensão de origem</label>
@@ -525,23 +755,25 @@ export const CruzamentosPage: React.FC = () => {
           </div>
           <div>
             <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">
-              Unidades da origem (separadas por vírgula)
+              Identificadores territoriais da origem (opcional se houver análise ativa)
             </label>
             <input
               type="text"
               value={leftKeysStr}
               onChange={(e) => setLeftKeysStr(e.target.value)}
+              placeholder="Ex.: MUN-3550308, MUN-3304557"
               className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-2 text-xs text-[#1E2F42]"
             />
           </div>
           <div>
             <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">
-              Unidades do destino (separadas por vírgula)
+              Identificadores territoriais do destino (opcional se houver análise ativa)
             </label>
             <input
               type="text"
               value={rightKeysStr}
               onChange={(e) => setRightKeysStr(e.target.value)}
+              placeholder="Ex.: MUN-3550308, MUN-3304557"
               className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-2 text-xs text-[#1E2F42]"
             />
           </div>
@@ -559,12 +791,12 @@ export const CruzamentosPage: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              setLeftKeysStr('Município A, Município A, Município B');
-              setRightKeysStr('Município A, Município A, Município B');
+              setLeftKeysStr('MUN-3550308, MUN-3550308, MUN-3304557');
+              setRightKeysStr('MUN-3550308, MUN-3550308, MUN-3304557');
             }}
             className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] px-3 py-2 text-xs font-semibold text-[#5C3A00] hover:bg-[#FCEFC7]"
           >
-            Testar exemplo com duplicidade
+            Testar exemplo com duplicidade N:M
           </button>
         </div>
 
@@ -602,7 +834,7 @@ export const CruzamentosPage: React.FC = () => {
             <p className="mt-2.5 leading-relaxed text-[#25364A]">{summaryReason}</p>
             {blockedManyToMany && (
               <p className="mt-1.5 text-[#7A4B00]">
-                Foram encontradas unidades repetidas nos dois lados. Cruzar esses registros diretamente multiplicaria os números e distorceria o resultado final.
+                O cruzamento direto foi bloqueado por incompatibilidade de escopo ou multiplicação N:M.
               </p>
             )}
           </div>

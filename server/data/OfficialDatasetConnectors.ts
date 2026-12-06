@@ -32,7 +32,8 @@ import type {
 } from '../../shared/contracts/misus.ts';
 import { getOriginDisplayLabel, MANDATORY_SUS_DISCLAIMER, validateMISUSDataCell } from '../../shared/contracts/misus.ts';
 import { safeFetchPublicOfficial } from '../security/SecurityHardening.ts';
-import { territoryCatalog } from './TerritoryCatalogEngine.ts';
+import { CURRENT_MEASURE_DEFINITION_VERSION, registerServerScopeBinding } from './RequirementPlanner.ts';
+import { TERRITORY_CATALOG_VERSION, territoryCatalog } from './TerritoryCatalogEngine.ts';
 
 export const OFFICIAL_DATASET_CATALOG: DatasetCatalogEntry[] = [
   {
@@ -218,18 +219,18 @@ export const OFFICIAL_DATASET_CATALOG: DatasetCatalogEntry[] = [
       'estabelecimento_faz_atendimento_hospitalar_sus',
     ],
     grain: 'Estabelecimento CNES (código 7 dígitos)',
-    territory_schemes: ['IBGE_UF', 'IBGE_MUN6'],
+    territory_schemes: ['IBGE_UF', 'IBGE_MUN6', 'IBGE_MUN7', 'CNES_ESTAB'],
     unit: 'estabelecimentos',
     temporal_coverage: 'Competência CNES publicada',
-    territorial_coverage: 'Nacional (código IBGE 6 dígitos por município)',
+    territorial_coverage: 'Nacional (código IBGE 6 dígitos por município ou CNES 7 dígitos)',
     periodicity: 'MONTHLY',
     publication_lag_days: 35,
     freshness_tolerance_days: 60,
     max_page_size: 200,
     rate_limit_rpm: 20,
     pagination_strategy: 'OFFSET_LIMIT',
-    target_matrices: ['MI09'],
-    variables_provided: ['CNES_ESTABELECIMENTOS_SUS', 'CNES_UNIDADES_ATIVAS'],
+    target_matrices: ['MI08', 'MI09'],
+    variables_provided: ['CNES_ESTABELECIMENTOS_SUS', 'CNES_UNIDADES_ATIVAS', 'WORKFORCE_CBO_FTE'],
     latest_published_competence: '2025-01',
     watermark: null,
     structural_breaks: ['CNES usa código IBGE de 6 dígitos (requer conversão oficial 6↔7 dígitos com IBGE/SICONFI).'],
@@ -324,7 +325,7 @@ export const OFFICIAL_DATASET_CATALOG: DatasetCatalogEntry[] = [
     max_page_size: 0,
     rate_limit_rpm: 0,
     pagination_strategy: 'NONE',
-    target_matrices: ['MI07', 'MI10'],
+    target_matrices: ['MI06', 'MI10'],
     variables_provided: ['APS_COVERAGE_PCT'],
     latest_published_competence: null,
     watermark: null,
@@ -356,11 +357,11 @@ export const OFFICIAL_DATASET_CATALOG: DatasetCatalogEntry[] = [
     max_page_size: 0,
     rate_limit_rpm: 0,
     pagination_strategy: 'NONE',
-    target_matrices: ['MI06', 'MI07', 'MI10', 'MI11'],
-    variables_provided: ['INCIDENCE_RATE', 'WAIT_QUEUE_AVG_DAYS', 'OCCUPANCY_PCT'],
+    target_matrices: ['MI02', 'MI07', 'MI08', 'MI10'],
+    variables_provided: ['INCIDENCE_RATE', 'WAIT_QUEUE_AVG_DAYS', 'OCCUPANCY_PCT', 'SERVICE_CONTINUITY_RATE'],
     latest_published_competence: null,
     watermark: null,
-    structural_breaks: ['Valor SIGTAP (tabela de repasse) NÃO equivale a custo econômico real (AX06 / MI16).'],
+    structural_breaks: ['Valor SIGTAP (tabela de repasse) NÃO equivale a custo econômico real (AX06 / MI13 / MI16).'],
     notes: 'Requer importação de microdados DBC/CSV ou integração institucional; nunca sintetizado como dado observado.',
   },
   {
@@ -515,7 +516,35 @@ function makeAccessRecord(params: {
   };
 }
 
-function buildObservedRealCell(params: {
+function canonicalGrainForVariable(variableId: string, fallbackGrain: string): string {
+  switch (variableId) {
+    case 'TERRITORY_CATALOG_COUNT':
+      return 'Recorte territorial oficial IBGE';
+    case 'INCIDENCE_RATE':
+    case 'APS_COVERAGE_PCT':
+    case 'QUEUE_STOCK_BALANCE':
+    case 'OCCUPANCY_PCT':
+    case 'SERVICE_CONTINUITY_RATE':
+    case 'CRITICAL_SUPPLY_COVERAGE_DAYS':
+      return 'Território × Competência';
+    case 'POP_TOTAL':
+      return 'Território × Ano';
+    case 'WAIT_QUEUE_AVG_DAYS':
+      return 'Território × Especialidade × Competência';
+    case 'CNES_ESTABELECIMENTOS_SUS':
+    case 'WORKFORCE_CBO_FTE':
+      return 'Território × Competência CNES';
+    case 'DESPESA_ASPS_LIQUIDADA':
+    case 'DESPESA_ASPS_PAGA':
+      return 'Ente × Exercício × Bimestre';
+    case 'IPCA_INDICE':
+      return 'Brasil × Mês';
+    default:
+      return fallbackGrain;
+  }
+}
+
+export function buildObservedRealCell(params: {
   cellId: string;
   matrixId: MISUSDataCell['matrix_id'];
   variableId: string;
@@ -528,9 +557,36 @@ function buildObservedRealCell(params: {
   accessRecord: AccessRecord;
   rawSha256: string;
   sourceUrl: string;
+  grain?: string;
+  definitionVersion?: string;
   lineageExtra?: string[];
 }): MISUSDataCell {
   const now = new Date().toISOString();
+  const stratum = `${params.territory.scheme}:${params.territory.official_code}`;
+  const resolvedGrain = params.grain ?? canonicalGrainForVariable(params.variableId, params.dataset.grain);
+  const resolvedDefVer = params.definitionVersion ?? CURRENT_MEASURE_DEFINITION_VERSION;
+  const resolvedCatalogVer = params.territory.catalog_version || TERRITORY_CATALOG_VERSION;
+  const rawHash = params.rawSha256 || 'UNAVAILABLE_HASH';
+  const scopeBinding = registerServerScopeBinding({
+    territoryId: params.territory.territory_id,
+    scheme: params.territory.scheme,
+    code: params.territory.official_code,
+    catalogVersion: resolvedCatalogVer,
+    period: params.period.canonical_period,
+    from: params.period.valid_from,
+    to: params.period.valid_to,
+    timeBasis: 'COMPETENCIA_OFICIAL',
+    entityKey: params.territory.territory_id,
+    stratum,
+    definitionVersion: resolvedDefVer,
+    grain: resolvedGrain,
+    universe: 'SUS_OFICIAL',
+    unit: params.unit,
+    sourceRef: params.dataset.dataset_id,
+    evidenceRef: rawHash,
+    receiptRef: `${params.accessRecord.accessId}::${params.cellId}`,
+  });
+
   return {
     cell_id: params.cellId,
     version: 1,
@@ -542,7 +598,7 @@ function buildObservedRealCell(params: {
     unit: params.unit,
     period: params.period.canonical_period,
     territory: params.territory.name,
-    stratum: `${params.territory.scheme}:${params.territory.official_code}`,
+    stratum,
     layer: 'ANALYSIS_READY',
     valid_from: params.period.valid_from,
     valid_to: params.period.valid_to,
@@ -556,6 +612,7 @@ function buildObservedRealCell(params: {
     value_defined_mask: 1,
     admissibility_mask: 1,
     missing_reason: null,
+    scopeBinding,
     satya_axes: {
       epistemic_state: 'OBSERVADO',
       operational_status: 'PROCESSADO',
@@ -574,7 +631,7 @@ function buildObservedRealCell(params: {
       realAccessTimestamp: params.accessRecord.timestamp,
       generationOrImputationMethod: 'Ingestão direta estruturada sem imputação (conector oficial MISUS)',
       methodReference: `${params.dataset.dataset_id} @ ${params.dataset.schema_version} (${params.sourceUrl})`,
-      parametersAndSeed: `territory=${params.territory.official_code} (${params.territory.scheme}); period=${params.period.canonical_period}; sha256=${params.rawSha256.slice(0, 16)}`,
+      parametersAndSeed: `territory=${params.territory.official_code} (${params.territory.scheme}); period=${params.period.canonical_period}; sha256=${rawHash.slice(0, 16)}`,
       modelAssumptions: `Cobertura temporal declarada: ${params.dataset.temporal_coverage}. Quebras conhecidas: ${params.dataset.structural_breaks.join(' | ') || 'Nenhuma registrada'}.`,
       missingnessMechanism: 'UNASSESSED',
       uncertaintyAndInterval: 'Valor administrativo/estatístico oficial publicado na competência',
@@ -601,7 +658,7 @@ function buildObservedRealCell(params: {
       ],
       susDisclaimer: MANDATORY_SUS_DISCLAIMER,
     },
-    lineage_ids: [params.accessRecord.accessId, params.dataset.dataset_id, params.rawSha256.slice(0, 16)],
+    lineage_ids: [params.accessRecord.accessId, params.dataset.dataset_id, rawHash.slice(0, 16)],
   };
 }
 
@@ -670,10 +727,12 @@ export function evaluateDatasetFreshness(params: {
 }
 
 /**
- * Builds the SIDRA URL for table 6579 (Estimativas da População) parameterized by Territory & Period.
+ * Builds the SIDRA URL for table 6579 (Estimativas da População) parameterized by Territory & Period (§07.1 / D15).
+ * NEVER falls back to parent UF or Brasil when the requested territory scheme is not supported by SIDRA 6579,
+ * and NEVER silently clamps the requested year into 2001..2024.
  */
-function buildSidraPopUrl(territory: Territory, period: PeriodNormalization): string {
-  const yearParam = period.resolved_latest_official ? 'last%201' : String(Math.min(Math.max(period.year, 2001), 2024));
+export function buildSidraPopUrl(territory: Territory, period: PeriodNormalization): string | null {
+  const yearParam = encodeURIComponent(String(period.year));
   if (territory.scheme === 'IBGE_BR') {
     return `https://apisidra.ibge.gov.br/values/t/6579/n1/all/v/9324/p/${yearParam}?formato=json`;
   }
@@ -686,14 +745,14 @@ function buildSidraPopUrl(territory: Territory, period: PeriodNormalization): st
   if (territory.scheme === 'IBGE_MUN7') {
     return `https://apisidra.ibge.gov.br/values/t/6579/n6/${encodeURIComponent(territory.official_code)}/v/9324/p/${yearParam}?formato=json`;
   }
-  // Fallback to parent UF if health/immediate region
-  if (territory.uf_code) {
-    return `https://apisidra.ibge.gov.br/values/t/6579/n3/${encodeURIComponent(territory.uf_code)}/v/9324/p/${yearParam}?formato=json`;
-  }
-  return `https://apisidra.ibge.gov.br/values/t/6579/n1/all/v/9324/p/${yearParam}?formato=json`;
+  // Health regions, immediate/intermediate regions, DF RAs, and CNES establishments are not native SIDRA 6579 levels
+  return null;
 }
 
-function buildIbgeLocalidadesUrl(territory: Territory): string {
+export function buildIbgeLocalidadesUrl(territory: Territory): string | null {
+  if (territory.scheme === 'IBGE_BR') {
+    return 'https://servicodados.ibge.gov.br/api/v1/localidades/municipios';
+  }
   if (territory.scheme === 'IBGE_UF') {
     return `https://servicodados.ibge.gov.br/api/v1/localidades/estados/${encodeURIComponent(territory.official_code)}/municipios`;
   }
@@ -703,14 +762,15 @@ function buildIbgeLocalidadesUrl(territory: Territory): string {
   if (territory.scheme === 'IBGE_MUN7') {
     return `https://servicodados.ibge.gov.br/api/v1/localidades/municipios/${encodeURIComponent(territory.official_code)}`;
   }
-  return 'https://servicodados.ibge.gov.br/api/v1/localidades/municipios';
+  // Never fall back to all 5,570 national municipalities for MS_CIR / MS_MACRORREGIAO / CNES_ESTAB (§07.1 / D15)
+  return null;
 }
 
-function buildSiconfiRreoUrl(territory: Territory, period: PeriodNormalization): string | null {
+export function buildSiconfiRreoUrl(territory: Territory, period: PeriodNormalization): string | null {
   if (territory.scheme !== 'IBGE_UF' && territory.scheme !== 'IBGE_MUN7') {
-    return null; // SICONFI RREO Anexo 12 is published per UF or Municipality entity (not aggregate BR)
+    return null; // SICONFI RREO Anexo 12 is published per UF or Municipality entity (not aggregate BR or health region)
   }
-  const exerciseYear = Math.min(Math.max(period.year, 2015), 2024);
+  const exerciseYear = period.year;
   const bimester = period.quarter ? Math.min(6, Math.max(1, Math.ceil((period.quarter * 3) / 2))) : 6;
   const qs = new URLSearchParams({
     an_exercicio: String(exerciseYear),
@@ -850,7 +910,15 @@ export class OfficialDatasetConnectorRegistry {
       };
     }
 
-    const cacheKey = `${dataset.dataset_id}::${params.territory.territory_id}::${params.period.canonical_period}`;
+    const cacheKey = [
+      dataset.dataset_id,
+      dataset.schema_version,
+      params.territory.catalog_version || TERRITORY_CATALOG_VERSION,
+      params.territory.scheme,
+      params.territory.official_code,
+      params.period.canonical_period,
+      CURRENT_MEASURE_DEFINITION_VERSION,
+    ].join('::');
     const cached = this.cache.get(cacheKey) ?? null;
     const freshness = evaluateDatasetFreshness({
       dataset,
@@ -970,6 +1038,23 @@ export class OfficialDatasetConnectorRegistry {
     },
   ): Promise<ConnectorExecutionResult> {
     const url = buildIbgeLocalidadesUrl(params.territory);
+    if (!url) {
+      return {
+        dataset,
+        status: 'CATALOG_PORTAL_ONLY',
+        accessRecord: null,
+        rawSha256: null,
+        pagesFetched: 0,
+        recordsParsed: 0,
+        completeUniverse: false,
+        completenessNote: `IBGE Localidades não possui endpoint direto para o esquema territorial '${params.territory.scheme}'; proibido substituir pelo universo nacional (§07.1 / D15).`,
+        cells: [],
+        quarantined: [],
+        watermark: null,
+        message: `Recorte ${params.territory.name} (${params.territory.scheme}) requer tabela verificada de composição territorial; fallback nacional bloqueado.`,
+      };
+    }
+
     const fetched = await safeFetchPublicOfficial(url, {
       signal: params.signal,
       fetchOverride: params.fetchOverride,
@@ -1035,7 +1120,10 @@ export class OfficialDatasetConnectorRegistry {
     }
 
     const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' && 'id' in parsed ? [parsed] : [];
-    const ingested = territoryCatalog.ingestIbgeMunicipalitiesPayload(list as Parameters<typeof territoryCatalog.ingestIbgeMunicipalitiesPayload>[0], fetched.finalUrl);
+    const ingested = territoryCatalog.ingestIbgeMunicipalitiesPayload(
+      list as Parameters<typeof territoryCatalog.ingestIbgeMunicipalitiesPayload>[0],
+      fetched.finalUrl,
+    );
 
     const acc = makeAccessRecord({
       sourceId: dataset.source_id,
@@ -1092,6 +1180,23 @@ export class OfficialDatasetConnectorRegistry {
     },
   ): Promise<ConnectorExecutionResult> {
     const url = buildSidraPopUrl(params.territory, params.period);
+    if (!url) {
+      return {
+        dataset,
+        status: 'CATALOG_PORTAL_ONLY',
+        accessRecord: null,
+        rawSha256: null,
+        pagesFetched: 0,
+        recordsParsed: 0,
+        completeUniverse: false,
+        completenessNote: `SIDRA 6579 publica população para Brasil, Grande Região, UF e Município; esquema '${params.territory.scheme}' não admite fallback silencioso para UF ou Brasil (§07.1 / D15).`,
+        cells: [],
+        quarantined: [],
+        watermark: null,
+        message: `Recorte ${params.territory.name} (${params.territory.scheme}) exige agregação verificada de municípios membros (aggregateMembers); fallback para UF/BR bloqueado.`,
+      };
+    }
+
     const fetched = await safeFetchPublicOfficial(url, {
       signal: params.signal,
       fetchOverride: params.fetchOverride,
@@ -1178,8 +1283,35 @@ export class OfficialDatasetConnectorRegistry {
     for (const r of rows) {
       const rawVal = String(r.V ?? '').trim();
       const numVal = Number(rawVal);
-      const yearStr = String(r.D3C ?? r.D2C ?? params.period.year);
+      const yearStr = String(r.D3C ?? r.D2C ?? params.period.year).trim();
       if (/^\d{4}$/.test(yearStr)) latestYear = yearStr;
+
+      // Reject row if returned territory code (D1C) does not match requested territory (§07.1 / D15)
+      const rowTerritoryCode = String(r.D1C ?? '').trim();
+      if (
+        rowTerritoryCode &&
+        params.territory.scheme !== 'IBGE_BR' &&
+        rowTerritoryCode !== params.territory.official_code
+      ) {
+        quarantined.push({
+          cell: { matrix_id: 'MI06', variable_id: 'POP_TOTAL', value: null, territory: params.territory.name },
+          reason: `SIDRA 6579 retornou código territorial D1C='${rowTerritoryCode}' divergente do território solicitado '${params.territory.official_code}' (proibido reetiquetar linha de outro recorte).`,
+        });
+        continue;
+      }
+
+      // Reject row if returned competence does not match requested period (§07.1 / D15)
+      if (
+        /^\d{4}$/.test(yearStr) &&
+        yearStr !== String(params.period.year) &&
+        yearStr !== params.period.canonical_period
+      ) {
+        quarantined.push({
+          cell: { matrix_id: 'MI06', variable_id: 'POP_TOTAL', value: null, territory: params.territory.name },
+          reason: `SIDRA 6579 retornou competência '${yearStr}' divergente da competência solicitada '${params.period.canonical_period}' (proibido reetiquetar período).`,
+        });
+        continue;
+      }
 
       if (!Number.isFinite(numVal) || numVal <= 0) {
         quarantined.push({
@@ -1189,22 +1321,15 @@ export class OfficialDatasetConnectorRegistry {
         continue;
       }
 
-      const resolvedPeriod: PeriodNormalization = {
-        ...params.period,
-        canonical_period: latestYear ?? params.period.canonical_period,
-        valid_from: latestYear ? `${latestYear}-01-01` : params.period.valid_from,
-        valid_to: latestYear ? `${latestYear}-12-31` : params.period.valid_to,
-      };
-
       const cell = buildObservedRealCell({
-        cellId: `REAL-MI06-POP-${params.territory.official_code}-${resolvedPeriod.canonical_period}`,
+        cellId: `REAL-MI06-POP-${params.territory.official_code}-${params.period.canonical_period}`,
         matrixId: 'MI06',
         variableId: 'POP_TOTAL',
-        variableName: 'População residente estimada (IBGE SIDRA 6579)',
+        variableName: 'População residente estimada (IBGE SIDRA 6579 — MI06)',
         value: Math.round(numVal),
         unit: 'habitantes',
         territory: params.territory,
-        period: resolvedPeriod,
+        period: params.period,
         dataset,
         accessRecord: acc,
         rawSha256: fetched.rawSha256 ?? '',
@@ -1223,8 +1348,8 @@ export class OfficialDatasetConnectorRegistry {
       rawSha256: fetched.rawSha256,
       pagesFetched: 1,
       recordsParsed: rows.length,
-      completeUniverse: true,
-      completenessNote: `Série populacional SIDRA 6579 (${cells.length} célula(s) válidas, competência ${latestYear ?? params.period.canonical_period}).`,
+      completeUniverse: cells.length > 0,
+      completenessNote: `Série populacional SIDRA 6579 (${cells.length} célula(s) válidas, competência ${params.period.canonical_period}).`,
       cells,
       quarantined,
       watermark: latestYear,
@@ -1692,8 +1817,36 @@ export class OfficialDatasetConnectorRegistry {
       maxPages?: number;
     },
   ): Promise<ConnectorExecutionResult> {
-    // Paginated fetch by UF or municipality (IBGE 6-digit code in CNES!).
-    // Never treats a truncated page as the full universe (AUTO-09).
+    // Paginated fetch by exact CNES establishment, municipality (IBGE 6-digit code in CNES!), or UF.
+    // NEVER falls back to parent UF when the requested territory is a health region or municipality without code_ibge6 (§07.1 / D15).
+    const filterParam: { key: 'codigo_cnes' | 'codigo_municipio' | 'codigo_uf'; value: string } | null =
+      params.territory.scheme === 'CNES_ESTAB'
+        ? { key: 'codigo_cnes', value: params.territory.official_code }
+        : params.territory.scheme === 'IBGE_MUN7' && params.territory.code_ibge6
+          ? { key: 'codigo_municipio', value: params.territory.code_ibge6 }
+          : params.territory.scheme === 'IBGE_MUN6'
+            ? { key: 'codigo_municipio', value: params.territory.official_code }
+            : params.territory.scheme === 'IBGE_UF'
+              ? { key: 'codigo_uf', value: params.territory.official_code }
+              : null;
+
+    if (!filterParam) {
+      return {
+        dataset,
+        status: 'CATALOG_PORTAL_ONLY',
+        accessRecord: null,
+        rawSha256: null,
+        pagesFetched: 0,
+        recordsParsed: 0,
+        completeUniverse: false,
+        completenessNote: `DEMAS CNES filtra por codigo_cnes, codigo_municipio (IBGE 6) ou codigo_uf; recorte '${params.territory.scheme}' não admite fallback para UF inteira (§07.1 / D15).`,
+        cells: [],
+        quarantined: [],
+        watermark: null,
+        message: `Recorte ${params.territory.name} (${params.territory.scheme}) requer agregação verificada por municípios membros; fallback para UF bloqueado.`,
+      };
+    }
+
     const limit = 200;
     const maxPages = Math.min(20, Math.max(1, params.maxPages ?? 5));
     let offset = 0;
@@ -1723,12 +1876,11 @@ export class OfficialDatasetConnectorRegistry {
         };
       }
 
-      const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
-      if (params.territory.scheme === 'IBGE_MUN7' && params.territory.code_ibge6) {
-        qs.set('codigo_municipio', params.territory.code_ibge6);
-      } else if (params.territory.uf_code) {
-        qs.set('codigo_uf', params.territory.uf_code);
-      }
+      const qs = new URLSearchParams({
+        limit: String(limit),
+        offset: String(offset),
+        [filterParam.key]: filterParam.value,
+      });
 
       const url = `https://apidadosabertos.saude.gov.br/cnes/estabelecimentos?${qs.toString()}`;
       const fetched = await safeFetchPublicOfficial(url, {
@@ -1835,7 +1987,7 @@ export class OfficialDatasetConnectorRegistry {
         cells: [], // Fail-closed: do NOT emit truncated count as full observed total!
         quarantined: [
           {
-            cell: { matrix_id: 'MI09', variable_id: 'CNES_ESTABELECIMENTOS_SUS', territory: params.territory.name },
+            cell: { matrix_id: 'MI08', variable_id: 'CNES_ESTABELECIMENTOS_SUS', territory: params.territory.name },
             reason: `Paginação parcial atingiu limite de ${maxPages} páginas (${allEstablishments.length} registros) sem exaurir o recorte. Selecione um município ou aumente a paginação para total exaustivo (AUTO-09).`,
           },
         ],
@@ -1843,6 +1995,12 @@ export class OfficialDatasetConnectorRegistry {
         message: acc.notes,
       };
     }
+
+    // Register verified CNES establishments in the territorial catalog (§05.1)
+    territoryCatalog.ingestVerifiedCnesEstablishments(
+      allEstablishments as Parameters<typeof territoryCatalog.ingestVerifiedCnesEstablishments>[0],
+      lastFetchedUrl,
+    );
 
     const susEstablishments = allEstablishments.filter(
       (e) =>
@@ -1863,10 +2021,10 @@ export class OfficialDatasetConnectorRegistry {
     });
 
     const cell = buildObservedRealCell({
-      cellId: `REAL-MI09-CNES-${params.territory.official_code}-${params.period.canonical_period}`,
-      matrixId: 'MI09',
+      cellId: `REAL-MI08-CNES-${params.territory.official_code}-${params.period.canonical_period}`,
+      matrixId: 'MI08',
       variableId: 'CNES_ESTABELECIMENTOS_SUS',
-      variableName: 'Estabelecimentos CNES com atendimento SUS no recorte (MI09)',
+      variableName: 'Estabelecimentos CNES com atendimento SUS no recorte (MI08)',
       value: susEstablishments.length,
       unit: 'estabelecimentos',
       territory: params.territory,

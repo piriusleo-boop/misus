@@ -36,6 +36,7 @@ import {
   NON_SYNTHESIZABLE_MATRICES,
   compileRequiredCellSpecs,
   normalizePeriodInterval,
+  registerServerScopeBinding,
   resolveRequiredCellsByKey,
   synthesizeCellForSpec,
 } from '../server/data/RequirementPlanner.ts';
@@ -70,22 +71,50 @@ function makeFakePublicDnsLookup() {
 
 function makeSampleRealCell(overrides: Partial<MISUSDataCell> = {}): MISUSDataCell {
   const now = new Date().toISOString();
+  const cellId = overrides.cell_id ?? 'REAL-TEST-CELL-1';
+  const territoryId = overrides.entity_id ?? 'UF-35';
+  const period = overrides.period ?? '2024';
+  const stratum = overrides.stratum ?? 'IBGE_UF:35';
+  const unit = overrides.unit ?? 'habitantes';
+  const validFrom = overrides.valid_from ?? '2024-01-01';
+  const validTo = overrides.valid_to ?? '2024-12-31';
+  const scopeBinding =
+    overrides.scopeBinding ??
+    registerServerScopeBinding({
+      territoryId,
+      scheme: 'IBGE_UF',
+      code: '35',
+      catalogVersion: 'IBGE-DGC-2024.1',
+      period,
+      from: validFrom,
+      to: validTo,
+      timeBasis: 'COMPETENCIA_OFICIAL',
+      entityKey: territoryId,
+      stratum,
+      definitionVersion: 'MISUS-VAR-2025.2',
+      grain: 'Território × Ano',
+      universe: 'SUS_OFICIAL',
+      unit,
+      sourceRef: 'DS-IBGE-SIDRA-POP-6579',
+      evidenceRef: 'SHA256-TEST-REAL-CELL-1',
+      receiptRef: `REC-${cellId}`,
+    });
   return {
-    cell_id: 'REAL-TEST-CELL-1',
+    cell_id: cellId,
     layer: 'ANALYSIS_READY',
     matrix_id: 'MI06',
     variable_id: 'POP_TOTAL',
     variable_name: 'População residente oficial (IBGE/SIDRA)',
-    unit: 'habitantes',
+    unit,
     value: 45973194,
     territory: 'São Paulo',
-    period: '2024',
-    entity_id: 'UF-35',
-    stratum: 'GERAL',
+    period,
+    entity_id: territoryId,
+    stratum,
     operational_status: 'PASS',
     lineage_ids: ['DS-IBGE-SIDRA-POP-6579'],
-    valid_from: '2024-01-01',
-    valid_to: '2024-12-31',
+    valid_from: validFrom,
+    valid_to: validTo,
     system_from: now,
     system_to: null,
     version: 1,
@@ -94,6 +123,7 @@ function makeSampleRealCell(overrides: Partial<MISUSDataCell> = {}): MISUSDataCe
     observation_mask: 1,
     value_defined_mask: 1,
     admissibility_mask: 1,
+    scopeBinding,
     provenance: {
       id: 'PROV-REAL-TEST-1',
       origin: 'REAL',
@@ -134,10 +164,21 @@ test('AUTO-01: Zero auto-execution on module/store/orchestrator boot', () => {
   assert.ok(catalogStats.totalTerritories >= 60, 'Seeded BR + 5 Regions + 27 UFs + 27 Capitals must be read-only in memory');
 });
 
-test('AUTO-02 & AUTO-30: Simplified 3-choice flow works with default Brasil (BR) + LATEST_OFFICIAL and zero manual numbers/URLs', async () => {
+test('AUTO-02 & AUTO-30: Explicit 3-choice flow (profileId + territoryId + period) works with zero manual numbers/URLs and fails closed when territory or period is omitted', async () => {
   const orch = new AutoDataOrchestrator();
+  await assert.rejects(
+    () =>
+      orch.runAutomatedAnalysis({
+        profileId: 'MIS-12',
+        orchestrationPolicy: 'SYNTHETIC_ISOLATED',
+        useGemini: false,
+      }),
+    /Recorte territorial obrigatório/,
+  );
   const res = await orch.runAutomatedAnalysis({
     profileId: 'MIS-12',
+    territoryId: 'BR',
+    period: '2024',
     orchestrationPolicy: 'SYNTHETIC_ISOLATED',
     useGemini: false,
   });
@@ -562,17 +603,16 @@ test('AUTO-21: Coverage breakdown uses exact |Q_real|/|Q|, |Q_synth|/|Q|, |Q_blo
     seed: 20260401,
   });
   const cov = res.coverageBreakdown;
-  const expectedRealPct = Number(((cov.real_keys_count / cov.total_required_keys) * 100).toFixed(1));
-  const expectedSynthPct = Number(((cov.synthetic_keys_count / cov.total_required_keys) * 100).toFixed(1));
-  const expectedBlockPct = Number(((cov.blocked_keys_count / cov.total_required_keys) * 100).toFixed(1));
+  const expectedRealPct = Number(((cov.real_keys_count / cov.total_required_keys) * 100).toFixed(2));
+  const expectedSynthPct = Number(((cov.synthetic_keys_count / cov.total_required_keys) * 100).toFixed(2));
+  const expectedBlockPct = Number(((cov.blocked_keys_count / cov.total_required_keys) * 100).toFixed(2));
   assert.equal(cov.cobertura_real_pct, expectedRealPct);
   assert.equal(cov.cobertura_sintetica_pct, expectedSynthPct);
   assert.equal(cov.lacunas_pct, expectedBlockPct);
 });
 
-test('AUTO-22: Explicit EngineInputBinding feeds unmodified mathematical engines and blocks cleanly without literals in STRICT_REAL', async () => {
+test('AUTO-22: Explicit EngineInputBinding records unmodified formulas and blocks single-territory runs cleanly without fabricating 1.28/0.72/0.84 or Faixa Alta/Baixa', async () => {
   const orch = new AutoDataOrchestrator();
-  // Explicitly include MI06 + MI07 + MI10 + MI11 + MI14 + MI15 + MI16 for full Economic & OECD bindings
   const res = await orch.runAutomatedAnalysis({
     profileId: 'MIS-01',
     territoryId: 'UF-35',
@@ -586,9 +626,9 @@ test('AUTO-22: Explicit EngineInputBinding feeds unmodified mathematical engines
     assert.equal(b.formula_unchanged_verified, true);
   }
   const econBinding = res.task.engineBindings.find((b) => b.consumer_engine === 'ECONOMIC_SUS');
-  assert.ok(econBinding && econBinding.executed === true && econBinding.input_cell_ids.length >= 3);
+  assert.ok(econBinding && econBinding.executed === false && Boolean(econBinding.blocked_reason));
   const oecdBinding = res.task.engineBindings.find((b) => b.consumer_engine === 'OECD_COMPOSITE');
-  assert.ok(oecdBinding && oecdBinding.executed === true && oecdBinding.input_cell_ids.length >= 2);
+  assert.ok(oecdBinding && oecdBinding.executed === false && Boolean(oecdBinding.blocked_reason));
 });
 
 /* ========================= AUTO-23 .. AUTO-28: SECURITY, GOVERNANCE, ED16, FALLBACK ========================= */

@@ -642,6 +642,8 @@ export interface MISUSDataCell {
   quarantine_reason?: string | null;
   revoked?: boolean;
   revocation_reason?: string | null;
+  /** Vínculo verificável servidor-emitido de escopo territorial, temporal e semântico (§08.1) */
+  scopeBinding?: import('./territorialScope.ts').ScopeBinding;
 }
 
 export interface ValidationIssue {
@@ -2441,8 +2443,10 @@ export interface AnalysisTaskRecord {
     revocationReason?: string;
   };
   provenance: ProvenanceRecord;
-  /** MISUS-AUTO-DATA-1.0 optional metadata (preserves full backwards compatibility & closed SATYA taxonomies) */
+  /** MISUS-AUTO-DATA-1.0 & Territorial Exploration Patch metadata (preserves full backwards compatibility & closed SATYA taxonomies) */
   orchestrationPolicy?: OrchestrationPolicy;
+  purpose?: AnalysisPurpose;
+  dataAccess?: DataAccessMode;
   territoryRef?: Territory;
   resolvedPeriod?: PeriodNormalization;
   coverageBreakdown?: CoverageBreakdown;
@@ -2450,6 +2454,10 @@ export interface AnalysisTaskRecord {
   engineBindings?: EngineInputBinding[];
   syncReport?: SyncJobReport;
   geminiDiscovery?: GeminiProposalBundle;
+  matrixSummaries?: TaskMatrixSummary[];
+  relationships?: TaskRelationshipSummary[];
+  comparisons?: TaskComparisonSummary[];
+  dataGaps?: TaskDataGapSummary[];
 }
 
 export type TestSuiteGroup =
@@ -2870,6 +2878,7 @@ export const TERRITORY_TYPES = [
   'REGIAO_SAUDE',
   'MACRORREGIAO_SAUDE',
   'REGIAO_ADMINISTRATIVA_DF',
+  'ESTABELECIMENTO',
 ] as const;
 export type TerritoryType = (typeof TERRITORY_TYPES)[number];
 
@@ -2884,6 +2893,7 @@ export const TERRITORY_SCHEMES = [
   'MS_CIR',
   'MS_MACRORREGIAO',
   'DF_RA',
+  'CNES_ESTAB',
 ] as const;
 export type TerritoryScheme = (typeof TERRITORY_SCHEMES)[number];
 
@@ -3188,5 +3198,77 @@ export interface GeminiProposalBundle {
   disclaimer: string;
 }
 
+export type AnalysisPurpose =
+  | 'FORMULACAO'
+  | 'IMPLEMENTACAO'
+  | 'MONITORAMENTO'
+  | 'AVALIACAO'
+  | 'GESTAO'
+  | 'REVISAO'
+  | 'DIAGNOSTICO_SITUACIONAL'
+  | 'FORMULACAO_POLITICA_PROGRAMA'
+  | 'IMPLEMENTACAO_ORGANIZACAO_SERVICO'
+  | 'MONITORAMENTO_DESEMPENHO'
+  | 'AVALIACAO_IMPACTO_EFETIVIDADE'
+  | 'GESTAO_ALOCACAO_FINANCIAMENTO'
+  | 'REVISAO_REORGANIZACAO_REDE';
 
+export type DataAccessMode = 'LOCAL_SNAPSHOT' | 'AUTHORIZED_REFRESH';
 
+export interface ExploreContext {
+  selectedTaskId: string | null;
+  territory: Territory | null;
+  period: PeriodNormalization | null;
+  purpose: AnalysisPurpose | null;
+  activeMatrixId: MatrixId | null;
+  orchestrationPolicy: OrchestrationPolicy;
+  dataAccess: DataAccessMode;
+}
+
+export interface TaskMatrixSummary {
+  matrixId: MatrixId;
+  matrixName: string;
+  status: 'OBSERVED' | 'PARTIAL' | 'SYNTHETIC' | 'INSUFFICIENT' | 'NOT_EVALUATED';
+  observedCount: number;
+  syntheticCount: number;
+  blockedCount: number;
+  missingCount: number;
+  requiredCount: number;
+  headlineFindings: string[];
+  keyFindings: string[];
+  interpretationRule: string;
+  blockReasons: string[];
+}
+
+export interface TaskRelationshipSummary {
+  fromMatrix: MatrixId;
+  toMatrix: MatrixId;
+  status: 'COMPATIVEL' | 'BLOQUEADA' | 'SEM_DADOS' | 'VERIFIED' | 'INCOMPATIBLE' | 'PENDING_DATA';
+  summary: string;
+  reason: string;
+  blockers: string[];
+}
+
+export interface TaskComparisonSummary {
+  matrixId?: MatrixId;
+  variableId?: string;
+  variableName: string;
+  label: string;
+  kind: 'TEMPORAL' | 'TERRITORIAL';
+  available: boolean;
+  summary: string;
+  reason: string;
+  blockReason: string | null;
+}
+
+export interface TaskDataGapSummary {
+  specKey: string;
+  matrixId: MatrixId;
+  variableId: string;
+  variableName: string;
+  reason: string;
+  recommendedAction: string;
+  recommendedDatasetIds: string[];
+}
+
+export type { ScopeBinding } from './territorialScope.ts';

@@ -6,25 +6,39 @@
  */
 import type {
   AccessRecord,
+  AnalysisPurpose,
   AnalysisTaskRecord,
   AnalyticalModuleId,
   ClaimRecord,
+  CoverageBreakdown,
+  DataAccessMode,
   DataNature,
   DependencyEdge,
   DependencyGraph,
   DependencyNode,
+  EngineInputBinding,
   EpistemicState,
   EvidenceRecord,
   ExecutionMode,
   FormulaExplanation,
+  GeminiProposalBundle,
   MISUSDataCell,
+  MatrixId,
   OECDCompositeInput,
   OECDCompositeResult,
+  PeriodNormalization,
+  RequiredCellSpec,
   ScenarioEvaluationResult,
   ScenarioPlanSpec,
+  SyncJobReport,
   SyntheticRun,
+  TaskComparisonSummary,
+  TaskDataGapSummary,
+  TaskMatrixSummary,
+  TaskRelationshipSummary,
   TaskRevocationState,
   TernaryValue,
+  Territory,
 } from '../../shared/contracts/misus.ts';
 import {
   getOriginDisplayLabel,
@@ -414,6 +428,16 @@ export class MetaMatrixOrchestrator {
     };
     mathMatrixInput?: number[][];
     ternaryInput?: TernaryValue[];
+    useIsolatedDemoFixture?: boolean;
+    purpose?: AnalysisPurpose;
+    dataAccess?: DataAccessMode;
+    territoryRef?: Territory;
+    resolvedPeriod?: PeriodNormalization;
+    coverageBreakdown?: CoverageBreakdown;
+    requiredCellSpecs?: RequiredCellSpec[];
+    engineBindings?: EngineInputBinding[];
+    syncReport?: SyncJobReport;
+    geminiDiscovery?: GeminiProposalBundle;
     hybridAuthorizationReason?: string;
     bufferedGeneratorOverride?: (
       safePrompt: string,
@@ -447,6 +471,9 @@ export class MetaMatrixOrchestrator {
     const createdAt = new Date().toISOString();
     const seed = params.seed ?? 20260401;
     const route = ROUTES_METAMATRIX.find((r) => r.id === params.routeId) ?? ROUTES_METAMATRIX[4];
+    const allowDemoFixture =
+      (params.mode === 'SINTÉTICO' && params.useIsolatedDemoFixture !== false) ||
+      params.useIsolatedDemoFixture === true;
 
     // Validate any user-supplied real cells strictly before planning/execution (NC05)
     const validatedSuppliedRealCells: MISUSDataCell[] = [];
@@ -486,6 +513,7 @@ export class MetaMatrixOrchestrator {
       economicInput: params.economicInput,
       mathMatrixInput: params.mathMatrixInput,
       ternaryInput: params.ternaryInput,
+      useIsolatedDemoFixture: params.useIsolatedDemoFixture,
     });
     const targetMatrices = executionPlan.selectedMatrices;
     const profileValidation = validateProfileContract({
@@ -545,8 +573,8 @@ export class MetaMatrixOrchestrator {
       }
     } else if (params.tryLiveOfficialSource) {
       externalFetchAttempted = true;
-      const resolvedTerritory = territoryCatalog.resolveTerritory(params.territory) ?? territoryCatalog.getById('BR')!;
-      const normalizedPeriod = normalizePeriodInterval(params.period);
+      const resolvedTerritory = params.territoryRef ?? territoryCatalog.requireTerritory(undefined, params.territory);
+      const normalizedPeriod = params.resolvedPeriod ?? normalizePeriodInterval(params.period);
       const { result } = await officialDatasetConnectors.syncDataset({
         datasetId: 'DS-IBGE-LOCALIDADES-MUN',
         territory: resolvedTerritory,
@@ -559,10 +587,10 @@ export class MetaMatrixOrchestrator {
     } else if (realCells.length === 0 && accessRecords.length === 0) {
       accessRecords.push({
         accessId: `ACC-${Date.now()}-${params.mode === 'REAL' ? 'REAL-UNAVAIL' : 'HYBRID-GAP'}`,
-        sourceId: 'SRC-SIOPS',
-        sourceName: 'SIOPS / CNES / DATASUS (Consulta prioritária)',
-        url: 'https://datasus.saude.gov.br',
-        method: 'CHECK_POLICY',
+        sourceId: 'LOCAL_EXECUTION_NO_EXTERNAL_FETCH',
+        sourceName: 'Execução Local sem Consulta Externa Automática',
+        url: 'local://misus/no-external-fetch',
+        method: 'LOCAL_STATE_CHECK',
         timestamp: createdAt,
         httpStatus: null,
         accessLevel: params.mode === 'REAL' ? 'ACCESS_FAILED' : 'INDIRECT',
@@ -570,8 +598,8 @@ export class MetaMatrixOrchestrator {
         byteLength: 0,
         notes:
           params.mode === 'REAL'
-            ? 'Modo REAL estrito: sem dados reais fornecidos ou API oficial pactuada disponível. Fallback sintético BLOQUEADO (fail-closed NC05).'
-            : 'Modo HÍBRIDO autorizado: sem microdados primários disponíveis no momento; complemento sintético UNECE/ONS segregado e marcado.',
+            ? 'Modo REAL estrito: sem dados reais fornecidos ou sincronizados localmente. Fallback sintético BLOQUEADO (fail-closed NC05).'
+            : 'Modo HÍBRIDO autorizado: sem registros primários locais para este recorte; complemento sintético UNECE/ONS segregado e marcado.',
       });
     }
 
@@ -606,7 +634,7 @@ export class MetaMatrixOrchestrator {
               ? 'Modo SINTÉTICO selecionado expressamente pelo usuário para simulação controlada.'
               : params.hybridAuthorizationReason ||
                 'Modo HÍBRIDO explicitamente autorizado pelo usuário para complementar matrizes sem microdados primários do SUS.',
-          realSourceAttempted: accessRecords[0]?.sourceName ?? 'DATASUS / SIOPS / SICONFI',
+          realSourceAttempted: accessRecords[0]?.sourceName ?? 'Execução Local sem Consulta Externa Automática',
           realAccessStatus: accessRecords[0]?.accessLevel ?? 'INDIRECT',
           targetMatrices: matricesNeedingSynthetic,
         });
@@ -634,7 +662,7 @@ export class MetaMatrixOrchestrator {
       misusDataStore.ingestCells(allCells);
     }
 
-    // 3. Selective execution of ONLY in-scope modules (NC20)
+    // 3. Selective execution of ONLY in-scope modules (NC20, D13 — demo fixtures restricted to allowDemoFixture)
     const formulas: FormulaExplanation[] = [];
     let scenarios: ScenarioEvaluationResult[] = [];
     let econ: ReturnType<typeof evaluateEconomicSUS> | null = null;
@@ -646,8 +674,7 @@ export class MetaMatrixOrchestrator {
 
     if (shouldRun('SCENARIO_OPTIMIZER')) {
       const hasUserPlans = Array.isArray(params.scenarioPlans) && params.scenarioPlans.length > 0;
-      if (dataNature === 'REAL' && !hasUserPlans) {
-        // NC06: NEVER inject demo Plans A–G fixture into REAL mode!
+      if (!hasUserPlans && !allowDemoFixture) {
         scenarios = [];
       } else {
         scenarios = evaluateScenariosPlans({
@@ -655,78 +682,100 @@ export class MetaMatrixOrchestrator {
           omega0Only: Boolean(params.omega0Only),
           dataNature,
           seed,
-          useIsolatedDemoFixture: !hasUserPlans,
+          useIsolatedDemoFixture: !hasUserPlans && allowDemoFixture,
           parentProvenances: allCellProvenances.length > 0 ? allCellProvenances : undefined,
         });
       }
     }
 
     if (shouldRun('ECONOMIC_SUS')) {
-      const econArgs = params.economicInput ?? {
-        costA: 1200000,
-        costB: 1380000,
-        effectA: 100,
-        effectB: 124,
-        thresholdLambda: 40000,
-        discountRate: 0.05,
-        horizonYears: 5,
-        cashInitial: 2.0,
-        cashInflows: [4.0, 4.0, 4.0],
-        cashOutflows: [3.8, 4.1, 3.7],
-        budgetAuthorized: 6.0,
-      };
-      econ = evaluateEconomicSUS(econArgs);
-      formulas.push(...econ.formulas);
+      const econArgs =
+        params.economicInput ??
+        (allowDemoFixture
+          ? {
+              costA: 1200000,
+              costB: 1380000,
+              effectA: 100,
+              effectB: 124,
+              thresholdLambda: 40000,
+              discountRate: 0.05,
+              horizonYears: 5,
+              cashInitial: 2.0,
+              cashInflows: [4.0, 4.0, 4.0],
+              cashOutflows: [3.8, 4.1, 3.7],
+              budgetAuthorized: 6.0,
+            }
+          : null);
+      if (econArgs) {
+        econ = evaluateEconomicSUS(econArgs);
+        formulas.push(...econ.formulas);
+      }
     }
 
     if (shouldRun('MATH_DETERMINANT_CHECK')) {
-      const mat = params.mathMatrixInput ?? [
-        [2, 1, 0],
-        [1, 3, 1],
-        [0, 1, 2],
-      ];
-      detCheck = reconcileDeterminant(mat);
-      formulas.push(detCheck.explanation);
+      const mat =
+        params.mathMatrixInput ??
+        (allowDemoFixture
+          ? [
+              [2, 1, 0],
+              [1, 3, 1],
+              [0, 1, 2],
+            ]
+          : null);
+      if (mat) {
+        detCheck = reconcileDeterminant(mat);
+        formulas.push(detCheck.explanation);
+      }
     }
 
     if (shouldRun('TERNARY_MISSINGNESS_BOUNDS')) {
-      const vec: TernaryValue[] =
+      const vec: TernaryValue[] | null =
         params.ternaryInput ??
         (allCells.some((c) => c.value === null)
           ? allCells.map((c): TernaryValue => (c.value === null ? '⊥' : typeof c.value === 'number' && c.value > 0 ? 1 : 0))
-          : [1, 1, 0, '⊥', 1, '⊥']);
-      ternaryCheck = evaluateTernaryBounds(vec);
-      formulas.push(ternaryCheck.explanation);
+          : allowDemoFixture
+            ? [1, 1, 0, '⊥', 1, '⊥']
+            : null);
+      if (vec) {
+        ternaryCheck = evaluateTernaryBounds(vec);
+        formulas.push(ternaryCheck.explanation);
+      }
     }
 
     if (shouldRun('OECD_COMPOSITE')) {
-      const oecdInput: OECDCompositeInput = params.oecdInput ?? {
-        units: [`${params.territory} — Norte`, `${params.territory} — Sul`, `${params.territory} — Leste`, `${params.territory} — Oeste`],
-        indicators: [
-          { id: 'IND-COB', name: 'Cobertura APS (%)', polarity: 1 },
-          { id: 'IND-CAP', name: 'Capacidade Segura (%)', polarity: 1 },
-          { id: 'IND-ESP', name: 'Tempo Médio de Espera (dias)', polarity: -1 },
-        ],
-        matrix: [
-          [78.5, 84.0, 22.0],
-          [91.2, 90.5, 11.0],
-          [64.0, null, 34.0],
-          [82.4, 79.0, 18.5],
-        ],
-        normalization: 'MIN_MAX',
-        weighting: 'EQUAL',
-        aggregation: 'LINEAR',
-        imputation: 'MULTIPLE_IMPUTATION',
-        seed,
-        dataNature,
-        sourceNote: `${params.territory} (${params.period}) — Matriz ${dataNature}`,
-        parentProvenances: allCellProvenances.length > 0 ? allCellProvenances : undefined,
-      };
-      if (params.oecdInput && !params.oecdInput.parentProvenances && !params.oecdInput.cellNatures && allCellProvenances.length > 0) {
-        oecdInput.parentProvenances = allCellProvenances;
+      const oecdInput: OECDCompositeInput | null =
+        params.oecdInput ??
+        (allowDemoFixture
+          ? {
+              units: [`${params.territory} — Norte`, `${params.territory} — Sul`, `${params.territory} — Leste`, `${params.territory} — Oeste`],
+              indicators: [
+                { id: 'IND-COB', name: 'Cobertura APS (%)', polarity: 1 },
+                { id: 'IND-CAP', name: 'Capacidade Segura (%)', polarity: 1 },
+                { id: 'IND-ESP', name: 'Tempo Médio de Espera (dias)', polarity: -1 },
+              ],
+              matrix: [
+                [78.5, 84.0, 22.0],
+                [91.2, 90.5, 11.0],
+                [64.0, null, 34.0],
+                [82.4, 79.0, 18.5],
+              ],
+              normalization: 'MIN_MAX',
+              weighting: 'EQUAL',
+              aggregation: 'LINEAR',
+              imputation: 'MULTIPLE_IMPUTATION',
+              seed,
+              dataNature,
+              sourceNote: `${params.territory} (${params.period}) — Matriz ${dataNature}`,
+              parentProvenances: allCellProvenances.length > 0 ? allCellProvenances : undefined,
+            }
+          : null);
+      if (oecdInput) {
+        if (params.oecdInput && !params.oecdInput.parentProvenances && !params.oecdInput.cellNatures && allCellProvenances.length > 0) {
+          oecdInput.parentProvenances = allCellProvenances;
+        }
+        oecdResult = computeOECDComposite(oecdInput);
+        formulas.push(...oecdResult.formulas);
       }
-      oecdResult = computeOECDComposite(oecdInput);
-      formulas.push(...oecdResult.formulas);
     }
 
     // 4. Record local deterministic computation/artifact access only when real data or local simulation ran
@@ -950,42 +999,216 @@ export class MetaMatrixOrchestrator {
       IMPUTADO: 'informações estimadas para preencher lacunas nos dados',
     };
 
-    const summaryLines: string[] = [
-      `Resumo da análise para ${params.territory} (${params.period}): ${params.question}`,
-      `Origem das informações: esta análise utiliza ${originDescriptionByNature[dataNature]} (${isolationReport.realCellsCount} registro(s) de fontes oficiais [${isolationReport.realRatioPct}%] e ${isolationReport.syntheticCellsCount} registro(s) simulado(s) ou estimado(s) [${isolationReport.syntheticRatioPct}%]).`,
+    // Build decision-oriented structural summaries (§11.2, §11.3)
+    const coverageEntries = params.coverageBreakdown?.entries ?? [];
+    const matrixSummaries: TaskMatrixSummary[] = targetMatrices.map((mId) => {
+      const matMeta = MATRICES_MI.find((m) => m.id === mId);
+      const matCells = allCells.filter((c) => c.matrix_id === mId);
+      const matSpecs = (params.requiredCellSpecs ?? []).filter((s) => s.matrix_id === mId);
+      const matEntries = coverageEntries.filter((e) => e.matrix_id === mId);
+      const obsCells = matCells.filter((c) => c.data_nature === 'REAL');
+      const synCells = matCells.filter((c) => c.data_nature === 'SINTÉTICO');
+      const blockedEntries = matEntries.filter((e) => e.bucket === 'Q_BLOCK');
+      const requiredCount = Math.max(matSpecs.length, matEntries.length, matCells.length);
+
+      let status: TaskMatrixSummary['status'] = 'NOT_EVALUATED';
+      if (obsCells.length > 0 && blockedEntries.length === 0 && synCells.length === 0) {
+        status = 'OBSERVED';
+      } else if (obsCells.length > 0 || synCells.length > 0) {
+        status = blockedEntries.length > 0 ? 'PARTIAL' : synCells.length > 0 && obsCells.length === 0 ? 'SYNTHETIC' : 'PARTIAL';
+      } else if (blockedEntries.length > 0 || params.mode === 'REAL') {
+        status = 'INSUFFICIENT';
+      }
+
+      const headlineFindings = matCells.map(
+        (c) =>
+          `${c.variable_name}: ${c.value ?? 'sem dado'}${c.unit ? ` ${c.unit}` : ''} (${c.data_nature === 'REAL' ? 'observado oficial' : 'estimado sintético'})`,
+      );
+      const blockReasons = blockedEntries
+        .map((e) => e.reason)
+        .filter((r): r is string => Boolean(r));
+
+      return {
+        matrixId: mId as MatrixId,
+        matrixName: matMeta?.name ?? mId,
+        status,
+        observedCount: obsCells.length,
+        syntheticCount: synCells.length,
+        blockedCount: blockedEntries.length,
+        missingCount: blockedEntries.length,
+        requiredCount,
+        headlineFindings,
+        keyFindings: headlineFindings,
+        interpretationRule:
+          matMeta?.functionSummary ??
+          'Avaliar indicadores desta dimensão estritamente dentro do recorte territorial e temporal selecionado.',
+        blockReasons,
+      };
+    });
+
+    const dataGaps: TaskDataGapSummary[] = coverageEntries
+      .filter((e) => e.bucket === 'Q_BLOCK')
+      .map((e) => {
+        const spec = (params.requiredCellSpecs ?? []).find(
+          (s) => s.matrix_id === e.matrix_id && s.variable_id === e.variable_id,
+        );
+        const dsList = spec?.dataset_priority ?? [];
+        return {
+          specKey: e.spec_key,
+          matrixId: e.matrix_id,
+          variableId: e.variable_id,
+          variableName: spec?.variable_name ?? e.variable_id,
+          reason: e.reason || 'Sem registro oficial verificado para a chave lógica solicitada.',
+          recommendedAction:
+            dsList.length > 0
+              ? `Sincronizar fonte oficial (${dsList.join(', ')}) ou fornecer base primária verificada para este território e competência.`
+              : 'Fornecer registro primário verificado para este território e competência.',
+          recommendedDatasetIds: dsList,
+        };
+      });
+
+    const relationships: TaskRelationshipSummary[] = [];
+    for (let i = 0; i < targetMatrices.length - 1; i++) {
+      const fromM = targetMatrices[i] as MatrixId;
+      const toM = targetMatrices[i + 1] as MatrixId;
+      const fromCells = allCells.filter((c) => c.matrix_id === fromM && !c.revoked);
+      const toCells = allCells.filter((c) => c.matrix_id === toM && !c.revoked);
+      if (fromCells.length > 0 && toCells.length > 0) {
+        const sameScope = fromCells.some((fc) =>
+          toCells.some((tc) => fc.territory === tc.territory && fc.period === tc.period),
+        );
+        const summaryText = sameScope
+          ? `Indicadores verificados compartilham mesmo território (${params.territory}) e competência (${params.period}).`
+          : 'Divergência de território ou competência entre as dimensões.';
+        relationships.push({
+          fromMatrix: fromM,
+          toMatrix: toM,
+          status: sameScope ? 'COMPATIVEL' : 'BLOQUEADA',
+          summary: summaryText,
+          reason: summaryText,
+          blockers: sameScope ? [] : ['Incompatibilidade de escopo territorial ou temporal entre as matrizes.'],
+        });
+      } else {
+        const summaryText =
+          'A relação entre as dimensões aguarda dados completos em ambas as dimensões para verificação no recorte.';
+        relationships.push({
+          fromMatrix: fromM,
+          toMatrix: toM,
+          status: 'SEM_DADOS',
+          summary: summaryText,
+          reason: summaryText,
+          blockers: ['Ausência de células resolvidas em uma ou ambas as dimensões no recorte.'],
+        });
+      }
+    }
+
+    const econReason = econ
+      ? `RCEI = R$ ${econ.rcei?.toFixed(2) ?? 'N/A'}/QALY; BML = R$ ${econ.bml.toFixed(2)}.`
+      : 'Não executada: requer alternativas comparativas A e B explicitamente parametrizadas (nenhum multiplicador demonstrativo foi fabricado).';
+    const oecdReason = oecdResult
+      ? `Calculado para ${oecdResult.scores.length} unidades comparativas.`
+      : 'Não executado: requer matriz comparativa com pelo menos 3 unidades territoriais reais (nenhuma Faixa Alta/Baixa artificial foi fabricada para 1 território).';
+
+    const comparisons: TaskComparisonSummary[] = [
+      {
+        matrixId: 'MI16',
+        variableId: 'ECONOMIC_EVALUATION',
+        variableName: 'Avaliação Econômica Comparativa (RCEI/BML)',
+        label: 'Avaliação Econômica Comparativa (RCEI/BML)',
+        kind: 'TERRITORIAL',
+        available: Boolean(econ),
+        summary: econReason,
+        reason: econReason,
+        blockReason: econ ? null : econReason,
+      },
+      {
+        matrixId: 'MI18',
+        variableId: 'OECD_COMPOSITE',
+        variableName: 'Indicador Composto Multiterritorial (OCDE/JRC)',
+        label: 'Indicador Composto Multiterritorial (OCDE/JRC)',
+        kind: 'TERRITORIAL',
+        available: Boolean(oecdResult),
+        summary: oecdReason,
+        reason: oecdReason,
+        blockReason: oecdResult ? null : oecdReason,
+      },
     ];
 
-    if (isolationReport.syntheticFallbackBlocked) {
-      summaryLines.push(
-        'Por escolha de uso exclusivo de dados reais, não houve preenchimento com simulações para as informações indisponíveis.',
-      );
-    }
+    const realCellsList = allCells.filter((c) => c.data_nature === 'REAL');
+    const synthCellsList = allCells.filter((c) => c.data_nature === 'SINTÉTICO');
+    const territoryMetaLabel = params.territoryRef
+      ? `${params.territoryRef.name} (${params.territoryRef.type})`
+      : params.territory;
+    const covReal = params.coverageBreakdown?.cobertura_real_pct ?? isolationReport.realRatioPct;
+    const covSynth = params.coverageBreakdown?.cobertura_sintetica_pct ?? isolationReport.syntheticRatioPct;
+    const covGap =
+      params.coverageBreakdown?.lacunas_pct ??
+      (allCells.length === 0 ? 100 : Math.max(0, Number((100 - covReal - covSynth).toFixed(2))));
 
-    if (scenarios.length > 0) {
-      const admissiblePlans = scenarios.filter((s) => s.admissible).map((s) => `Plano ${s.planId}`);
-      const paretoPlans = scenarios.filter((s) => s.paretoEfficient).map((s) => `Plano ${s.planId}`);
-      const vetoedPlans = scenarios.filter((s) => !s.admissible).map((s) => `Plano ${s.planId}`);
-      summaryLines.push(
-        `Alternativas analisadas: ${admissiblePlans.length > 0 ? `alternativas viáveis (${admissiblePlans.join(', ')})` : 'nenhuma alternativa sem restrições'}; ${paretoPlans.length > 0 ? `melhores combinações de equilíbrio entre resultados (${paretoPlans.join(', ')})` : 'sem combinação dominante destacada'}${vetoedPlans.length > 0 ? `; alternativas com impedimento obrigatório (${vetoedPlans.join(', ')})` : ''}.`,
-      );
-    } else if (executionPlan.blockedModuleIds.includes('SCENARIO_OPTIMIZER')) {
-      summaryLines.push(
-        'A comparação de alternativas não foi realizada porque não havia propostas reais informadas para o recorte.',
-      );
-    }
+    const formatValHuman = (v: number | string | null): string =>
+      typeof v === 'number' ? String(v).replace('.', ',') : String(v ?? 'sem dado');
 
-    if (oecdResult) {
-      summaryLines.push(
-        `Indicador composto calculado para ${oecdResult.scores.length} faixa(s) comparativa(s), permitindo observar a posição relativa dos indicadores reunidos.`,
-      );
-    }
+    const observedFindingsLine =
+      realCellsList.length > 0
+        ? `Indicadores observados em fontes oficiais (${realCellsList.length}): ${realCellsList
+            .map((c) => `${c.variable_name} = ${formatValHuman(c.value)} ${c.unit}`)
+            .join('; ')}.`
+        : 'Nenhum indicador primário observado em fonte oficial foi obtido para as chaves deste recorte.';
 
-    summaryLines.push(
-      'Limitações e uso: os resultados servem apenas como apoio analítico e exigem conferência humana antes de qualquer decisão sobre serviços, gestão ou orçamento.',
+    const syntheticFindingsLine =
+      synthCellsList.length > 0
+        ? `Estimativas simuladas rotuladas e segregadas de dados observados (${synthCellsList.length}): ${synthCellsList
+            .map((c) => `${c.variable_name} = ${formatValHuman(c.value)} ${c.unit}`)
+            .join('; ')}.`
+        : isolationReport.syntheticFallbackBlocked
+          ? 'Estimativas simuladas bloqueadas pela política de uso exclusivo de dados reais (nenhuma simulação foi gerada para preencher lacunas).'
+          : 'Nenhuma estimativa simulada gerada neste recorte.';
+
+    const hasCompatibleRel = relationships.some((r) => r.status === 'COMPATIVEL');
+    const hasPendingRel = relationships.some((r) => r.status !== 'COMPATIVEL');
+    const relationshipsLine =
+      relationships.length > 0
+        ? hasCompatibleRel && !hasPendingRel
+          ? 'Todas as conexões avaliadas entre as dimensões em escopo são compatíveis no mesmo território e competência.'
+          : hasCompatibleRel && hasPendingRel
+            ? 'Conexões entre dimensões com dados preenchidos são compatíveis no mesmo território e competência; as demais conexões aguardam dados completos no recorte.'
+            : 'As conexões entre as dimensões em escopo aguardam preenchimento de dados em ambas as pontas para verificação.'
+        : 'Nenhuma relação adicional entre dimensões avaliada neste recorte.';
+
+    const comparisonsLine = oecdResult
+      ? `Indicador composto calculado para ${oecdResult.scores.length} unidade(s) comparativa(s).`
+      : 'Análise realizada para um único recorte territorial e período, sem fabricação de unidades comparativas ou séries artificiais.';
+
+    const gapsLine =
+      dataGaps.length > 0
+        ? `${dataGaps.length} indicador(es) planejado(s) permaneceram como lacuna explícita sem preenchimento (${covGap}% das chaves requeridas): ${dataGaps
+            .slice(0, 5)
+            .map((g) => `${g.variableName}`)
+            .join(', ')}.`
+        : `Coleta concluída com ${covReal}% de cobertura real oficial, ${covSynth}% de cobertura simulada controlada e ${covGap}% de lacunas.`;
+
+    const scenariosLine =
+      scenarios.length > 0
+        ? (() => {
+            const admissiblePlans = scenarios.filter((s) => s.admissible).map((s) => `Plano ${s.planId}`);
+            const paretoPlans = scenarios.filter((s) => s.paretoEfficient).map((s) => `Plano ${s.planId}`);
+            const vetoedPlans = scenarios.filter((s) => !s.admissible).map((s) => `Plano ${s.planId}`);
+            return ` Alternativas analisadas: ${admissiblePlans.length > 0 ? `alternativas viáveis (${admissiblePlans.join(', ')})` : 'nenhuma alternativa sem restrições'}; ${paretoPlans.length > 0 ? `melhores combinações de equilíbrio entre resultados (${paretoPlans.join(', ')})` : 'sem combinação dominante destacada'}${vetoedPlans.length > 0 ? `; alternativas com impedimento obrigatório (${vetoedPlans.join(', ')})` : ''}.`;
+          })()
+        : '';
+
+    const summaryLines: string[] = [
+      `1. Recorte analisado: ${territoryMetaLabel} no período ${params.period}, com base em ${originDescriptionByNature[dataNature]} (${covReal}% cobertura real oficial, ${covSynth}% cobertura simulada controlada e ${covGap}% lacunas não preenchidas).`,
+      `2. Achados factuais por dimensão: ${observedFindingsLine} ${syntheticFindingsLine}`,
+      `3. Relações verificadas entre dimensões: ${relationshipsLine}`,
+      `4. Comparações temporais e territoriais: ${comparisonsLine}${scenariosLine}`,
+      `5. Lacunas e bloqueios epistêmicos: ${gapsLine}`,
+      '6. Implicações para decisão e revisão humana: resultado exclusivo para apoio técnico e analítico, com liberação externa automática bloqueada; exige revisão humana qualificada e validação nas fontes primárias oficiais antes de qualquer deliberação institucional, clínica ou orçamentária.',
       MANDATORY_SUS_DISCLAIMER,
-    );
+    ];
     const deterministicSummary = summaryLines.join('\n');
 
+    // Add relationship counts to ground truth via formulas/counts or extractGroundTruthSnapshot
     const groundTruth = extractGroundTruthSnapshot({
       taskId,
       territory: params.territory,
@@ -998,6 +1221,7 @@ export class MetaMatrixOrchestrator {
       oecdResult,
       isolationReport,
       executionPlan,
+      coverageBreakdown: params.coverageBreakdown,
       formulas,
       targetMatrices,
       evidencesCount: evidences.length,
@@ -1067,7 +1291,7 @@ export class MetaMatrixOrchestrator {
             originLabel: getOriginDisplayLabel(dataNature),
             whyNotReal:
               'Modo REAL estrito sem microdados primários acessados; nenhum dado sintético foi gerado (fail-closed NC05).',
-            realSourceAttempted: accessRecords[0]?.sourceName ?? 'DATASUS / SIOPS / SICONFI',
+            realSourceAttempted: accessRecords[0]?.sourceName ?? 'Execução Local sem Consulta Externa Automática',
             realAccessStatus: accessRecords[0]?.accessLevel ?? 'ACCESS_FAILED',
             realAccessTimestamp: createdAt,
             generationOrImputationMethod: 'Bloqueio fail-closed sem geração sintética',
@@ -1115,6 +1339,8 @@ export class MetaMatrixOrchestrator {
       taskId,
       title: params.title || `Análise MISUS — ${params.territory} (${params.period})`,
       question: params.question,
+      purpose: params.purpose,
+      dataAccess: params.dataAccess,
       territory: params.territory,
       period: params.period,
       profileId: params.profileId,
@@ -1126,6 +1352,17 @@ export class MetaMatrixOrchestrator {
       completedAt: new Date().toISOString(),
       status: satyaReport.overallStatus,
       satyaOperationalStatus: satyaReport.satyaOperationalStatus,
+      territoryRef: params.territoryRef,
+      resolvedPeriod: params.resolvedPeriod,
+      coverageBreakdown: params.coverageBreakdown,
+      requiredCellSpecs: params.requiredCellSpecs,
+      engineBindings: params.engineBindings,
+      syncReport: params.syncReport,
+      geminiDiscovery: params.geminiDiscovery,
+      matrixSummaries,
+      relationships,
+      comparisons,
+      dataGaps,
       taskContract: {
         ...taskContract,
         satya_operational_status: satyaReport.satyaOperationalStatus,
@@ -1403,15 +1640,16 @@ export class MetaMatrixOrchestrator {
         'data_nature',
         'origin_label',
         'method_reference',
+        'missing_or_block_reason',
         'sus_disclaimer',
       ];
-      const rows = task.cells.map((c) =>
+      const cellRows = task.cells.map((c) =>
         [
           c.cell_id,
           c.matrix_id,
           c.variable_id,
           c.variable_name,
-          c.value,
+          c.value === null || c.value === undefined ? '' : c.value,
           c.unit,
           c.territory,
           c.period,
@@ -1420,11 +1658,34 @@ export class MetaMatrixOrchestrator {
           c.data_nature,
           c.provenance.originLabel,
           c.provenance.methodReference,
+          c.revocation_reason ?? (c.value === null ? (c.missing_reason ?? c.provenance.whyNotReal) : ''),
           c.provenance.susDisclaimer,
         ]
           .map(esc)
           .join(','),
       );
+      const gapRows = (task.dataGaps ?? []).map((g) =>
+        [
+          `GAP-${g.matrixId}-${g.variableId}`,
+          g.matrixId,
+          g.variableId,
+          g.variableName,
+          '',
+          '',
+          task.territory,
+          task.period,
+          'INSUFICIENTE',
+          'INSUFFICIENT',
+          task.dataNature,
+          originTag,
+          'FAIL_CLOSED_GAP',
+          g.reason,
+          MANDATORY_SUS_DISCLAIMER,
+        ]
+          .map(esc)
+          .join(','),
+      );
+      const rows = [...cellRows, ...gapRows];
       const safeTaskId = task.taskId.replace(/[\r\n]/g, ' ');
       const commentHeader = `# MISUS REPORT ${safeTaskId} | NATUREZA: ${originTag} | SATYA ATIVO | release_global=false | ED16_SHA256=${reportPayloadDigest}\n# AVISO OBRIGATÓRIO: ${MANDATORY_SUS_DISCLAIMER}\n`;
       return {

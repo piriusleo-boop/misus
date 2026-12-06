@@ -329,6 +329,7 @@ export interface DirectedCrossingInput {
   bridgeWeights?: BridgeWeightEntry[];
   allowPeriodBridge?: boolean;
   allowTerritoryBridge?: boolean;
+  strictFactualMode?: boolean;
 }
 
 function inferDistinctMeta(cells: MISUSDataCell[] | undefined, field: 'period' | 'territory' | 'unit'): string | undefined {
@@ -337,13 +338,26 @@ function inferDistinctMeta(cells: MISUSDataCell[] | undefined, field: 'period' |
   return vals.length === 1 ? vals[0] : vals.length > 1 ? vals.sort().join('|') : undefined;
 }
 
+function inferDistinctGrain(cells: MISUSDataCell[] | undefined): string | undefined {
+  if (!Array.isArray(cells) || cells.length === 0) return undefined;
+  const vals = Array.from(
+    new Set(
+      cells
+        .map((c) => c.scopeBinding?.grain ?? c.stratum)
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0),
+    ),
+  );
+  return vals.length === 1 ? vals[0] : vals.length > 1 ? vals.sort().join('|') : undefined;
+}
+
 /**
  * Evaluates full factorized Compat_r(a, b) = ∧_{k ∈ J_r} pass_k(a, b) and executes a directed crossing K(from -> to).
- * Strict NC07 compliance: ZERO default demo keys are ever invented!
+ * Strict NC07 & D14 compliance: ZERO default demo keys are ever invented, and factual crossings fail closed on missing scope metadata.
  */
 export function executeDirectedCrossing(params: DirectedCrossingInput): MetamatrixCrossingResult {
   const blockers: string[] = [];
   const factors: CompatFactorResult[] = [];
+  const strictFactual = Boolean(params.strictFactualMode);
 
   const fromValid = isValidMatrixId(params.fromMatrix);
   const toValid = isValidMatrixId(params.toMatrix);
@@ -451,16 +465,27 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
   });
   if (k03Pass === 0) blockers.push(k03Witness);
 
-  // Factor K04: Period alignment
+  // Factor K04: Period alignment (D14: in factual mode, missing period or unverified boolean bridge fails closed)
   const pFrom = params.periodFrom ?? inferDistinctMeta(params.leftCells, 'period');
   const pTo = params.periodTo ?? inferDistinctMeta(params.rightCells, 'period');
-  const periodApplicable = Boolean(pFrom && pTo);
-  const k04Pass: 0 | 1 = !periodApplicable || pFrom === pTo || Boolean(params.allowPeriodBridge) ? 1 : 0;
-  const k04Witness = !periodApplicable
-    ? 'Período não divergente (N/A ou não declarado em ambos os lados).'
-    : k04Pass === 1
-      ? `Períodos compatíveis (${pFrom} ↔ ${pTo}${params.allowPeriodBridge && pFrom !== pTo ? ' via ponte temporal explícita' : ''}).`
-      : `Divergência de período sem ponte temporal explícita: origem='${pFrom}' ≠ destino='${pTo}'.`;
+  const periodAsymmetricMissing = Boolean(pFrom) !== Boolean(pTo);
+  const periodBothMissingInFactual = strictFactual && (!pFrom || !pTo);
+  const periodApplicable = Boolean((pFrom && pTo) || periodAsymmetricMissing || periodBothMissingInFactual);
+  const allowPeriodBridgeEffective = !strictFactual && Boolean(params.allowPeriodBridge);
+  const k04Pass: 0 | 1 =
+    periodAsymmetricMissing || periodBothMissingInFactual
+      ? 0
+      : !periodApplicable || pFrom === pTo || allowPeriodBridgeEffective
+        ? 1
+        : 0;
+  const k04Witness =
+    periodAsymmetricMissing || periodBothMissingInFactual
+      ? `Competência/período ausente em um ou ambos os lados do cruzamento (origem='${pFrom ?? 'AUSENTE'}', destino='${pTo ?? 'AUSENTE'}' — D14).`
+      : !periodApplicable
+        ? 'Período não divergente (exercício algébrico isolado de chaves).'
+        : k04Pass === 1
+          ? `Períodos compatíveis (${pFrom} ↔ ${pTo}${allowPeriodBridgeEffective && pFrom !== pTo ? ' via ponte temporal explícita' : ''}).`
+          : `Divergência de período sem ponte temporal verificada: origem='${pFrom}' ≠ destino='${pTo}'.`;
   factors.push({
     factorId: 'K04_PERIOD_ALIGNED',
     name: 'Alinhamento de competência/período',
@@ -470,16 +495,27 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
   });
   if (k04Pass === 0) blockers.push(k04Witness);
 
-  // Factor K05: Territory version alignment
+  // Factor K05: Territory version alignment (D14: in factual mode, missing territory or boolean bridge without table fails closed)
   const tFrom = params.territoryFrom ?? inferDistinctMeta(params.leftCells, 'territory');
   const tTo = params.territoryTo ?? inferDistinctMeta(params.rightCells, 'territory');
-  const territoryApplicable = Boolean(tFrom && tTo);
-  const k05Pass: 0 | 1 = !territoryApplicable || tFrom === tTo || Boolean(params.allowTerritoryBridge) ? 1 : 0;
-  const k05Witness = !territoryApplicable
-    ? 'Território não divergente (N/A ou não declarado em ambos os lados).'
-    : k05Pass === 1
-      ? `Territórios compatíveis (${tFrom} ↔ ${tTo}${params.allowTerritoryBridge && tFrom !== tTo ? ' via tabela-ponte territorial' : ''}).`
-      : `Divergência territorial sem tabela-ponte (TR06): origem='${tFrom}' ≠ destino='${tTo}'.`;
+  const territoryAsymmetricMissing = Boolean(tFrom) !== Boolean(tTo);
+  const territoryBothMissingInFactual = strictFactual && (!tFrom || !tTo);
+  const territoryApplicable = Boolean((tFrom && tTo) || territoryAsymmetricMissing || territoryBothMissingInFactual);
+  const allowTerritoryBridgeEffective = !strictFactual && Boolean(params.allowTerritoryBridge);
+  const k05Pass: 0 | 1 =
+    territoryAsymmetricMissing || territoryBothMissingInFactual
+      ? 0
+      : !territoryApplicable || tFrom === tTo || allowTerritoryBridgeEffective
+        ? 1
+        : 0;
+  const k05Witness =
+    territoryAsymmetricMissing || territoryBothMissingInFactual
+      ? `Território ausente em um ou ambos os lados do cruzamento (origem='${tFrom ?? 'AUSENTE'}', destino='${tTo ?? 'AUSENTE'}' — D14).`
+      : !territoryApplicable
+        ? 'Território não divergente (exercício algébrico isolado de chaves).'
+        : k05Pass === 1
+          ? `Territórios compatíveis (${tFrom} ↔ ${tTo}${allowTerritoryBridgeEffective && tFrom !== tTo ? ' via tabela-ponte territorial' : ''}).`
+          : `Divergência territorial sem tabela-ponte verificada (TR06): origem='${tFrom}' ≠ destino='${tTo}'.`;
   factors.push({
     factorId: 'K05_TERRITORY_ALIGNED',
     name: 'Alinhamento territorial / versão IBGE',
@@ -525,14 +561,26 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
   });
   if (k06Pass === 0) blockers.push(k06Witness);
 
-  // Factor K07: Universe / granularity alignment
-  const univApplicable = Boolean(params.universeFrom && params.universeTo);
-  const k07Pass: 0 | 1 = !univApplicable || params.universeFrom === params.universeTo ? 1 : 0;
-  const k07Witness = !univApplicable
-    ? 'Universo/grão não divergente.'
-    : k07Pass === 1
-      ? `Universo compatível (${params.universeFrom}).`
-      : `Universos populacionais/institucionais incompatíveis: '${params.universeFrom}' ≠ '${params.universeTo}'.`;
+  // Factor K07: Universe / granularity alignment (D14: in factual mode, missing or divergent grain fails closed)
+  const univFrom = params.universeFrom ?? inferDistinctGrain(params.leftCells);
+  const univTo = params.universeTo ?? inferDistinctGrain(params.rightCells);
+  const univAsymmetricMissing = Boolean(univFrom) !== Boolean(univTo);
+  const univBothMissingInFactual = strictFactual && (!univFrom || !univTo);
+  const univApplicable = Boolean((univFrom && univTo) || univAsymmetricMissing || univBothMissingInFactual);
+  const k07Pass: 0 | 1 =
+    univAsymmetricMissing || univBothMissingInFactual
+      ? 0
+      : !univApplicable || univFrom === univTo
+        ? 1
+        : 0;
+  const k07Witness =
+    univAsymmetricMissing || univBothMissingInFactual
+      ? `Universo/granularidade ausente em um ou ambos os lados do cruzamento (origem='${univFrom ?? 'AUSENTE'}', destino='${univTo ?? 'AUSENTE'}' — D14).`
+      : !univApplicable
+        ? 'Universo/grão não divergente (exercício algébrico isolado de chaves).'
+        : k07Pass === 1
+          ? `Universo/granularidade compatível (${univFrom}).`
+          : `Universos ou granularidades incompatíveis: '${univFrom}' ≠ '${univTo}'.`;
   factors.push({
     factorId: 'K07_UNIVERSE_GRANULARITY',
     name: 'Compatibilidade de universo e granularidade',

@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import type {
   AnalysisTaskRecord,
+  CoverageBreakdown,
   DataNature,
   ExecutionMode,
   FormulaExplanation,
@@ -79,10 +80,13 @@ function addAllowedNumber(set: Set<string>, value: unknown): void {
 
 /**
  * Strips known structural non-quantitative identifiers (MI01..MI20, MIS-01..16, F01..F23, AX01..AX12,
- * SATYA 2.0, SHA hashes, ISO timestamps, task/checkpoint IDs) before extracting quantitative claims.
+ * SATYA 2.0, SHA hashes, ISO timestamps, task/checkpoint IDs, and line-initial section numbering)
+ * before extracting quantitative claims.
  */
 function stripStructuralIdentifiers(text: string, snapshot: SynthesisGroundTruthSnapshot): string {
   let out = text;
+  // Strip line-initial ordered section headings (e.g. "1. Recorte analisado:")
+  out = out.replace(/(?:^|\n)\s*[1-9]\.\s+/g, '\n');
   // Explicit taskId, territory & period
   if (snapshot.taskId) {
     out = out.split(snapshot.taskId).join(' ');
@@ -122,7 +126,7 @@ export function extractQuantitativeNumbersFromText(
   snapshot: SynthesisGroundTruthSnapshot,
 ): Array<{ raw: string; normalized: string }> {
   const scrubbed = stripStructuralIdentifiers(text, snapshot);
-  const matches = scrubbed.match(/(?:R\$\s*)?-?\d+(?:\.\d{3})*(?:,\d+)?%?|(?:R\$\s*)?-?\d+(?:\.\d+)?%?/g) ?? [];
+  const matches = scrubbed.match(/(?:R\$\s*)?-?\d+(?:\.\d{3})+(?:,\d+)?%?|(?:R\$\s*)?-?\d+(?:[.,]\d+)?%?/g) ?? [];
   const extracted: Array<{ raw: string; normalized: string }> = [];
   for (const m of matches) {
     const norm = normalizeNumericToken(m);
@@ -148,13 +152,14 @@ export function extractGroundTruthSnapshot(params: {
   oecdResult?: OECDCompositeResult;
   isolationReport?: ModeIsolationReport;
   executionPlan?: SelectiveExecutionPlan;
+  coverageBreakdown?: CoverageBreakdown;
   formulas?: FormulaExplanation[];
   targetMatrices?: string[];
   evidencesCount?: number;
   claimsCount?: number;
   allowedUrlsOrRefs?: string[];
 }): SynthesisGroundTruthSnapshot {
-  const allowed = new Set<string>(['0', '1', '2', '2.0']);
+  const allowed = new Set<string>(['0', '1', '2', '2.0', '100']);
   addAllowedNumber(allowed, params.satyaReport.gateProduct);
   addAllowedNumber(allowed, params.cells.length);
   if (typeof params.evidencesCount === 'number') addAllowedNumber(allowed, params.evidencesCount);
@@ -185,6 +190,21 @@ export function extractGroundTruthSnapshot(params: {
     addAllowedNumber(allowed, params.isolationReport.imputedCellsCount);
     addAllowedNumber(allowed, params.isolationReport.realRatioPct);
     addAllowedNumber(allowed, params.isolationReport.syntheticRatioPct);
+    const gapPct = Math.max(
+      0,
+      Number((100 - params.isolationReport.realRatioPct - params.isolationReport.syntheticRatioPct).toFixed(2)),
+    );
+    addAllowedNumber(allowed, gapPct);
+  }
+
+  if (params.coverageBreakdown) {
+    addAllowedNumber(allowed, params.coverageBreakdown.total_required_keys);
+    addAllowedNumber(allowed, params.coverageBreakdown.real_keys_count);
+    addAllowedNumber(allowed, params.coverageBreakdown.synthetic_keys_count);
+    addAllowedNumber(allowed, params.coverageBreakdown.blocked_keys_count);
+    addAllowedNumber(allowed, params.coverageBreakdown.cobertura_real_pct);
+    addAllowedNumber(allowed, params.coverageBreakdown.cobertura_sintetica_pct);
+    addAllowedNumber(allowed, params.coverageBreakdown.lacunas_pct);
   }
 
   if (params.executionPlan) {
@@ -276,6 +296,7 @@ export function buildGroundTruthFromTask(task: AnalysisTaskRecord): SynthesisGro
     oecdResult: task.oecdResult,
     isolationReport: task.isolationReport,
     executionPlan: task.executionPlan,
+    coverageBreakdown: task.coverageBreakdown,
     formulas: task.formulas,
     targetMatrices: task.targetMatrices,
     evidencesCount: task.evidences.length,

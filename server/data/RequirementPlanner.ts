@@ -31,6 +31,15 @@ import type {
   VariableDataKind,
 } from '../../shared/contracts/misus.ts';
 import { getOriginDisplayLabel, MANDATORY_SUS_DISCLAIMER } from '../../shared/contracts/misus.ts';
+import type {
+  ReceiptVerifier,
+  ScopeBinding,
+  ScopeContext,
+  ScopedCell,
+  ScopeKey,
+} from '../../shared/contracts/territorialScope.ts';
+import { cellIssue, logicalKey, resolveObserved } from '../../shared/contracts/territorialScope.ts';
+import { TERRITORY_CATALOG_VERSION } from './TerritoryCatalogEngine.ts';
 import { sha256Canonical } from './TransformationEngine.ts';
 
 /**
@@ -47,26 +56,79 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+export const CURRENT_MEASURE_DEFINITION_VERSION = 'MISUS-VAR-2025.2';
+
 /**
- * Normalizes any user/system period expression into strict ISO `valid_from` / `valid_to` (AUTO-18).
- * Never produces malformed dates like `2026-Q1-01`.
+ * Server-side registry of verified scope receipts.
+ * Rejects forged client-supplied scopeBindings whose receiptRef was not issued by the server (§08.1).
  */
-export function normalizePeriodInterval(rawInput: string | null | undefined): PeriodNormalization {
+const serverIssuedReceipts = new Map<string, ScopeBinding>();
+
+export function registerServerScopeBinding(binding: ScopeBinding): ScopeBinding {
+  const registered: ScopeBinding = { ...binding };
+  serverIssuedReceipts.set(registered.receiptRef, registered);
+  return registered;
+}
+
+export const serverScopeReceiptVerifier: ReceiptVerifier = (
+  binding: ScopeBinding,
+  cell: ScopedCell,
+): boolean => {
+  if (!binding || !binding.receiptRef || !cell) return false;
+  const stored = serverIssuedReceipts.get(binding.receiptRef);
+  if (!stored) return false;
+  return (
+    stored.territoryId === binding.territoryId &&
+    stored.scheme === binding.scheme &&
+    stored.code === binding.code &&
+    stored.catalogVersion === binding.catalogVersion &&
+    stored.period === binding.period &&
+    stored.from === binding.from &&
+    stored.to === binding.to &&
+    stored.timeBasis === binding.timeBasis &&
+    stored.entityKey === binding.entityKey &&
+    stored.stratum === binding.stratum &&
+    stored.definitionVersion === binding.definitionVersion &&
+    stored.grain === binding.grain &&
+    stored.universe === binding.universe &&
+    stored.unit === binding.unit &&
+    stored.sourceRef === binding.sourceRef &&
+    stored.evidenceRef === binding.evidenceRef &&
+    stored.receiptRef === binding.receiptRef
+  );
+};
+
+/**
+ * Normalizes a user/system period expression into strict ISO `valid_from` / `valid_to` (§05.3 / D08).
+ * - Never produces malformed dates like `2026-Q1-01`.
+ * - Never falls back silently to `2024` or extracts embedded years from malformed strings.
+ * - Never silently swaps inverted ranges (`inicio > fim`).
+ */
+export function normalizePeriodInterval(
+  rawInput: string | null | undefined,
+  options?: { verifiedLatestPeriod?: string | null },
+): PeriodNormalization {
   const raw = String(rawInput ?? '').trim();
 
-  if (!raw || raw.toUpperCase() === 'LATEST_OFFICIAL' || raw.toLowerCase() === 'ultimo_oficial') {
-    // Latest broadly comparable official annual competence (IBGE SIDRA 6579 / SICONFI RREO 2024)
+  if (!raw) {
+    throw new Error(
+      'Competência inválida. Informe AAAA, AAAA-MM, AAAA-Qn, AAAA-Bn ou intervalo AAAA-AAAA.',
+    );
+  }
+
+  if (raw.toUpperCase() === 'LATEST_OFFICIAL' || raw.toLowerCase() === 'ultimo_oficial') {
+    const verified = String(options?.verifiedLatestPeriod ?? '').trim();
+    if (!verified || verified.toUpperCase() === 'LATEST_OFFICIAL') {
+      throw new Error(
+        'Competência LATEST_OFFICIAL não pode ser assumida sem metadados locais verificados para as fontes requeridas. Informe AAAA, AAAA-MM, AAAA-Qn, AAAA-Bn ou intervalo AAAA-AAAA.',
+      );
+    }
+    const resolved = normalizePeriodInterval(verified);
     return {
-      raw_input: raw || 'LATEST_OFFICIAL',
-      canonical_period: '2024',
-      granularity: 'ANNUAL',
-      valid_from: '2024-01-01',
-      valid_to: '2024-12-31',
-      year: 2024,
-      quarter: null,
-      month: null,
+      ...resolved,
+      raw_input: raw,
       resolved_latest_official: true,
-      notes: 'Resolvido automaticamente para a última competência anual amplamente comparável nas fontes públicas (2024).',
+      notes: `Competência comum verificada em metadados locais das fontes requeridas (${resolved.canonical_period}).`,
     };
   }
 
@@ -131,11 +193,16 @@ export function normalizePeriodInterval(rawInput: string | null | undefined): Pe
     };
   }
 
-  // Range of years: YYYY-YYYY
+  // Range of years: YYYY-YYYY (fails closed if start > end)
   const rangeMatch = /^(\d{4})\s*[-–/]\s*(\d{4})$/.exec(raw);
   if (rangeMatch) {
-    const y1 = Math.min(Number(rangeMatch[1]), Number(rangeMatch[2]));
-    const y2 = Math.max(Number(rangeMatch[1]), Number(rangeMatch[2]));
+    const y1 = Number(rangeMatch[1]);
+    const y2 = Number(rangeMatch[2]);
+    if (y1 > y2) {
+      throw new Error(
+        `Competência inválida ('${raw}'): o ano inicial (${y1}) não pode ser maior que o ano final (${y2}).`,
+      );
+    }
     return {
       raw_input: raw,
       canonical_period: `${y1}-${y2}`,
@@ -168,21 +235,42 @@ export function normalizePeriodInterval(rawInput: string | null | undefined): Pe
     };
   }
 
-  // Fallback safe extraction of 4-digit year if embedded
-  const embeddedYear = /(20\d{2}|19\d{2})/.exec(raw);
-  const year = embeddedYear ? Number(embeddedYear[1]) : 2024;
-  return {
-    raw_input: raw,
-    canonical_period: String(year),
-    granularity: 'ANNUAL',
-    valid_from: `${year}-01-01`,
-    valid_to: `${year}-12-31`,
-    year,
-    quarter: null,
-    month: null,
-    resolved_latest_official: false,
-    notes: `Entrada temporal '${raw}' convertida conservadoramente ao exercício ${year}.`,
-  };
+  throw new Error(
+    'Competência inválida. Informe AAAA, AAAA-MM, AAAA-Qn, AAAA-Bn ou intervalo AAAA-AAAA.',
+  );
+}
+
+/**
+ * Resolves a common verified competence ONLY when all required datasets declare the same non-null
+ * `latest_published_competence` in local verified metadata (§05.3).
+ */
+export function resolveLatestVerifiedPeriodFromMetadata(
+  requiredDatasetIds: string[],
+  catalogEntries: Array<{ dataset_id: string; latest_published_competence: string | null }>,
+): PeriodNormalization {
+  if (requiredDatasetIds.length === 0) {
+    throw new Error(
+      'Nenhuma fonte com competência verificada disponível localmente; informe a competência explicitamente.',
+    );
+  }
+  const byId = new Map(catalogEntries.map((d) => [d.dataset_id, d.latest_published_competence]));
+  const competences = new Set<string>();
+  for (const dsId of requiredDatasetIds) {
+    const comp = byId.get(dsId);
+    if (!comp) {
+      throw new Error(
+        `Fonte requerida '${dsId}' não possui última competência verificada em metadados locais; informe a competência explicitamente.`,
+      );
+    }
+    competences.add(comp);
+  }
+  if (competences.size !== 1) {
+    throw new Error(
+      `As fontes requeridas possuem competências publicadas distintas (${Array.from(competences).join(', ')}); informe a competência explicitamente.`,
+    );
+  }
+  const [commonComp] = Array.from(competences);
+  return normalizePeriodInterval('LATEST_OFFICIAL', { verifiedLatestPeriod: commonComp });
 }
 
 interface VariableTemplate {
@@ -198,8 +286,8 @@ interface VariableTemplate {
   dataset_priority: string[];
 }
 
-const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
-  // MI01 — Identidade Territorial (NUNCA sintetizável)
+export const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
+  // MI01 — Governança, Estado, Território & População-Alvo (NUNCA sintetizável)
   {
     matrix_id: 'MI01',
     variable_id: 'TERRITORY_CATALOG_COUNT',
@@ -208,11 +296,24 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     grain: 'Recorte territorial oficial IBGE',
     variable_kind: 'IDENTITY_OR_NORM',
     synthesizable: false,
-    non_synthesizable_reason: 'MI01 (identidade territorial, códigos IBGE e vigência) jamais pode ser sintetizada (§05 / §09 / AUTO-14).',
+    non_synthesizable_reason:
+      'MI01 (identidade territorial, códigos IBGE e vigência) jamais pode ser sintetizada (§05 / §09 / AUTO-14).',
     formula_consumers: ['TERRITORY_SCOPE'],
     dataset_priority: ['DS-IBGE-LOCALIDADES-MUN', 'DS-DEMAS-MACRORREGIOES-SAUDE'],
   },
-  // MI03 — Normas & Competências (NUNCA sintetizável)
+  // MI02 — Epidemiologia, Carga de Doença & Determinantes (§06.1 / §06.2)
+  {
+    matrix_id: 'MI02',
+    variable_id: 'INCIDENCE_RATE',
+    variable_name: 'Taxa de incidência de agravo prioritário por 100 mil hab. (MI02)',
+    unit_id: 'casos/100k hab',
+    grain: 'Território × Competência',
+    variable_kind: 'PROPORTION_OR_RATE',
+    synthesizable: true,
+    formula_consumers: ['OECD_COMPOSITE'],
+    dataset_priority: ['DS-DATASUS-SIH-SIA'],
+  },
+  // MI03 — Política, Direito, Normas & Competências (NUNCA sintetizável)
   {
     matrix_id: 'MI03',
     variable_id: 'NORMATIVE_MANDATE_REF',
@@ -221,11 +322,26 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     grain: 'Ente / Ato normativo',
     variable_kind: 'IDENTITY_OR_NORM',
     synthesizable: false,
-    non_synthesizable_reason: 'MI03 (leis, portarias, resoluções e pactuações) jamais pode ser sintetizada (§09 / AUTO-14).',
+    non_synthesizable_reason:
+      'MI03 (leis, portarias, resoluções e pactuações) jamais pode ser sintetizada (§09 / AUTO-14).',
     formula_consumers: ['GOVERNANCE_CHECK'],
     dataset_priority: [],
   },
-  // MI05 — Evidência Científica / Citações (NUNCA sintetizável)
+  // MI04 — Intervenção, Programa, Tecnologia & Desenho Operacional (§06.1)
+  {
+    matrix_id: 'MI04',
+    variable_id: 'PROGRAM_OPERATIONAL_SPEC',
+    variable_name: 'Especificação operacional verificada do programa, serviço ou tecnologia (MI04)',
+    unit_id: 'especificação técnica',
+    grain: 'Intervenção × Território',
+    variable_kind: 'IDENTITY_OR_NORM',
+    synthesizable: false,
+    non_synthesizable_reason:
+      'MI04 exige especificação formal verificada do programa, serviço, ação ou tecnologia em análise (§06.1).',
+    formula_consumers: ['PROGRAM_DESIGN_VALIDATOR'],
+    dataset_priority: [],
+  },
+  // MI05 — Evidência Científica, Efetividade, Segurança & Qualidade (NUNCA sintetizável)
   {
     matrix_id: 'MI05',
     variable_id: 'CLINICAL_EVIDENCE_DOSSIER',
@@ -234,15 +350,16 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     grain: 'Tecnologia × Desfecho',
     variable_kind: 'IDENTITY_OR_NORM',
     synthesizable: false,
-    non_synthesizable_reason: 'MI05 (estudos, citações, pareceres CONITEC) jamais pode ser sintetizada (§09 / AUTO-14).',
+    non_synthesizable_reason:
+      'MI05 (estudos, citações, pareceres CONITEC) jamais pode ser sintetizada (§09 / AUTO-14).',
     formula_consumers: ['EVIDENCE_VALIDATOR'],
     dataset_priority: [],
   },
-  // MI06 — Demografia e Epidemiologia
+  // MI06 — Cobertura, Acesso, Equidade & Subgrupos (§06.1 / §06.2)
   {
     matrix_id: 'MI06',
     variable_id: 'POP_TOTAL',
-    variable_name: 'População residente estimada (IBGE SIDRA 6579)',
+    variable_name: 'População residente estimada (IBGE SIDRA 6579 — MI06)',
     unit_id: 'habitantes',
     grain: 'Território × Ano',
     variable_kind: 'DISCRETE_COUNT',
@@ -252,20 +369,8 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
   },
   {
     matrix_id: 'MI06',
-    variable_id: 'INCIDENCE_RATE',
-    variable_name: 'Taxa de incidência de agravo prioritário por 100 mil hab.',
-    unit_id: 'casos/100k hab',
-    grain: 'Território × Competência',
-    variable_kind: 'PROPORTION_OR_RATE',
-    synthesizable: true,
-    formula_consumers: ['OECD_COMPOSITE'],
-    dataset_priority: ['DS-DATASUS-SIH-SIA'],
-  },
-  // MI07 — Acesso e Demanda
-  {
-    matrix_id: 'MI07',
     variable_id: 'APS_COVERAGE_PCT',
-    variable_name: 'Cobertura estimada de Atenção Primária à Saúde (e-SUS APS)',
+    variable_name: 'Cobertura estimada de Atenção Primária à Saúde (e-SUS APS — MI06)',
     unit_id: '%',
     grain: 'Território × Competência',
     variable_kind: 'PROPORTION_OR_RATE',
@@ -273,23 +378,22 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     formula_consumers: ['OECD_COMPOSITE'],
     dataset_priority: ['DS-MS-SIAPS-SISAB'],
   },
-  // MI09 — Capacidade Instalada (CNES)
   {
-    matrix_id: 'MI09',
-    variable_id: 'CNES_ESTABELECIMENTOS_SUS',
-    variable_name: 'Estabelecimentos CNES com atendimento SUS no recorte (MI09)',
-    unit_id: 'estabelecimentos',
-    grain: 'Território × Competência CNES',
-    variable_kind: 'DISCRETE_COUNT',
+    matrix_id: 'MI06',
+    variable_id: 'EQUITY_WORST_STRATUM_GAP',
+    variable_name: 'Hiato assistencial e de cobertura no estrato mais vulnerável (MI06)',
+    unit_id: 'p.p.',
+    grain: 'Território × Estrato',
+    variable_kind: 'SIGNED_MONETARY_BALANCE',
     synthesizable: true,
-    formula_consumers: ['OECD_COMPOSITE'],
-    dataset_priority: ['DS-DEMAS-CNES-ESTABELECIMENTOS'],
+    formula_consumers: ['SCENARIO_OPTIMIZER', 'OECD_COMPOSITE'],
+    dataset_priority: [],
   },
-  // MI10 — Fluxo Assistencial e Filas (Stock-Flow)
+  // MI07 — Demanda, Fila, Tempo de Espera & Regulação Assistencial (§06.1 / §06.2)
   {
-    matrix_id: 'MI10',
+    matrix_id: 'MI07',
     variable_id: 'WAIT_QUEUE_AVG_DAYS',
-    variable_name: 'Tempo médio estimado de espera em fila regulada (MI10)',
+    variable_name: 'Tempo médio estimado de espera em fila regulada (MI07)',
     unit_id: 'dias',
     grain: 'Território × Especialidade × Competência',
     variable_kind: 'STOCK_FLOW_QUEUE',
@@ -298,9 +402,10 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     dataset_priority: ['DS-DATASUS-SIH-SIA'],
   },
   {
-    matrix_id: 'MI10',
+    matrix_id: 'MI07',
     variable_id: 'QUEUE_STOCK_BALANCE',
-    variable_name: 'Estoque regulado de fila (balanço fila_t+1 = fila_t + entradas - atendimentos - saídas >= 0)',
+    variable_name:
+      'Estoque regulado de fila (balanço fila_t+1 = fila_t + entradas - atendimentos - saídas >= 0 — MI07)',
     unit_id: 'solicitações',
     grain: 'Território × Competência',
     variable_kind: 'STOCK_FLOW_QUEUE',
@@ -308,11 +413,22 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     formula_consumers: ['SCENARIO_OPTIMIZER'],
     dataset_priority: ['DS-DATASUS-SIH-SIA'],
   },
-  // MI11 — Qualidade e Ocupação
+  // MI08 — Capacidade Instalada, Rede Física, Leitos & Equipamentos (§06.1 / §06.2)
   {
-    matrix_id: 'MI11',
+    matrix_id: 'MI08',
+    variable_id: 'CNES_ESTABELECIMENTOS_SUS',
+    variable_name: 'Estabelecimentos CNES com atendimento SUS no recorte (MI08)',
+    unit_id: 'estabelecimentos',
+    grain: 'Território × Competência CNES',
+    variable_kind: 'DISCRETE_COUNT',
+    synthesizable: true,
+    formula_consumers: ['OECD_COMPOSITE'],
+    dataset_priority: ['DS-DEMAS-CNES-ESTABELECIMENTOS'],
+  },
+  {
+    matrix_id: 'MI08',
     variable_id: 'OCCUPANCY_PCT',
-    variable_name: 'Taxa de ocupação de leitos SUS (MI11)',
+    variable_name: 'Taxa de ocupação operacional de leitos SUS (MI08)',
     unit_id: '%',
     grain: 'Território × Competência',
     variable_kind: 'PROPORTION_OR_RATE',
@@ -320,7 +436,69 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     formula_consumers: ['OECD_COMPOSITE'],
     dataset_priority: ['DS-DATASUS-SIH-SIA'],
   },
-  // MI14 — Financiamento e Orçamento (ASPS)
+  // MI09 — Força de Trabalho, Equipes, Produtividade & Governança do Trabalho (§06.1)
+  {
+    matrix_id: 'MI09',
+    variable_id: 'WORKFORCE_CBO_FTE',
+    variable_name: 'Equipes e força de trabalho em saúde equivalente (CBO/CNES — MI09)',
+    unit_id: 'profissionais FTE',
+    grain: 'Território × Competência CNES',
+    variable_kind: 'DISCRETE_COUNT',
+    synthesizable: true,
+    formula_consumers: ['OECD_COMPOSITE'],
+    dataset_priority: ['DS-DEMAS-CNES-ESTABELECIMENTOS'],
+  },
+  // MI10 — Operação, Fluxo Assistencial, Continuidade & Resolutividade (§06.1)
+  {
+    matrix_id: 'MI10',
+    variable_id: 'SERVICE_CONTINUITY_RATE',
+    variable_name: 'Taxa de continuidade e resolutividade assistencial na rede (MI10)',
+    unit_id: '%',
+    grain: 'Território × Competência',
+    variable_kind: 'PROPORTION_OR_RATE',
+    synthesizable: true,
+    formula_consumers: ['OECD_COMPOSITE'],
+    dataset_priority: ['DS-DATASUS-SIH-SIA'],
+  },
+  // MI11 — Insumos Críticos, Medicamentos, Dispositivos, Sangue & Logística (§06.1)
+  {
+    matrix_id: 'MI11',
+    variable_id: 'CRITICAL_SUPPLY_COVERAGE_DAYS',
+    variable_name: 'Cobertura de estoque regulador de insumos e medicamentos essenciais (MI11)',
+    unit_id: 'dias de cobertura',
+    grain: 'Território × Competência',
+    variable_kind: 'CONTINUOUS_POSITIVE',
+    synthesizable: true,
+    formula_consumers: [],
+    dataset_priority: [],
+  },
+  // MI12 — Alternativas, Vulnerabilidades, Riscos, Contingência & Judicialização (§06.1)
+  {
+    matrix_id: 'MI12',
+    variable_id: 'CONTINGENCY_RISK_DOSSIER',
+    variable_name: 'Registro verificado de alternativas, riscos operacionais e contingência (MI12)',
+    unit_id: 'plano/registro',
+    grain: 'Território × Risco',
+    variable_kind: 'IDENTITY_OR_NORM',
+    synthesizable: false,
+    non_synthesizable_reason:
+      'MI12 exige registro verificado de alternativas, contingência ou demandas judiciais do recorte (§06.1).',
+    formula_consumers: [],
+    dataset_priority: [],
+  },
+  // MI13 — Custos Unitários, Estrutura de Custos & Valoração de Recursos (§06.1 / §06.2)
+  {
+    matrix_id: 'MI13',
+    variable_id: 'UNIT_COST_PROCEDURE',
+    variable_name: 'Custo econômico unitário de referência do procedimento (distinto de repasse SIGTAP — MI13)',
+    unit_id: 'R$',
+    grain: 'Procedimento × Território × Exercício',
+    variable_kind: 'CONTINUOUS_POSITIVE',
+    synthesizable: true,
+    formula_consumers: ['ECONOMIC_SUS'],
+    dataset_priority: [],
+  },
+  // MI14 — Orçamento, Financiamento, Fontes, Blocos & Sustentabilidade Fiscal
   {
     matrix_id: 'MI14',
     variable_id: 'DESPESA_ASPS_LIQUIDADA',
@@ -343,7 +521,7 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     formula_consumers: ['ECONOMIC_SUS'],
     dataset_priority: ['DS-IBGE-SIDRA-IPCA-1737'],
   },
-  // MI15 — Caixa e Fluxo Financeiro (separado de MI14 por AX06)
+  // MI15 — Fluxo de Caixa, Cronograma Financeiro, Liquidez & Restos a Pagar (separado de MI14 por AX06)
   {
     matrix_id: 'MI15',
     variable_id: 'DESPESA_ASPS_PAGA',
@@ -355,31 +533,63 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     formula_consumers: ['ECONOMIC_SUS', 'SCENARIO_OPTIMIZER'],
     dataset_priority: ['DS-STN-SICONFI-RREO-SAUDE', 'DS-MS-SIOPS-FNS'],
   },
-  // MI16 — Avaliação Econômica (CONITEC / ATS)
+  // MI16 — Avaliação Econômica Completa (CEA/CUA/CBA/CMA & Impacto Orçamentário) (§06.1 / §07.3)
   {
     matrix_id: 'MI16',
-    variable_id: 'UNIT_COST_PROCEDURE',
-    variable_name: 'Custo econômico unitário de referência do procedimento (distinto de repasse SIGTAP)',
-    unit_id: 'R$',
-    grain: 'Procedimento × Território × Exercício',
-    variable_kind: 'CONTINUOUS_POSITIVE',
-    synthesizable: true,
+    variable_id: 'ECONOMIC_INCREMENTAL_INPUT_SPEC',
+    variable_name: 'Parâmetros comparativos validados de custo-efetividade e impacto orçamentário (MI16)',
+    unit_id: 'dossiê ATS/CONITEC',
+    grain: 'Tecnologia × Comparador × Território',
+    variable_kind: 'IDENTITY_OR_NORM',
+    synthesizable: false,
+    non_synthesizable_reason:
+      'MI16 exige parâmetros econômicos comparativos completos (custo e efetividade do comparador e limiar) validados (§06.1 / §07.3).',
     formula_consumers: ['ECONOMIC_SUS'],
     dataset_priority: [],
   },
-  // MI17 — Equidade Territorial
+  // MI17 — Cenários, Incerteza, Sensibilidade & Robustez (§06.1 / §07.4)
   {
     matrix_id: 'MI17',
-    variable_id: 'EQUITY_WORST_STRATUM_GAP',
-    variable_name: 'Hiato assistencial no estrato mais vulnerável (MI17)',
-    unit_id: 'p.p.',
-    grain: 'Território × Estrato',
-    variable_kind: 'SIGNED_MONETARY_BALANCE',
-    synthesizable: true,
-    formula_consumers: ['SCENARIO_OPTIMIZER', 'OECD_COMPOSITE'],
+    variable_id: 'SCENARIO_UNCERTAINTY_SPEC',
+    variable_name: 'Parametrização verificada de cenários, incerteza e análise de sensibilidade (MI17)',
+    unit_id: 'especificação de cenários',
+    grain: 'Território × Cenário × Competência',
+    variable_kind: 'IDENTITY_OR_NORM',
+    synthesizable: false,
+    non_synthesizable_reason:
+      'MI17 exige cenários parametrizados com dados completos do recorte ou modo sintético isolado explícito (§06.1 / §07.4).',
+    formula_consumers: ['SCENARIO_OPTIMIZER'],
     dataset_priority: [],
   },
-  // MI20 — Auditoria, Recibos e Logs (NUNCA sintetizável)
+  // MI18 — Critérios de Decisão, Priorização, Admissibilidade & Trade-offs (§06.1)
+  {
+    matrix_id: 'MI18',
+    variable_id: 'DECISION_ADMISSIBILITY_CRITERIA',
+    variable_name: 'Critérios normativos e limiares pactuados de priorização e admissibilidade (MI18)',
+    unit_id: 'regra decisória',
+    grain: 'Instância × Decisão',
+    variable_kind: 'IDENTITY_OR_NORM',
+    synthesizable: false,
+    non_synthesizable_reason:
+      'MI18 exige matriz normativa de critérios e limiares pactuados para priorização (§06.1).',
+    formula_consumers: [],
+    dataset_priority: [],
+  },
+  // MI19 — Implementação, Monitoramento, Indicadores, Metas & Gatilhos de Revisão (§06.1)
+  {
+    matrix_id: 'MI19',
+    variable_id: 'MONITORING_TARGET_STATUS',
+    variable_name: 'Metas pactuadas, série de monitoramento e gatilhos de revisão (MI19)',
+    unit_id: 'meta/indicador',
+    grain: 'Território × Indicador × Competência',
+    variable_kind: 'IDENTITY_OR_NORM',
+    synthesizable: false,
+    non_synthesizable_reason:
+      'MI19 exige metas pactuadas e série observada para verificação de gatilhos de revisão (§06.1).',
+    formula_consumers: [],
+    dataset_priority: [],
+  },
+  // MI20 — Auditoria, Rastreabilidade, Logs, Recibos, Segurança & Conformidade (NUNCA sintetizável)
   {
     matrix_id: 'MI20',
     variable_id: 'AUDIT_RECEIPT_INTEGRITY',
@@ -388,11 +598,28 @@ const MATRIX_REQUIRED_VARIABLES: VariableTemplate[] = [
     grain: 'Tarefa × Artefato',
     variable_kind: 'IDENTITY_OR_NORM',
     synthesizable: false,
-    non_synthesizable_reason: 'MI20 (recibos de acesso, logs e certificados SATYA) jamais pode ser sintetizada (§09 / AUTO-14).',
+    non_synthesizable_reason:
+      'MI20 (recibos de acesso, logs e certificados SATYA) jamais pode ser sintetizada (§09 / AUTO-14).',
     formula_consumers: ['SATYA_VERIFICATION_GATE'],
     dataset_priority: [],
   },
 ];
+
+export function specToScopeKey(spec: RequiredCellSpec): ScopeKey {
+  return {
+    matrix_id: spec.matrix_id,
+    variable_id: spec.variable_id,
+    territory_id: spec.territory_id,
+    territory_scheme: spec.territory_scheme,
+    territory_code: spec.territory_code,
+    reference_period: spec.reference_period,
+    entity_key: spec.entity_key,
+    stratum_id: spec.stratum_id,
+    measure_definition_version: spec.measure_definition_version,
+    unit_id: spec.unit_id,
+    grain: spec.grain,
+  };
+}
 
 export function makeSpecKey(
   matrixId: string,
@@ -400,12 +627,33 @@ export function makeSpecKey(
   territoryScheme: string,
   territoryCode: string,
   period: string,
+  territoryId?: string,
+  grain?: string,
+  unit?: string,
+  stratum?: string,
+  definitionVersion = CURRENT_MEASURE_DEFINITION_VERSION,
 ): string {
+  if (territoryId && grain && unit && stratum) {
+    return logicalKey({
+      matrix_id: matrixId,
+      variable_id: variableId,
+      territory_id: territoryId,
+      territory_scheme: territoryScheme,
+      territory_code: territoryCode,
+      reference_period: period,
+      entity_key: territoryId,
+      stratum_id: stratum,
+      measure_definition_version: definitionVersion,
+      unit_id: unit,
+      grain,
+    });
+  }
   return `${matrixId}::${variableId}::${territoryScheme}:${territoryCode}::${period}`;
 }
 
 /**
  * Compiles key-level RequiredCellSpec[] from selected targetMatrices, Territory, and PeriodNormalization.
+ * Every requested matrix in MI01..MI20 produces at least one explicit RequiredCellSpec (§06.1 / D10).
  */
 export function compileRequiredCellSpecs(params: {
   targetMatrices: MatrixId[];
@@ -418,14 +666,23 @@ export function compileRequiredCellSpecs(params: {
   for (const tpl of MATRIX_REQUIRED_VARIABLES) {
     if (!matrixSet.has(tpl.matrix_id)) continue;
     const nonSynth = NON_SYNTHESIZABLE_MATRICES.has(tpl.matrix_id) || !tpl.synthesizable;
+    const stratumId = `${params.territory.scheme}:${params.territory.official_code}`;
+    const defVer = CURRENT_MEASURE_DEFINITION_VERSION;
+    const key = logicalKey({
+      matrix_id: tpl.matrix_id,
+      variable_id: tpl.variable_id,
+      territory_id: params.territory.territory_id,
+      territory_scheme: params.territory.scheme,
+      territory_code: params.territory.official_code,
+      reference_period: params.period.canonical_period,
+      entity_key: params.territory.territory_id,
+      stratum_id: stratumId,
+      measure_definition_version: defVer,
+      unit_id: tpl.unit_id,
+      grain: tpl.grain,
+    });
     specs.push({
-      spec_key: makeSpecKey(
-        tpl.matrix_id,
-        tpl.variable_id,
-        params.territory.scheme,
-        params.territory.official_code,
-        params.period.canonical_period,
-      ),
+      spec_key: key,
       matrix_id: tpl.matrix_id,
       variable_id: tpl.variable_id,
       variable_name: tpl.variable_name,
@@ -434,9 +691,9 @@ export function compileRequiredCellSpecs(params: {
       territory_code: params.territory.official_code,
       territory_name: params.territory.name,
       reference_period: params.period.canonical_period,
-      stratum_id: `${params.territory.scheme}:${params.territory.official_code}`,
+      stratum_id: stratumId,
       entity_key: params.territory.territory_id,
-      measure_definition_version: 'MISUS-VAR-2025.1',
+      measure_definition_version: defVer,
       unit_id: tpl.unit_id,
       grain: tpl.grain,
       variable_kind: tpl.variable_kind,
@@ -606,7 +863,30 @@ export function synthesizeCellForSpec(params: {
       value = Number((-2.5 + u1 * 6.5).toFixed(2));
       low = Number((value - 2.0).toFixed(2));
       high = Number((value + 2.0).toFixed(2));
-      methodNote = 'Diferencial assinado de equidade no estrato mais vulnerável (MI17).';
+      methodNote = 'Diferencial assinado de equidade no estrato mais vulnerável (MI06).';
+      break;
+    }
+    case 'WORKFORCE_CBO_FTE': {
+      value = Math.max(2, Math.round((popScale / 1_200) * (0.85 + u1 * 0.35)));
+      low = Math.max(1, Math.round(value * 0.88));
+      high = Math.round(value * 1.12);
+      methodNote = `Contagem discreta de força de trabalho FTE calibrada ao porte (${popScale} hab. — MI09).`;
+      break;
+    }
+    case 'SERVICE_CONTINUITY_RATE': {
+      const denom = Math.max(1_000, Math.round(popScale * 0.25));
+      const num = Math.max(0, Math.min(denom, Math.round(denom * (0.64 + u1 * 0.24))));
+      value = Number(((num / denom) * 100).toFixed(2));
+      low = Number(Math.max(0, value - 5.0).toFixed(2));
+      high = Number(Math.min(100, value + 5.0).toFixed(2));
+      methodNote = `Taxa de continuidade assistencial limitada em [0,100]% (0 <= N=${num} <= D=${denom} — MI10).`;
+      break;
+    }
+    case 'CRITICAL_SUPPLY_COVERAGE_DAYS': {
+      value = Number((22 + u1 * 38).toFixed(1));
+      low = Number(Math.max(5, value - 7).toFixed(1));
+      high = Number((value + 9).toFixed(1));
+      methodNote = 'Cobertura contínua positiva de estoque regulador de insumos essenciais em dias (MI11).';
       break;
     }
     default: {
@@ -714,7 +994,9 @@ export function synthesizeCellForSpec(params: {
 }
 
 /**
- * Key-level resolution Q = Q_real ⊔ Q_synth ⊔ Q_block (AUTO-12, AUTO-13, AUTO-14, AUTO-16, AUTO-19, AUTO-20, AUTO-21).
+ * Full-key resolution Q = Q_real ⊔ Q_synth ⊔ Q_block (§08.2 / D16 / Annex A):
+ * Uses `resolveObserved` and `logicalKey` so cells from another territory, period, scheme, unit, grain,
+ * definitionVersion, or with unverified/forged `scopeBinding` are NEVER matched.
  */
 export function resolveRequiredCellsByKey(params: {
   specs: RequiredCellSpec[];
@@ -723,6 +1005,8 @@ export function resolveRequiredCellsByKey(params: {
   realCellsPool: MISUSDataCell[];
   priorSyntheticCells?: MISUSDataCell[];
   seed: number;
+  catalogVersion?: string;
+  receiptVerifier?: ReceiptVerifier;
 }): {
   resolvedCells: MISUSDataCell[];
   realCells: MISUSDataCell[];
@@ -731,23 +1015,62 @@ export function resolveRequiredCellsByKey(params: {
   supersededPriorSyntheticIds: string[];
   coverageBreakdown: CoverageBreakdown;
 } {
-  const realByMatrixVar = new Map<string, MISUSDataCell>();
-  for (const c of params.realCellsPool) {
-    if (c.data_nature !== 'REAL' || c.revoked) continue;
-    const key = `${c.matrix_id}::${c.variable_id}`;
-    if (!realByMatrixVar.has(key)) {
-      realByMatrixVar.set(key, c);
+  const verifier = params.receiptVerifier ?? serverScopeReceiptVerifier;
+  const catalogVersion = params.catalogVersion ?? TERRITORY_CATALOG_VERSION;
+
+  const firstSpec = params.specs[0];
+  const scopeContext: ScopeContext = firstSpec
+    ? {
+        territoryId: firstSpec.territory_id,
+        catalogVersion,
+        period: params.period.canonical_period,
+        from: params.period.valid_from,
+        to: params.period.valid_to,
+      }
+    : {
+        territoryId: '',
+        catalogVersion,
+        period: params.period.canonical_period,
+        from: params.period.valid_from,
+        to: params.period.valid_to,
+      };
+
+  const scopeKeys: ScopeKey[] = params.specs.map(specToScopeKey);
+
+  const observedResolution =
+    params.orchestrationPolicy === 'SYNTHETIC_ISOLATED'
+      ? { rows: [], rejected: [] }
+      : resolveObserved(scopeKeys, params.realCellsPool, scopeContext, verifier);
+
+  const realByLogicalKey = new Map<string, MISUSDataCell>();
+  for (const row of observedResolution.rows) {
+    if (row.cell) {
+      realByLogicalKey.set(row.specKey, row.cell);
     }
   }
 
-  const priorSynthByMatrixVar = new Map<string, MISUSDataCell>();
-  for (const c of params.priorSyntheticCells ?? []) {
-    if (c.data_nature !== 'SINTÉTICO') continue;
-    priorSynthByMatrixVar.set(`${c.matrix_id}::${c.variable_id}`, c);
+  // Index prior synthetic cells strictly by full logical key (or matching territory/period/stratum/unit)
+  const priorSynthByLogicalKey = new Map<string, MISUSDataCell>();
+  for (const spec of params.specs) {
+    const k = logicalKey(specToScopeKey(spec));
+    const matchPrior = (params.priorSyntheticCells ?? []).find(
+      (c) =>
+        c.data_nature === 'SINTÉTICO' &&
+        c.matrix_id === spec.matrix_id &&
+        c.variable_id === spec.variable_id &&
+        c.entity_id === spec.territory_id &&
+        c.period === spec.reference_period &&
+        c.stratum === spec.stratum_id &&
+        c.unit === spec.unit_id,
+    );
+    if (matchPrior) {
+      priorSynthByLogicalKey.set(k, matchPrior);
+    }
   }
 
-  // Extract real population context if observed (used only to calibrate synthetic gap scale without copying microdata)
-  const popCell = realByMatrixVar.get('MI06::POP_TOTAL');
+  // Extract real population context ONLY if matched for the exact current territory/period logicalKey (§08.2)
+  const popSpec = params.specs.find((s) => s.matrix_id === 'MI06' && s.variable_id === 'POP_TOTAL');
+  const popCell = popSpec ? realByLogicalKey.get(logicalKey(specToScopeKey(popSpec))) : undefined;
   const realPopContext = typeof popCell?.value === 'number' && popCell.value > 0 ? popCell.value : null;
 
   const realCells: MISUSDataCell[] = [];
@@ -757,41 +1080,55 @@ export function resolveRequiredCellsByKey(params: {
   const entries: KeyResolutionEntry[] = [];
 
   for (const spec of params.specs) {
-    const mvKey = `${spec.matrix_id}::${spec.variable_id}`;
-    const matchedReal = params.orchestrationPolicy === 'SYNTHETIC_ISOLATED' ? null : (realByMatrixVar.get(mvKey) ?? null);
+    const specKey = logicalKey(specToScopeKey(spec));
+    const matchedReal =
+      params.orchestrationPolicy === 'SYNTHETIC_ISOLATED' ? null : (realByLogicalKey.get(specKey) ?? null);
 
     if (matchedReal) {
-      const priorSynth = priorSynthByMatrixVar.get(mvKey);
+      const priorSynth = priorSynthByLogicalKey.get(specKey);
       if (priorSynth) {
         supersededPriorSyntheticIds.push(priorSynth.cell_id);
       }
       realCells.push(matchedReal);
       entries.push({
-        spec_key: spec.spec_key,
+        spec_key: specKey,
         matrix_id: spec.matrix_id,
         variable_id: spec.variable_id,
         bucket: 'Q_REAL',
         cell_id: matchedReal.cell_id,
-        dataset_id: spec.dataset_priority[0] ?? null,
+        dataset_id: matchedReal.scopeBinding?.sourceRef ?? spec.dataset_priority[0] ?? null,
         reason: priorSynth
-          ? `Célula real oficial observada substituiu estimativa sintética anterior (${priorSynth.cell_id}).`
-          : 'Célula real oficial observada ingerida e preservada com prioridade absoluta.',
+          ? `Célula real oficial observada com escopo verificado substituiu estimativa sintética anterior (${priorSynth.cell_id}).`
+          : 'Célula real oficial observada com escopo territorial e temporal verificado.',
         superseded_prior_synthetic_id: priorSynth?.cell_id ?? null,
       });
       continue;
     }
 
-    // Key is missing in real sources — check orchestration policy & synthesizability
+    // Check if a candidate cell existed for this matrix+variable in realCellsPool but was rejected for scope mismatch
+    const candidateMismatch = params.realCellsPool.find(
+      (c) => c.matrix_id === spec.matrix_id && c.variable_id === spec.variable_id,
+    );
+    let scopeRejectionNote = '';
+    if (candidateMismatch) {
+      if (!candidateMismatch.scopeBinding) {
+        scopeRejectionNote = ` (candidata ${candidateMismatch.cell_id} rejeitada: MISSING_SCOPE_BINDING)`;
+      } else {
+        const issue = cellIssue(candidateMismatch, scopeContext, verifier);
+        scopeRejectionNote = ` (candidata ${candidateMismatch.cell_id} rejeitada por escopo: ${issue ?? 'SCOPE_KEY_MISMATCH'})`;
+      }
+    }
+
     if (params.orchestrationPolicy === 'STRICT_REAL') {
       blockedSpecs.push(spec);
       entries.push({
-        spec_key: spec.spec_key,
+        spec_key: specKey,
         matrix_id: spec.matrix_id,
         variable_id: spec.variable_id,
         bucket: 'Q_BLOCK',
         cell_id: null,
         dataset_id: spec.dataset_priority[0] ?? null,
-        reason: 'Modo REAL estrito bloqueou síntese para chave sem dado oficial observado (AUTO-13 / NC05).',
+        reason: `Modo REAL estrito bloqueou síntese para chave sem dado oficial observado no escopo exato${scopeRejectionNote} (AUTO-13 / NC05).`,
       });
       continue;
     }
@@ -799,13 +1136,13 @@ export function resolveRequiredCellsByKey(params: {
     if (!spec.synthesizable || NON_SYNTHESIZABLE_MATRICES.has(spec.matrix_id)) {
       blockedSpecs.push(spec);
       entries.push({
-        spec_key: spec.spec_key,
+        spec_key: specKey,
         matrix_id: spec.matrix_id,
         variable_id: spec.variable_id,
         bucket: 'Q_BLOCK',
         cell_id: null,
         dataset_id: spec.dataset_priority[0] ?? null,
-        reason: spec.non_synthesizable_reason ?? `Chave da matriz ${spec.matrix_id} é não sintetizável (AUTO-14).`,
+        reason: `${spec.non_synthesizable_reason ?? `Chave da matriz ${spec.matrix_id} é não sintetizável (AUTO-14).`}${scopeRejectionNote}`,
       });
       continue;
     }
@@ -814,8 +1151,8 @@ export function resolveRequiredCellsByKey(params: {
       params.orchestrationPolicy === 'SYNTHETIC_ISOLATED'
         ? 'Execução em modo SINTÉTICO isolado solicitado explicitamente pelo usuário (sem acesso externo).'
         : spec.dataset_priority.length > 0
-          ? `Lacuna real na chave ${spec.spec_key} após consulta às fontes prioritárias (${spec.dataset_priority.join(', ')}); fallback sintético admissível aplicado exclusivamente à lacuna.`
-          : `Sem API pública aberta cadastrada para ${spec.variable_id}; fallback sintético admissível aplicado exclusivamente à lacuna.`;
+          ? `Lacuna real na chave ${specKey} após verificação das fontes prioritárias (${spec.dataset_priority.join(', ')})${scopeRejectionNote}; fallback sintético admissível aplicado exclusivamente à lacuna.`
+          : `Sem API pública aberta cadastrada para ${spec.variable_id}${scopeRejectionNote}; fallback sintético admissível aplicado exclusivamente à lacuna.`;
 
     const synthCell = synthesizeCellForSpec({
       spec,
@@ -828,7 +1165,7 @@ export function resolveRequiredCellsByKey(params: {
     if (!synthCell) {
       blockedSpecs.push(spec);
       entries.push({
-        spec_key: spec.spec_key,
+        spec_key: specKey,
         matrix_id: spec.matrix_id,
         variable_id: spec.variable_id,
         bucket: 'Q_BLOCK',
@@ -841,7 +1178,7 @@ export function resolveRequiredCellsByKey(params: {
 
     syntheticCells.push(synthCell);
     entries.push({
-      spec_key: spec.spec_key,
+      spec_key: specKey,
       matrix_id: spec.matrix_id,
       variable_id: spec.variable_id,
       bucket: 'Q_SYNTH',

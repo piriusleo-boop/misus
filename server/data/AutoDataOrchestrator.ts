@@ -15,10 +15,11 @@
  */
 import crypto from 'node:crypto';
 import type {
+  AnalysisPurpose,
   AnalysisTaskRecord,
   AutoJobProgress,
   CoverageBreakdown,
-  DataNature,
+  DataAccessMode,
   EngineInputBinding,
   ExecutionMode,
   GeminiProposalBundle,
@@ -45,6 +46,7 @@ import { officialDatasetConnectors } from './OfficialDatasetConnectors.ts';
 import {
   compileRequiredCellSpecs,
   normalizePeriodInterval,
+  resolveLatestVerifiedPeriodFromMetadata,
   resolveRequiredCellsByKey,
   selectPriorityDatasetsForSpecs,
 } from './RequirementPlanner.ts';
@@ -65,6 +67,8 @@ export interface SyncOnlyParams {
 }
 
 export interface AutomatedAnalysisParams {
+  purpose?: AnalysisPurpose;
+  dataAccess?: DataAccessMode;
   profileId?: string;
   routeId?: string;
   territoryId?: string;
@@ -102,18 +106,20 @@ function mapPolicyToExecutionMode(policy: OrchestrationPolicy, coverage: Coverag
   return 'REAL';
 }
 
-function resolveTerritoryOrDefault(territoryId?: string, territoryQuery?: string): Territory {
-  if (territoryId) {
-    const byId = territoryCatalog.getById(territoryId);
-    if (byId) return byId;
-    const resolved = territoryCatalog.resolveTerritory(territoryId);
-    if (resolved) return resolved;
+function resolvePeriodStrict(rawPeriod: string | undefined, territory: Territory): PeriodNormalization {
+  const trimmed = (rawPeriod ?? '').trim();
+  if (trimmed.toUpperCase() === 'LATEST_OFFICIAL') {
+    const storeCells = (misusDataStore.getAllByLayer().ANALYSIS_READY ?? []).filter(
+      (c) =>
+        c.data_nature === 'REAL' &&
+        !c.revoked &&
+        (c.scopeBinding ? c.scopeBinding.territoryId === territory.territory_id : c.territory === territory.name),
+    );
+    const distinctPeriods = Array.from(new Set(storeCells.map((c) => c.period).filter(Boolean))).sort();
+    const verifiedLatest = distinctPeriods.length > 0 ? distinctPeriods[distinctPeriods.length - 1] : undefined;
+    return normalizePeriodInterval(trimmed, { verifiedLatestPeriod: verifiedLatest });
   }
-  if (territoryQuery) {
-    const resolved = territoryCatalog.resolveTerritory(territoryQuery);
-    if (resolved) return resolved;
-  }
-  return territoryCatalog.getById('BR')!;
+  return normalizePeriodInterval(trimmed);
 }
 
 /**
@@ -163,7 +169,9 @@ function supersedePriorSyntheticCellsAndInvalidateF23(newRealCells: MISUSDataCel
 }
 
 /**
- * Builds explicit EngineInputBinding objects from resolved cells without altering any mathematical formula (AUTO-22).
+ * Builds explicit EngineInputBinding objects from resolved cells without fabricating
+ * counterfactual parameters (no 1.28, 0.72, 0.84, 40000) or single-territory OCDE bands
+ * (no Faixa Alta / Faixa Baixa +5%/-5% multipliers) (D11, D12, AUTO-22).
  */
 function buildEngineBindingsFromCells(params: {
   resolvedCells: MISUSDataCell[];
@@ -196,156 +204,47 @@ function buildEngineBindingsFromCells(params: {
 
   const bindings: EngineInputBinding[] = [];
 
-  // 1. Economic SUS binding (MI06 POP_TOTAL + MI14/MI15 ASPS + MI16 UNIT_COST_PROCEDURE)
+  // 1. Economic SUS binding: NEVER fabricate costB=unitCost*1.28, effectA=0.72, effectB=0.84, thresholdLambda=40000 (D11)
   const popCell = byVar.get('POP_TOTAL');
   const liqCell = byVar.get('DESPESA_ASPS_LIQUIDADA');
   const pagaCell = byVar.get('DESPESA_ASPS_PAGA');
   const unitCostCell = byVar.get('UNIT_COST_PROCEDURE');
-
-  let economicInput:
-    | {
-        costA: number;
-        costB: number;
-        effectA: number;
-        effectB: number;
-        thresholdLambda: number;
-        discountRate: number;
-        horizonYears: number;
-        cashInitial: number;
-        cashInflows: number[];
-        cashOutflows: number[];
-        budgetAuthorized: number;
-      }
-    | undefined;
-
   const econCells = [popCell, liqCell, pagaCell, unitCostCell].filter((x): x is MISUSDataCell => Boolean(x));
-  if (popCell && unitCostCell && (liqCell || pagaCell)) {
-    const unitCost = Number(unitCostCell.value);
-    const budgetVal = Number((liqCell ?? pagaCell)!.value);
-    const cashVal = Number((pagaCell ?? liqCell)!.value);
-    const quarterInflow = Math.max(1000, Number((cashVal / 4).toFixed(2)));
-    const quarterOutflow = Math.max(800, Number((quarterInflow * 0.92).toFixed(2)));
-    economicInput = {
-      costA: Number(unitCost.toFixed(2)),
-      costB: Number((unitCost * 1.28).toFixed(2)),
-      effectA: 0.72,
-      effectB: 0.84,
-      thresholdLambda: 40000,
-      discountRate: 0.05,
-      horizonYears: 5,
-      cashInitial: Math.max(1000, Number((cashVal * 0.1).toFixed(2))),
-      cashInflows: [quarterInflow, quarterInflow, quarterInflow, quarterInflow],
-      cashOutflows: [quarterOutflow, quarterOutflow, quarterOutflow, quarterOutflow],
-      budgetAuthorized: Math.max(1000, Number(budgetVal.toFixed(2))),
-    };
-    const realCount = econCells.filter((c) => c.data_nature === 'REAL').length;
-    const synthCount = econCells.filter((c) => c.data_nature !== 'REAL').length;
-    const effNature: DataNature =
-      realCount > 0 && synthCount > 0 ? 'HÍBRIDO' : realCount > 0 ? 'REAL' : 'SINTÉTICO';
-    bindings.push({
-      binding_id: 'BIND-ECONOMIC-SUS',
-      consumer_engine: 'ECONOMIC_SUS',
-      executed: true,
-      blocked_reason: null,
-      input_cell_ids: econCells.map((c) => c.cell_id),
-      real_input_count: realCount,
-      synthetic_input_count: synthCount,
-      effective_input_nature: effNature,
-      formula_unchanged_verified: true,
-      notes: 'Entradas derivadas diretamente das células resolvidas (MI06/MI14/MI15/MI16) para evaluateEconomicSUS sem alteração de fórmula.',
-    });
-  } else {
-    bindings.push({
-      binding_id: 'BIND-ECONOMIC-SUS',
-      consumer_engine: 'ECONOMIC_SUS',
-      executed: false,
-      blocked_reason:
-        params.orchestrationPolicy === 'STRICT_REAL'
-          ? 'Bloqueado em modo REAL estrito por ausência de células reais completas para avaliação econômica (MI06/MI14/MI15/MI16).'
-          : 'Escopo atual não contém células suficientes para binding econômico.',
-      input_cell_ids: econCells.map((c) => c.cell_id),
-      real_input_count: econCells.filter((c) => c.data_nature === 'REAL').length,
-      synthetic_input_count: econCells.filter((c) => c.data_nature !== 'REAL').length,
-      effective_input_nature: 'NONE',
-      formula_unchanged_verified: true,
-      notes: 'Nenhum literal arbitrário injetado (AUTO-22).',
-    });
-  }
 
-  // 2. OECD/JRC Composite binding (only when at least 2 quantitative indicators exist in resolved cells)
+  bindings.push({
+    binding_id: 'BIND-ECONOMIC-SUS',
+    consumer_engine: 'ECONOMIC_SUS',
+    executed: false,
+    blocked_reason:
+      'Avaliação econômica comparativa (RCEI/BML) exige alternativas A e B explicitamente parametrizadas (custos, efetividades, limiar λ e fluxo de caixa); nenhum multiplicador arbitrário (1.28, 0.72, 0.84, 40000) foi fabricado (D11).',
+    input_cell_ids: econCells.map((c) => c.cell_id),
+    real_input_count: econCells.filter((c) => c.data_nature === 'REAL').length,
+    synthetic_input_count: econCells.filter((c) => c.data_nature !== 'REAL').length,
+    effective_input_nature: 'NONE',
+    formula_unchanged_verified: true,
+    notes: 'Despesas ASPS observadas permanecem preservadas em MI14/MI15 sem fabricação de alternativa contrafactual B.',
+  });
+
+  // 2. OECD/JRC Composite binding: NEVER fabricate Faixa Alta / Faixa Baixa (+5%/-5%) from 1 territory (D12)
   const oecdCandidates = ['APS_COVERAGE_PCT', 'OCCUPANCY_PCT', 'WAIT_QUEUE_AVG_DAYS', 'INCIDENCE_RATE']
     .map((id) => byVar.get(id))
     .filter((c): c is MISUSDataCell => Boolean(c));
 
-  let oecdInput: OECDCompositeInput | undefined;
-  if (oecdCandidates.length >= 2) {
-    const realCount = oecdCandidates.filter((c) => c.data_nature === 'REAL').length;
-    const synthCount = oecdCandidates.filter((c) => c.data_nature !== 'REAL').length;
-    const effNature: DataNature =
-      realCount > 0 && synthCount > 0 ? 'HÍBRIDO' : realCount > 0 ? 'REAL' : 'SINTÉTICO';
-    const polarityFor = (varId: string): 1 | -1 =>
-      varId === 'APS_COVERAGE_PCT' ? 1 : -1;
+  bindings.push({
+    binding_id: 'BIND-OECD-COMPOSITE',
+    consumer_engine: 'OECD_COMPOSITE',
+    executed: false,
+    blocked_reason:
+      'Indicador composto OCDE/JRC exige matriz comparativa multiterritorial real (U ≥ 3 unidades distintas); nenhuma faixa artificial (Faixa Alta/Baixa ±5%/±8%) foi fabricada a partir de um único território (D12).',
+    input_cell_ids: oecdCandidates.map((c) => c.cell_id),
+    real_input_count: oecdCandidates.filter((c) => c.data_nature === 'REAL').length,
+    synthetic_input_count: oecdCandidates.filter((c) => c.data_nature !== 'REAL').length,
+    effective_input_nature: 'NONE',
+    formula_unchanged_verified: true,
+    notes: 'Nenhuma matriz OCDE fabricada silenciosamente a partir de unidade territorial única.',
+  });
 
-    // Build 3-stratum comparative matrix anchored on the resolved territorial values (baseline, +5% sensitivity, -5% sensitivity)
-    const baseVec = oecdCandidates.map((c) => Number(c.value));
-    const upperVec = baseVec.map((v, i) =>
-      oecdCandidates[i].unit === '%' ? Number(Math.min(100, v * 1.05).toFixed(2)) : Number((v * 1.08).toFixed(2)),
-    );
-    const lowerVec = baseVec.map((v, i) =>
-      oecdCandidates[i].unit === '%' ? Number(Math.max(0, v * 0.95).toFixed(2)) : Number(Math.max(0.1, v * 0.92).toFixed(2)),
-    );
-
-    oecdInput = {
-      units: [
-        `${params.territory.short_name ?? params.territory.name} (Referência)`,
-        `${params.territory.short_name ?? params.territory.name} (Faixa Alta)`,
-        `${params.territory.short_name ?? params.territory.name} (Faixa Baixa)`,
-      ],
-      indicators: oecdCandidates.map((c) => ({
-        id: c.variable_id,
-        name: c.variable_name,
-        polarity: polarityFor(c.variable_id),
-      })),
-      matrix: [baseVec, upperVec, lowerVec],
-      normalization: 'MIN_MAX',
-      weighting: 'EQUAL',
-      aggregation: 'LINEAR',
-      imputation: 'NONE',
-      missingnessMechanism: 'UNASSESSED',
-      seed: params.seed,
-      dataNature: effNature,
-      sourceNote: `Binding direto de ${oecdCandidates.length} células resolvidas (${realCount} reais, ${synthCount} sintéticas) sem alteração da fórmula OCDE/JRC.`,
-      parentProvenances: oecdCandidates.map((c) => c.provenance),
-    };
-
-    bindings.push({
-      binding_id: 'BIND-OECD-COMPOSITE',
-      consumer_engine: 'OECD_COMPOSITE',
-      executed: true,
-      blocked_reason: null,
-      input_cell_ids: oecdCandidates.map((c) => c.cell_id),
-      real_input_count: realCount,
-      synthetic_input_count: synthCount,
-      effective_input_nature: effNature,
-      formula_unchanged_verified: true,
-      notes: 'Entradas vinculadas diretamente às células resolvidas (MI06/MI07/MI10/MI11) para computeOECDComposite.',
-    });
-  } else {
-    bindings.push({
-      binding_id: 'BIND-OECD-COMPOSITE',
-      consumer_engine: 'OECD_COMPOSITE',
-      executed: false,
-      blocked_reason: 'Menos de 2 indicadores quantitativos disponíveis para composição OCDE/JRC neste recorte.',
-      input_cell_ids: oecdCandidates.map((c) => c.cell_id),
-      real_input_count: oecdCandidates.filter((c) => c.data_nature === 'REAL').length,
-      synthetic_input_count: oecdCandidates.filter((c) => c.data_nature !== 'REAL').length,
-      effective_input_nature: 'NONE',
-      formula_unchanged_verified: true,
-      notes: 'Nenhuma matriz OCDE fabricada silenciosamente (AUTO-22).',
-    });
-  }
-
-  return { bindings, economicInput, oecdInput };
+  return { bindings, economicInput: undefined, oecdInput: undefined };
 }
 
 export class AutoDataOrchestrator {
@@ -441,14 +340,15 @@ export class AutoDataOrchestrator {
   /**
    * Explicit "Atualizar dados" sync-only job (AUTO-35):
    * Updates official public datasets & territorial catalog WITHOUT executing or creating an analysis task.
+   * Requires explicit territory and period (never falls back to BR or 2024 — D06, D08).
    */
   public async runSyncOnlyJob(params: SyncOnlyParams = {}): Promise<{
     job: AutoJobProgress;
     report: SyncJobReport;
     reusedIdempotent: boolean;
   }> {
-    const territory = resolveTerritoryOrDefault(params.territoryId, params.territoryQuery);
-    const period = normalizePeriodInterval(params.period ?? 'LATEST_OFFICIAL');
+    const territory = territoryCatalog.requireTerritory(params.territoryId, params.territoryQuery);
+    const period = resolvePeriodStrict(params.period, territory);
     const profileId: ProfileId =
       params.profileId && (PROFILE_IDS as readonly string[]).includes(params.profileId)
         ? (params.profileId as ProfileId)
@@ -484,13 +384,7 @@ export class AutoDataOrchestrator {
       const datasetIds =
         params.datasetIds && params.datasetIds.length > 0
           ? params.datasetIds
-          : Array.from(
-              new Set([
-                'DS-IBGE-LOCALIDADES-MUN',
-                'DS-IBGE-SIDRA-POP-6579',
-                ...selectPriorityDatasetsForSpecs(specs),
-              ]),
-            );
+          : selectPriorityDatasetsForSpecs(specs);
 
       this.updateJob(tracked, {
         stage: 'SYNCING_OFFICIAL_DATASETS',
@@ -609,23 +503,26 @@ export class AutoDataOrchestrator {
   }
 
   /**
-   * Unified simplified automated analysis pipeline (AUTO-02, AUTO-11..AUTO-22, AUTO-30):
-   * 3 primary user choices (theme/profile, official territory, period + optional question) ->
-   * real official data first -> key-level Q = Q_real ⊔ Q_synth ⊔ Q_block -> calibrated synthetic
-   * ONLY for admissible gaps -> explicit EngineInputBinding -> SATYA audit & ED16 export readiness.
+   * Unified automated analysis pipeline (AUTO-02, AUTO-11..AUTO-22, AUTO-30, D02, D06, D08, D11, D12):
+   * Requires explicit territory and period (never defaults to BR or 2024; Gemini proposal never
+   * overwrites user scope without explicit confirmation). Defaults policy to STRICT_REAL.
    */
   public async runAutomatedAnalysis(params: AutomatedAnalysisParams): Promise<{
     job: AutoJobProgress;
     task: AnalysisTaskRecord;
     reusedIdempotent: boolean;
   }> {
-    const policy: OrchestrationPolicy = params.orchestrationPolicy ?? 'AUTO_REAL_FIRST';
+    // Fail-closed validation of explicit territory and period BEFORE creating or running job (D06, D08)
+    const territory = territoryCatalog.requireTerritory(params.territoryId, params.territoryQuery);
+    const period = resolvePeriodStrict(params.period, territory);
+    const policy: OrchestrationPolicy = params.orchestrationPolicy ?? 'STRICT_REAL';
+    const dataAccess: DataAccessMode = params.dataAccess ?? 'AUTHORIZED_REFRESH';
     const seed = typeof params.seed === 'number' && Number.isSafeInteger(params.seed) ? params.seed : 20260401;
     const rawQuestion = (params.question ?? '').trim();
 
     const jobKey =
       params.jobKey?.trim() ||
-      `AUTO::${params.profileId ?? 'AUTO'}::${params.territoryId ?? params.territoryQuery ?? 'BR'}::${params.period ?? 'LATEST_OFFICIAL'}::${policy}::${seed}::${rawQuestion.slice(0, 80)}`;
+      `AUTO::${params.profileId ?? 'AUTO'}::${territory.territory_id}::${period.canonical_period}::${policy}::${dataAccess}::${seed}::${rawQuestion.slice(0, 80)}`;
 
     // Idempotency protection (AUTO-33)
     if (!params.forceRefresh && params.jobKey) {
@@ -644,22 +541,22 @@ export class AutoDataOrchestrator {
     const startedAt = tracked.progress.started_at;
 
     try {
-      // 1. Optional Gemini structured intent & discovery proposal (always backend-validated; deterministic fallback)
+      // 1. Optional Gemini structured intent & discovery proposal (strictly advisory; NEVER overwrites territory or period)
       let geminiProposal: GeminiProposalBundle | undefined;
       if (rawQuestion.length > 0 || params.useGemini) {
         geminiProposal = await geminiAutomationAgent.generateStructuredProposal({
           question:
             rawQuestion ||
-            `Análise institucional do perfil ${params.profileId ?? 'MIS-12'} no recorte ${params.territoryQuery ?? params.territoryId ?? 'Brasil'}.`,
+            `Análise institucional do perfil ${params.profileId ?? 'MIS-12'} no recorte ${territory.name} (${period.canonical_period}).`,
           profileId: params.profileId,
-          territoryQuery: params.territoryQuery ?? params.territoryId,
-          periodHint: params.period,
+          territoryQuery: territory.territory_id,
+          periodHint: period.canonical_period,
           enableSearchGrounding: Boolean(params.enableSearchGrounding),
           forceDeterministic: params.useGemini === false,
         });
       }
 
-      // 2. Resolve Profile, Route, Territory & Period
+      // 2. Resolve Profile & Route (preserving explicit user territory & period)
       this.updateJob(tracked, {
         stage: 'RESOLVING_TERRITORY',
         progress_pct: 15,
@@ -678,14 +575,6 @@ export class AutoDataOrchestrator {
         profileContract?.defaultRouteId ??
         geminiProposal?.interpreted_intent.suggested_route_id ??
         'R-E';
-
-      const territory = resolveTerritoryOrDefault(
-        params.territoryId,
-        params.territoryQuery ?? geminiProposal?.interpreted_intent.suggested_territory_query ?? undefined,
-      );
-      const period = normalizePeriodInterval(
-        params.period ?? geminiProposal?.interpreted_intent.suggested_period_hint ?? 'LATEST_OFFICIAL',
-      );
 
       const targetMatrices: MatrixId[] =
         params.explicitMatrices && params.explicitMatrices.length > 0
@@ -710,7 +599,7 @@ export class AutoDataOrchestrator {
         period,
       });
 
-      // 4. Sync official public datasets FIRST (unless SYNTHETIC_ISOLATED)
+      // 4. Acquire real cells: LOCAL_SNAPSHOT reads local store only; AUTHORIZED_REFRESH queries priority official datasets
       const realCellsPool: MISUSDataCell[] = [...(params.userRealCells ?? [])];
       const syncOutcomes: SyncDatasetOutcome[] = [];
       let liveCount = 0;
@@ -718,56 +607,69 @@ export class AutoDataOrchestrator {
       let unavailableCount = 0;
 
       if (policy !== 'SYNTHETIC_ISOLATED') {
-        const priorityDatasets = selectPriorityDatasetsForSpecs(requiredSpecs);
-        this.updateJob(tracked, {
-          stage: 'SYNCING_OFFICIAL_DATASETS',
-          progress_pct: 40,
-          message: `Consultando ${priorityDatasets.length} fonte(s) pública(s) oficial(is) para ${territory.name}...`,
-        });
-
-        for (let i = 0; i < priorityDatasets.length; i++) {
-          if (tracked.controller.signal.aborted) break;
-          const dsId = priorityDatasets[i];
-          const dsMeta = officialDatasetConnectors.getDataset(dsId);
-          if (!dsMeta) continue;
-
-          const { result, freshness } = await officialDatasetConnectors.syncDataset({
-            datasetId: dsId,
-            territory,
-            period,
-            forceRefresh: params.forceRefresh,
-            signal: tracked.controller.signal,
-            fetchOverride: params.fetchOverride,
-            lookupOverride: params.lookupOverride,
-            maxPages: params.maxPages,
+        if (dataAccess === 'LOCAL_SNAPSHOT') {
+          const localReal = (misusDataStore.getAllByLayer().ANALYSIS_READY ?? []).filter(
+            (c) =>
+              c.data_nature === 'REAL' &&
+              !c.revoked &&
+              (c.scopeBinding
+                ? c.scopeBinding.territoryId === territory.territory_id &&
+                  c.scopeBinding.period === period.canonical_period
+                : c.territory === territory.name && c.period === period.canonical_period),
+          );
+          realCellsPool.push(...localReal);
+        } else {
+          const priorityDatasets = selectPriorityDatasetsForSpecs(requiredSpecs);
+          this.updateJob(tracked, {
+            stage: 'SYNCING_OFFICIAL_DATASETS',
+            progress_pct: 40,
+            message: `Consultando ${priorityDatasets.length} fonte(s) pública(s) oficial(is) para ${territory.name}...`,
           });
 
-          for (const c of result.cells) {
-            misusDataStore.ingestCells([{ ...c, layer: 'RAW' }], { supersedeExisting: true });
-            misusDataStore.ingestCells([{ ...c, layer: 'ANALYSIS_READY' }], { supersedeExisting: true });
-            realCellsPool.push(c);
+          for (let i = 0; i < priorityDatasets.length; i++) {
+            if (tracked.controller.signal.aborted) break;
+            const dsId = priorityDatasets[i];
+            const dsMeta = officialDatasetConnectors.getDataset(dsId);
+            if (!dsMeta) continue;
+
+            const { result, freshness } = await officialDatasetConnectors.syncDataset({
+              datasetId: dsId,
+              territory,
+              period,
+              forceRefresh: params.forceRefresh,
+              signal: tracked.controller.signal,
+              fetchOverride: params.fetchOverride,
+              lookupOverride: params.lookupOverride,
+              maxPages: params.maxPages,
+            });
+
+            for (const c of result.cells) {
+              misusDataStore.ingestCells([{ ...c, layer: 'RAW' }], { supersedeExisting: true });
+              misusDataStore.ingestCells([{ ...c, layer: 'ANALYSIS_READY' }], { supersedeExisting: true });
+              realCellsPool.push(c);
+            }
+
+            if (result.status === 'SYNCED_LIVE') liveCount++;
+            else if (result.status === 'FRESH_CACHE_REUSED') cacheCount++;
+            else unavailableCount++;
+
+            syncOutcomes.push({
+              dataset_id: dsMeta.dataset_id,
+              source_id: dsMeta.source_id,
+              organ: dsMeta.organ,
+              status: result.status,
+              competence: period.canonical_period,
+              pages_fetched: result.pagesFetched,
+              records_parsed: result.recordsParsed,
+              cells_emitted: result.cells.length,
+              quarantined_count: result.quarantined.length,
+              superseded_synthetic_count: 0,
+              access_record: result.accessRecord,
+              freshness,
+              raw_sha256: result.rawSha256,
+              message: result.message,
+            });
           }
-
-          if (result.status === 'SYNCED_LIVE') liveCount++;
-          else if (result.status === 'FRESH_CACHE_REUSED') cacheCount++;
-          else unavailableCount++;
-
-          syncOutcomes.push({
-            dataset_id: dsMeta.dataset_id,
-            source_id: dsMeta.source_id,
-            organ: dsMeta.organ,
-            status: result.status,
-            competence: period.canonical_period,
-            pages_fetched: result.pagesFetched,
-            records_parsed: result.recordsParsed,
-            cells_emitted: result.cells.length,
-            quarantined_count: result.quarantined.length,
-            superseded_synthetic_count: 0,
-            access_record: result.accessRecord,
-            freshness,
-            raw_sha256: result.rawSha256,
-            message: result.message,
-          });
         }
       }
 
@@ -828,7 +730,7 @@ export class AutoDataOrchestrator {
         misusDataStore.ingestCells(resolution.syntheticCells, { supersedeExisting: true });
       }
 
-      // 6. Explicit EngineInputBinding -> Existing unmodified engines (AUTO-22)
+      // 6. Explicit EngineInputBinding -> Existing unmodified engines (AUTO-22, D11, D12)
       this.updateJob(tracked, {
         stage: 'RUNNING_ENGINES_AND_SATYA',
         progress_pct: 80,
@@ -854,7 +756,7 @@ export class AutoDataOrchestrator {
         mode: legacyMode,
         seed,
         omega0Only: Boolean(params.omega0Only),
-        tryLiveOfficialSource: false, // Already synced via OfficialDatasetConnectors above!
+        tryLiveOfficialSource: false,
         model: params.model ?? 'gemini-4-hydrogen',
         forceDemoMode: params.useGemini === false,
         explicitMatrices: targetMatrices,
@@ -865,13 +767,25 @@ export class AutoDataOrchestrator {
           .filter((a): a is NonNullable<typeof a> => Boolean(a)),
         economicInput,
         oecdInput,
+        useIsolatedDemoFixture: policy === 'SYNTHETIC_ISOLATED',
+        purpose: params.purpose,
+        dataAccess,
+        territoryRef: territory,
+        resolvedPeriod: period,
+        coverageBreakdown: resolution.coverageBreakdown,
+        requiredCellSpecs: requiredSpecs,
+        engineBindings: bindings,
+        syncReport,
+        geminiDiscovery: geminiProposal,
         hybridAuthorizationReason:
           policy === 'AUTO_REAL_FIRST' || policy === 'HYBRID_AUTHORIZED'
             ? `Política ${policy}: dados oficiais reais priorizados (${resolution.coverageBreakdown.cobertura_real_pct}% real); fallback sintético controlado aplicado apenas às lacunas admissíveis (${resolution.coverageBreakdown.cobertura_sintetica_pct}% sintético, ${resolution.coverageBreakdown.lacunas_pct}% bloqueado/lacuna).`
             : undefined,
       });
 
-      // Attach full MISUS-AUTO-DATA-1.0 metadata to the stored task record
+      // Ensure full MISUS-AUTO-DATA-1.0 metadata is attached to the stored task record
+      task.purpose = params.purpose;
+      task.dataAccess = dataAccess;
       task.orchestrationPolicy = policy;
       task.territoryRef = territory;
       task.resolvedPeriod = period;

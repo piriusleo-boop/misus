@@ -244,15 +244,23 @@ export function validateAndSanitizeLlmProposal(
       ? raw.suggested_period_hint.trim()
       : baseline.suggested_period_hint;
 
-  const resolvedTerritory =
-    (territoryQuery ? territoryCatalog.resolveTerritory(territoryQuery) : null) ??
-    territoryCatalog.getById('BR')!;
-  const resolvedPeriod = normalizePeriodInterval(periodHint ?? 'LATEST_OFFICIAL');
-  const compiledSpecs = compileRequiredCellSpecs({
-    targetMatrices: suggestedMatrices,
-    territory: resolvedTerritory,
-    period: resolvedPeriod,
-  });
+  const resolvedTerritory = territoryQuery ? territoryCatalog.resolveTerritory(territoryQuery) : null;
+  let resolvedPeriod: ReturnType<typeof normalizePeriodInterval> | null = null;
+  if (periodHint) {
+    try {
+      resolvedPeriod = normalizePeriodInterval(periodHint);
+    } catch {
+      resolvedPeriod = null;
+    }
+  }
+  const compiledSpecs =
+    resolvedTerritory && resolvedPeriod
+      ? compileRequiredCellSpecs({
+          targetMatrices: suggestedMatrices,
+          territory: resolvedTerritory,
+          period: resolvedPeriod,
+        })
+      : [];
 
   // Validate source_candidates strictly against SSRF allowlist (AUTO-36)
   const rawSources = Array.isArray(raw.source_candidates) ? raw.source_candidates : [];
@@ -428,19 +436,27 @@ export function executeAllowlistedAgentTool(
       };
     }
     case 'getDataRequirements': {
-      const profileId = typeof args.profileId === 'string' && VALID_PROFILE_SET.has(args.profileId)
-        ? (args.profileId as ProfileId)
-        : 'MIS-12';
-      const territory =
-        (typeof args.territoryQuery === 'string' ? territoryCatalog.resolveTerritory(args.territoryQuery) : null) ??
-        territoryCatalog.getById('BR')!;
-      const period = normalizePeriodInterval(typeof args.period === 'string' ? args.period : 'LATEST_OFFICIAL');
-      const contract = getProfileContract(profileId);
-      const matrices: MatrixId[] = contract
-        ? Array.from(new Set<MatrixId>(['MI01', ...contract.primaryMatrices, 'MI20']))
-        : ['MI01', 'MI06', 'MI09', 'MI14', 'MI20'];
-      const specs = compileRequiredCellSpecs({ targetMatrices: matrices, territory, period });
-      return { ok: true, result: specs };
+      try {
+        const profileId = typeof args.profileId === 'string' && VALID_PROFILE_SET.has(args.profileId)
+          ? (args.profileId as ProfileId)
+          : 'MIS-12';
+        const territory = territoryCatalog.requireTerritory(
+          typeof args.territoryId === 'string' ? args.territoryId : undefined,
+          typeof args.territoryQuery === 'string' ? args.territoryQuery : undefined,
+        );
+        const period = normalizePeriodInterval(typeof args.period === 'string' ? args.period : '');
+        const contract = getProfileContract(profileId);
+        const matrices: MatrixId[] = contract
+          ? Array.from(new Set<MatrixId>(['MI01', ...contract.primaryMatrices, 'MI20']))
+          : ['MI01', 'MI06', 'MI09', 'MI14', 'MI20'];
+        const specs = compileRequiredCellSpecs({ targetMatrices: matrices, territory, period });
+        return { ok: true, result: specs };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          result: { error: err instanceof Error ? err.message : String(err) },
+        };
+      }
     }
     case 'getDatasetMetadata': {
       const dsId = typeof args.datasetId === 'string' ? args.datasetId : '';
