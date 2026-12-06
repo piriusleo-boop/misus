@@ -7,14 +7,18 @@ import type {
   AccessRecord,
   AnalysisTaskRecord,
   CorpusReadReport,
+  CrossAuditDossierReport,
   DataLayer,
+  FinalAcceptanceReport,
+  FullVerificationSuiteReport,
   MISUSDataCell,
   OECDCompositeInput,
   OECDCompositeResult,
   RuleEntry,
   ScenarioEvaluationResult,
+  ScientificMethodCatalogSummary,
   TokenBudgetState,
-  UnitTestResult,
+  TokenCheckpoint,
 } from '../../shared/contracts/misus.ts';
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
@@ -92,7 +96,13 @@ export const misusApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  evaluateScenarios: (body: { lambdaThreshold: number; omega0Only: boolean; dataNature: string; seed: number }) =>
+  evaluateScenarios: (body: {
+    lambdaThreshold: number;
+    omega0Only: boolean;
+    dataNature: string;
+    seed: number;
+    useIsolatedDemoFixture?: boolean;
+  }) =>
     requestJson<{ plans: ScenarioEvaluationResult[] }>('/api/scenarios/evaluate', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -134,20 +144,54 @@ export const misusApi = {
       method: 'POST',
       body: JSON.stringify({ rootId, reason }),
     }),
+  getMethodCatalog: () => requestJson<ScientificMethodCatalogSummary>('/api/methods/catalog'),
+  getSecurityStatus: () => requestJson<Record<string, unknown>>('/api/security/status'),
   getUsage: () => requestJson<TokenBudgetState>('/api/usage'),
+  getUsageCheckpoints: () =>
+    requestJson<{ total: number; truncated: boolean; checkpoints: TokenCheckpoint[] }>('/api/usage/checkpoints'),
   updateUsagePolicy: (body: Record<string, unknown>) =>
     requestJson<{ usage: TokenBudgetState; freshnessMaxAgeDays: number }>('/api/usage/policy', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   runTests: () =>
-    requestJson<{
-      total: number;
-      passed: number;
-      failed: number;
-      executedAt: string;
-      results: UnitTestResult[];
-    }>('/api/tests/run', { method: 'POST' }),
+    requestJson<FullVerificationSuiteReport>('/api/tests/run', { method: 'POST' }),
+  getCrossAuditStatus: () =>
+    requestJson<{ executed: boolean; report: CrossAuditDossierReport | null }>('/api/audit/cross'),
+  runCrossAudit: () =>
+    requestJson<CrossAuditDossierReport>('/api/audit/cross/run', { method: 'POST' }),
+  fetchCrossAuditExport: async (format: 'markdown' | 'json'): Promise<string> => {
+    const resp = await fetch(`/api/audit/cross/export?format=${format}`);
+    if (!resp.ok) {
+      const text = await resp.text();
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed?.error) throw new Error(parsed.error);
+      } catch (e) {
+        if (e instanceof Error && e.message && !e.message.includes('JSON')) throw e;
+      }
+      throw new Error(`Erro ao exportar auditoria cruzada (${resp.status})`);
+    }
+    return resp.text();
+  },
+  getClosureStatus: () =>
+    requestJson<{ executed: boolean; report: FinalAcceptanceReport | null }>('/api/audit/closure'),
+  runAcceptanceClosure: () =>
+    requestJson<FinalAcceptanceReport>('/api/audit/closure/run', { method: 'POST' }),
+  fetchClosureExport: async (format: 'markdown' | 'json'): Promise<string> => {
+    const resp = await fetch(`/api/audit/closure/export?format=${format}`);
+    if (!resp.ok) {
+      const text = await resp.text();
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed?.error) throw new Error(parsed.error);
+      } catch (e) {
+        if (e instanceof Error && e.message && !e.message.includes('JSON')) throw e;
+      }
+      throw new Error(`Erro ao exportar termo P20 (${resp.status})`);
+    }
+    return resp.text();
+  },
   fetchReportText: async (taskId: string, format: 'markdown' | 'csv' | 'json' | 'html'): Promise<string> => {
     const resp = await fetch(`/api/reports/${encodeURIComponent(taskId)}?format=${format}`);
     if (!resp.ok) {

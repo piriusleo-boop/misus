@@ -1251,8 +1251,28 @@ export interface CorpusReadReport {
   note: string;
 }
 
+export type TokenLimitOrigin = 'LOCAL_APP_OPERATIONAL_CAP' | 'VERIFIED_VENDOR_AND_LOCAL_CAP';
+
+export interface VendorLimitsRecord {
+  verified: boolean;
+  source: string | null;
+  verifiedAt: string | null;
+  Cmax: number | null;
+  Imax: number | null;
+  Omax: number | null;
+  rpmLimit: number | null;
+  tpmLimit: number | null;
+  rpdLimit: number | null;
+  note: string;
+}
+
 export interface TokenBudgetPolicy {
   model: string;
+  /** Explicitly declares whether active ceilings are local operational caps or bounded by verified vendor docs (NC16) */
+  limitOrigin: TokenLimitOrigin;
+  vendorLimits: VendorLimitsRecord;
+  limitDisclaimer: string;
+  /** Effective operational ceilings (local caps or min(local, verifiedVendor) — NEVER fabricated official vendor quotas) */
   Cmax: number;
   Imax: number;
   Omax: number;
@@ -1266,22 +1286,58 @@ export interface TokenBudgetPolicy {
   maxConcurrent: number;
 }
 
+export interface TokenCheckpointChunkHash {
+  chunkIndex: number;
+  charLength: number;
+  byteLength: number;
+  tokenEstimate: number;
+  sha256: string;
+}
+
 export interface TokenCheckpoint {
   checkpointId: string;
   taskId: string;
+  operation: string;
+  model: string;
   timestamp: string;
-  reason: 'BUDGET_EXCEEDED' | 'HTTP_429' | 'TIMEOUT' | 'TRUNCATED_OUTPUT' | 'MANUAL_PAUSE';
+  reason: 'BUDGET_EXCEEDED' | 'HTTP_429' | 'TIMEOUT' | 'TRUNCATED_OUTPUT' | 'MANUAL_PAUSE' | 'POST_GENERATION_AUDIT_REJECTED';
   completedChunks: number;
   totalChunks: number;
+  /** Full 64-char SHA-256 of the actual last chunk artifact (NC16 — never truncated or derived only from taskId) */
   lastChunkHash: string;
+  /** Full 64-char SHA-256 of the complete sanitized input artifact */
+  inputArtifactSha256: string;
+  /** Full 64-char SHA-256 of partial/fallback output artifact when present */
+  outputArtifactSha256: string | null;
+  /** Full 64-char canonical SHA-256 of the active TokenBudgetPolicy snapshot */
+  policySha256: string;
+  /** Per-chunk SHA-256 inventory for deterministic resumption */
+  chunkHashes: TokenCheckpointChunkHash[];
+  /** Self-verifying canonical SHA-256 over the entire checkpoint payload */
+  checkpointSha256: string;
+  inputTokensObserved: number;
+  outputTokensRequested: number;
+  effectiveBin: number;
+  effectiveBout: number;
   recoverable: boolean;
   message: string;
+}
+
+export interface CheckpointIntegrityReport {
+  checkpointId: string;
+  valid: boolean;
+  recomputedCheckpointSha256: string;
+  recordedCheckpointSha256: string;
+  issues: string[];
 }
 
 export interface TokenBudgetState {
   policy: TokenBudgetPolicy;
   Bin: number;
   Bout: number;
+  vendorLimitsVerified: boolean;
+  limitOrigin: TokenLimitOrigin;
+  honestBudgetNotice: string;
   requestsThisMinute: number;
   tokensThisMinute: number;
   requestsToday: number;
@@ -1290,6 +1346,8 @@ export interface TokenBudgetState {
   totalOutputTokensUsed: number;
   demoModeActive: boolean;
   geminiConfigured: boolean;
+  totalCheckpointsCreated: number;
+  checkpointsTruncated: boolean;
   checkpoints: TokenCheckpoint[];
   usageLog: Array<{
     timestamp: string;
@@ -1862,6 +1920,148 @@ export interface HyperedgeSpec {
   vetoRule: string;
 }
 
+export const HYPEREDGE_IDS = ['H1', 'H2', 'H3', 'H4', 'H5'] as const;
+export type HyperedgeId = (typeof HYPEREDGE_IDS)[number];
+
+export type MetamatrixCellStatus =
+  | 'SELF_TRANSFORM'
+  | 'CONTRACTED'
+  | 'TRANSVERSAL_CONTRACTED'
+  | 'CANDIDATE_NEIGHBORHOOD'
+  | 'FORBIDDEN_UNCONTRACTED';
+
+export interface MetamatrixGridCell {
+  from: MatrixId;
+  to: MatrixId;
+  status: MetamatrixCellStatus;
+  executable: boolean;
+  isDiagonal: boolean;
+  diagonalIsIdentity: false;
+  contractId: string | null;
+  route: string | null;
+  operatorType: InterfaceContract['operatorType'] | 'UNCONTRACTED';
+  reverseExists: boolean;
+  nonSymmetricConfirmed: boolean;
+  description: string;
+}
+
+export interface MetamatrixGrid20x20 {
+  dimension: 20;
+  totalCells: 400;
+  diagonalCount: 20;
+  diagonalIsIdentity: false;
+  contractedCount: number;
+  transversalContractedCount: number;
+  candidateNeighborhoodCount: number;
+  forbiddenUncontractedCount: number;
+  asymmetricContractedPairsCount: number;
+  cells: MetamatrixGridCell[];
+}
+
+export type CompatFactorId =
+  | 'K01_DIRECTED_CONTRACT'
+  | 'K02_KEYS_EXPLICIT'
+  | 'K03_CARDINALITY_VALID'
+  | 'K04_PERIOD_ALIGNED'
+  | 'K05_TERRITORY_ALIGNED'
+  | 'K06_UNIT_COMPATIBLE'
+  | 'K07_UNIVERSE_GRANULARITY'
+  | 'K08_EPISTEMIC_ADMISSIBILITY';
+
+export interface CompatFactorResult {
+  factorId: CompatFactorId;
+  name: string;
+  pass: 0 | 1;
+  applicable: boolean;
+  witness: string;
+}
+
+export interface BridgeWeightEntry {
+  fromKey: string;
+  toKey: string;
+  weight: number;
+}
+
+export interface CompatREvaluationResult {
+  compatValue: 0 | 1;
+  status: OperationalStatus;
+  factors: CompatFactorResult[];
+  failedFactors: CompatFactorId[];
+  pureJoinPairsJ: number;
+  compatibleJoinPairsJr: number;
+  bridgeTableValidated: boolean;
+  blockers: string[];
+}
+
+export interface MetamatrixCrossingResult {
+  fromMatrix: string;
+  toMatrix: string;
+  contractFound: boolean;
+  contract: InterfaceContract | null;
+  gridCell: MetamatrixGridCell | null;
+  symmetryCheck: {
+    isDiagonal: boolean;
+    diagonalIsIdentity: false;
+    reverseContractExists: boolean;
+    nonSymmetricConfirmed: boolean;
+  };
+  hyperedges: HyperedgeSpec[];
+  compatR: CompatREvaluationResult;
+  compatResult: string;
+  status: OperationalStatus;
+  blockers: string[];
+  joinAnalysis: {
+    cardinality: '1:1' | '1:N' | 'N:1' | 'N:N' | 'EMPTY';
+    manyToManyDetected: boolean;
+    outputRowCount: number;
+    unmatchedLeft: number;
+    unmatchedRight: number;
+    status: 'PASS' | 'FAIL';
+    warning: string;
+  };
+}
+
+export interface HyperedgeMatrixInput {
+  keys: string[];
+  period?: string;
+  territory?: string;
+  unit?: string;
+  universe?: string;
+  cells?: MISUSDataCell[];
+  vetoTriggered?: boolean;
+  vetoReason?: string;
+}
+
+export interface HyperedgeEvaluationResult {
+  hyperedgeId: string;
+  name: string;
+  requiredMatrices: MatrixId[];
+  presentMatrices: MatrixId[];
+  missingMatrices: MatrixId[];
+  admissible: boolean;
+  status: OperationalStatus;
+  sharedKeys: string[];
+  sharedKeyCount: number;
+  directedCrossingsChecked: Array<{
+    from: MatrixId;
+    to: MatrixId;
+    compatValue: 0 | 1;
+    status: OperationalStatus;
+    blockers: string[];
+  }>;
+  vetos: string[];
+  blockers: string[];
+  schemaSpec: {
+    inputs: MatrixId[];
+    requiredKeys: string[];
+    method: string;
+    conditions: string[];
+    resultSchema: string[];
+    failureModes: string[];
+    dependencies: string[];
+  };
+}
+
 export interface RouteSpec {
   id: string;
   matrices: string[];
@@ -1896,6 +2096,31 @@ export interface CandidateSource {
   status: 'CANDIDATA — NÃO PACTUADA';
 }
 
+export const AXIOM_IDS = [
+  'AX01',
+  'AX02',
+  'AX03',
+  'AX04',
+  'AX05',
+  'AX06',
+  'AX07',
+  'AX08',
+  'AX09',
+  'AX10',
+  'AX11',
+  'AX12',
+] as const;
+export type AxiomId = (typeof AXIOM_IDS)[number];
+
+export interface AxiomVetoVerdict {
+  axiomId: AxiomId;
+  name: string;
+  passed: boolean;
+  blocking: boolean;
+  reason: string;
+  evidenceField: string;
+}
+
 export interface ScenarioPlanSpec {
   planId: 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G';
   name: string;
@@ -1908,6 +2133,26 @@ export interface ScenarioPlanSpec {
   incrementalCost: number;
   incrementalQaly: number;
   requiresNewResources: boolean;
+  // P13 (§23, §24) — Complete AX01–AX12 & Livro II §16 governance/epistemic fields
+  responsibleAuthority?: string;
+  observableTrigger?: string;
+  horizonLabel?: string;
+  reversibilityPlan?: string;
+  opportunityCostNote?: string;
+  hidesInitialDeficit?: boolean;
+  assumedUnverifiedSlack?: boolean;
+  stratumDeltas?: Array<{ stratum: string; delta: number }>;
+  conflatesBudgetWithCash?: boolean;
+  conflatesSigtapWithCost?: boolean;
+  reliesOnUnverifiedProductivityGain?: boolean;
+  reliesOnUnconfirmedRevenue?: boolean;
+  scientificEvidenceStatus?: 'VERIFIED' | 'ESTIMATED_SYNTHETIC' | 'UNVERIFIED_CLAIM_AS_FACT';
+  revokedUpstream?: boolean;
+  lineageRefs?: string[];
+  claimsAutonomousRelease?: boolean;
+  humanReviewBypassed?: boolean;
+  isIsolatedDemoFixture?: boolean;
+  fixtureId?: string;
 }
 
 export interface ScenarioEvaluationResult {
@@ -1917,6 +2162,18 @@ export interface ScenarioEvaluationResult {
   admissible: boolean;
   paretoEfficient: boolean;
   vetos: string[];
+  /** Complete per-axiom non-compensatory evaluation across all 12 axioms AX01–AX12 (P13) */
+  axiomVerdicts: AxiomVetoVerdict[];
+  failedAxiomIds: AxiomId[];
+  isDemoFixture: boolean;
+  fixtureId: string | null;
+  governanceContract: {
+    responsibleAuthority: string | null;
+    observableTrigger: string | null;
+    horizonLabel: string | null;
+    reversibilityPlan: string | null;
+    opportunityCostNote: string | null;
+  };
   metrics: {
     careFloorDelta: number;
     capacityHoursMargin: number;
@@ -1931,6 +2188,46 @@ export interface ScenarioEvaluationResult {
   epistemicState: EpistemicState;
   operationalStatus: OperationalStatus;
   provenance: ProvenanceRecord;
+}
+
+export interface ScenarioInfeasibilityCertificate {
+  certified: boolean;
+  reason: string;
+  failedAxiomsAcrossAllPlans: AxiomId[];
+  escalationRequired: boolean;
+  humanDecisionMandated: boolean;
+}
+
+export interface ScenarioPortfolioReport {
+  evaluatedAt: string;
+  dataNature: DataNature;
+  omega0Only: boolean;
+  lambdaThreshold: number;
+  plans: ScenarioEvaluationResult[];
+  admissiblePlanIds: string[];
+  paretoFrontierPlanIds: string[];
+  vetoedPlanIds: string[];
+  feasibleSetEmpty: boolean;
+  infeasibilityCertificate: ScenarioInfeasibilityCertificate | null;
+  omega0Comparison: {
+    evaluated: boolean;
+    omega0AdmissiblePlanIds: string[];
+    omega0FeasibleSetEmpty: boolean;
+    note: string;
+  };
+  mandatoryPlansCheck: {
+    planAExamined: boolean;
+    planGExamined: boolean;
+    complete: boolean;
+    warning: string | null;
+  };
+  fixtureIsolation: {
+    usedDemoFixture: boolean;
+    fixtureId: string | null;
+    realContaminationBlocked: boolean;
+    warning: string | null;
+  };
+  releaseGlobal: false;
 }
 
 export interface OECDCompositeInput {
@@ -2136,17 +2433,407 @@ export interface AnalysisTaskRecord {
     inputTokens: number;
     outputTokens: number;
     limitations: string[];
+    fallbackTriggered?: boolean;
+    rawCandidateRejected?: boolean;
+    publishedSummarySha256?: string;
+    auditReport?: SynthesisAuditReport;
     revoked?: boolean;
     revocationReason?: string;
   };
   provenance: ProvenanceRecord;
 }
 
+export type TestSuiteGroup =
+  | 'T'
+  | 'IA_T'
+  | 'MP'
+  | 'RC'
+  | 'VERIFIER'
+  | 'SATYA'
+  | 'SATYA_IA';
+
 export interface UnitTestResult {
   id: string;
-  group: 'MP' | 'SATYA' | 'SATYA_IA';
+  group: TestSuiteGroup;
   name: string;
   status: 'PASS' | 'FAIL';
   durationMs: number;
   assertionSummary: string;
+  expected?: string;
+  observed?: string;
+  version?: string;
+  positiveAndNegativeVerified?: boolean;
 }
+
+export interface VerifierDiscriminationEntry {
+  verifierId: string;
+  verifierName: string;
+  isDegenerateControl: boolean;
+  validInputAccepted: boolean;
+  invalidInputRejected: boolean;
+  discriminating: boolean;
+  discriminationPass: boolean;
+  details: string;
+}
+
+export interface SuiteGroupBreakdown {
+  group: TestSuiteGroup;
+  label: string;
+  total: number;
+  passed: number;
+  failed: number;
+}
+
+export interface FullVerificationSuiteReport {
+  total: number;
+  passed: number;
+  failed: number;
+  executedAt: string;
+  version: string;
+  suiteCounts: {
+    T: number;
+    IA_T: number;
+    MP: number;
+    RC: number;
+    VERIFIER: number;
+  };
+  groups: SuiteGroupBreakdown[];
+  verifiersDiscrimination: VerifierDiscriminationEntry[];
+  allVerifiersDiscriminative: boolean;
+  allDegenerateVerifiersCaught: boolean;
+  results: UnitTestResult[];
+}
+
+// ---------------------------------------------------------------------------
+// P12 / NC19 (§22) — Scientific & Institutional Methods Engine (ED12)
+// Strict separation between CATALOGADO, IMPLEMENTADO, TESTADO & BLOQUEADO_LACUNA_CORPUS
+// ---------------------------------------------------------------------------
+
+export const METHOD_MATURITY_STATUSES = [
+  'CATALOGADO',
+  'IMPLEMENTADO',
+  'TESTADO',
+  'BLOQUEADO_LACUNA_CORPUS',
+] as const;
+export type MethodMaturityStatus = (typeof METHOD_MATURITY_STATUSES)[number];
+
+export const SCIENTIFIC_METHOD_DOMAINS = [
+  'EPIDEMIOLOGY_DIAGNOSTIC',
+  'CAUSAL_ECONOMETRICS',
+  'CONITEC_ATS',
+  'CIPI_TDM_MAPP',
+  'NAYA_LVCRETIVS',
+  'OCDE_JRC_COMPOSITE',
+] as const;
+export type ScientificMethodDomain = (typeof SCIENTIFIC_METHOD_DOMAINS)[number];
+
+export const SCIENTIFIC_ROUTING_PURPOSES = [
+  'DESCRIBE_NEED',
+  'EVALUATE_INTERVENTION',
+  'DIAGNOSTIC_ACCURACY',
+  'CAUSAL_POLICY_EFFECT',
+  'ECONOMIC_EVALUATION',
+  'BUDGET_IMPACT',
+  'EQUITY_ANALYSIS',
+  'INSTITUTIONAL_GOVERNANCE',
+  'COMPOSITE_INDICATOR',
+  'MATURITY_ASSESSMENT',
+  'MECHANISM_AUDIT',
+] as const;
+export type ScientificRoutingPurpose = (typeof SCIENTIFIC_ROUTING_PURPOSES)[number];
+
+export interface ScientificMethodSpec {
+  /** Namespaced canonical identifier (e.g. 'EPI:EFFECT_MEASURES', 'CAUSAL:F53_DID_2X2', 'MAPP:EVALUABILITY_RUBRIC') */
+  methodId: string;
+  namespace: 'EPI' | 'CAUSAL' | 'CONITEC' | 'CIPI' | 'TDM' | 'MAPP' | 'NAYA' | 'LVCRETIVS' | 'OCDE';
+  domain: ScientificMethodDomain;
+  name: string;
+  version: string;
+  corpusReference: string;
+  maturity: MethodMaturityStatus;
+  executable: boolean;
+  targetMatrices: MatrixId[];
+  purposes: ScientificRoutingPurpose[];
+  requiredInputs: string[];
+  prerequisites: string[];
+  prohibitions: string[];
+  /** Present when maturity is TESTADO; explicit IDs of unit tests verifying this routine */
+  testIds: string[];
+  /** Explicit blocking reason when maturity is CATALOGADO or BLOQUEADO_LACUNA_CORPUS */
+  blockingNote?: string;
+}
+
+export interface ScientificMethodCatalogSummary {
+  totalMethods: number;
+  byMaturity: Record<MethodMaturityStatus, number>;
+  executableCount: number;
+  catalogOnlyCount: number;
+  blockedByCorpusGapCount: number;
+  /** Honest ratio: executable / totalMethods — NEVER counts CATALOGADO as implemented */
+  executableRatioPct: number;
+  methods: ScientificMethodSpec[];
+  honestyStatement: string;
+}
+
+export interface ScientificMethodRoutingRequest {
+  question: string;
+  purpose: ScientificRoutingPurpose;
+  targetMatrices?: MatrixId[];
+  estimand?: string;
+  designType?: 'EXPERIMENTAL' | 'OBSERVATIONAL' | 'ADMINISTRATIVE_SERIES' | 'QUALITATIVE' | 'ECONOMIC_MODEL' | 'UNKNOWN';
+}
+
+export interface ScientificMethodRoutingResult {
+  routeVersion: string;
+  purpose: ScientificRoutingPurpose;
+  question: string;
+  estimand: string;
+  designType: string;
+  executableMethods: ScientificMethodSpec[];
+  catalogOnlyMethods: ScientificMethodSpec[];
+  blockedByCorpusGapMethods: ScientificMethodSpec[];
+  excludedIncompatibleMethods: Array<{ methodId: string; name: string; reason: string }>;
+  prerequisitesChecklist: string[];
+  warnings: string[];
+  honestSummary: string;
+}
+
+export interface ScientificMethodExecutionResult {
+  methodId: string;
+  namespace: ScientificMethodSpec['namespace'];
+  domain: ScientificMethodDomain;
+  maturity: MethodMaturityStatus;
+  executed: boolean;
+  status: 'PASS' | 'BLOCKED_CATALOG_ONLY' | 'BLOCKED_CORPUS_GAP' | 'BLOCKED_DOMAIN_ERROR' | 'BLOCKED_PREREQUISITE';
+  epistemicState: EpistemicState;
+  formulaUsed: string;
+  output: Record<string, unknown> | null;
+  assumptions: string[];
+  caveats: string[];
+  blockedReason?: string;
+  unblockRequirements?: string[];
+  executedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// P15 / NC08 (§26) — Post-Generation Gemini Synthesis Audit & Deterministic Fallback
+// ---------------------------------------------------------------------------
+
+export const SYNTHESIS_AUDIT_VIOLATION_CODES = [
+  'UNSUPPORTED_NUMERIC_CLAIM',
+  'ORIGIN_MASKED_OR_OFFICIAL_SUS_CLAIM',
+  'RELEASE_GLOBAL_OR_APPROVAL_CONTRADICTION',
+  'GATE_F22_CONTRADICTION',
+  'MISSING_SUS_DISCLAIMER',
+  'VETO_CONTRADICTION',
+  'UNVERIFIED_EXTERNAL_REFERENCE',
+  'MULTI_AGENT_THEATRE_CLAIM',
+  'UNSAFE_RAW_STREAM_OR_EMPTY',
+  'SYNTHESIS_REVOKED',
+] as const;
+export type SynthesisAuditViolationCode = (typeof SYNTHESIS_AUDIT_VIOLATION_CODES)[number];
+
+export interface SynthesisAuditFinding {
+  code: SynthesisAuditViolationCode;
+  severity: 'BLOCKING' | 'WARNING';
+  message: string;
+  matchedExcerpt?: string;
+}
+
+export interface SynthesisGroundTruthSnapshot {
+  taskId: string;
+  territory: string;
+  period: string;
+  dataNature: DataNature;
+  mode: ExecutionMode;
+  gateF22Passed: boolean;
+  gateProduct: 0 | 1;
+  releaseGlobal: false;
+  allowedNumbers: string[];
+  allowedUrlsOrRefs: string[];
+  blockedAxiomsOrPlans: string[];
+  admissiblePlans?: string[];
+  executedModuleIds?: string[];
+  blockedModuleIds?: string[];
+  syntheticFallbackBlocked?: boolean;
+  requiresDisclaimer: boolean;
+}
+
+export type SynthesisAuditOutcome =
+  | 'ACCEPTED_GEMINI'
+  | 'REJECTED_FALLBACK_DETERMINISTIC'
+  | 'DETERMINISTIC_DIRECT';
+
+export interface SynthesisAuditReport {
+  auditId: string;
+  auditedAt: string;
+  passed: boolean;
+  outcome: SynthesisAuditOutcome;
+  claimedApproved: boolean;
+  claimedOfficialSUS: boolean;
+  disclaimerPresent: boolean;
+  originExplicitlyPreserved: boolean;
+  unsupportedNumbers: string[];
+  findings: SynthesisAuditFinding[];
+  rawCandidateSha256: string | null;
+  publishedSummarySha256: string;
+  bufferedBeforePublish: true;
+  logitsControlClaimed: false;
+}
+
+// ---------------------------------------------------------------------------
+// P16 / NC18 (§32, §33) — Universal HTTP Gate, Security Hardening & Checkpoint Export
+// ---------------------------------------------------------------------------
+
+export interface CheckpointExportBundle {
+  exportVersion: 'MISUS-CHK-EXPORT-1.0';
+  exportedAt: string;
+  nonce: string;
+  satyaActive: true;
+  releaseGlobal: false;
+  susDisclaimer: string;
+  checkpoint: TokenCheckpoint;
+  integrity: CheckpointIntegrityReport;
+  policySnapshot: TokenBudgetPolicy;
+  exportSha256: string;
+}
+
+export interface CheckpointExportVerificationResult {
+  valid: boolean;
+  checkpointValid: boolean;
+  exportHashMatches: boolean;
+  governanceLocked: boolean;
+  replayRejected: boolean;
+  reasons: string[];
+  verifiedAt: string;
+}
+
+export interface SecurityHardeningStatus {
+  nc18Implemented: boolean;
+  universalHttpGateActive: boolean;
+  satyaActive: true;
+  releaseGlobal: false;
+  csvFormulaInjectionGuarded: boolean;
+  xssHtmlEscapingGuarded: boolean;
+  ssrfAllowlistHardened: boolean;
+  antiCoercionEnabled: boolean;
+  antiReplayActive: boolean;
+  replayNoncesTracked: number;
+  blockedBypassAttemptsCount: number;
+  blockedReplayAttemptsCount: number;
+}
+
+// ---------------------------------------------------------------------------
+// P19 — Cross-System Normative Traceability, ED16 Integrity & Semantic Gap Inventory
+// ---------------------------------------------------------------------------
+
+export type CrossAuditCheckStatus = 'PASS' | 'FAIL';
+
+export interface CrossAuditCheckEntry {
+  id: string;
+  domain:
+    | 'CORPUS_CRYPTO'
+    | 'CORRECTIVE_LEDGER'
+    | 'METAMATRIX_CONTRACTS'
+    | 'AXIOMS_AND_ISOLATION'
+    | 'MATH_SCIENTIFIC_OCDE'
+    | 'TOKEN_BUDGET_AND_SYNTHESIS'
+    | 'SECURITY_HTTP_GATE'
+    | 'SEMANTIC_GAPS_AND_PACTUATION';
+  title: string;
+  status: CrossAuditCheckStatus;
+  expected: string;
+  observed: string;
+  witnessRef: string;
+  blocking: boolean;
+}
+
+export interface SemanticGapInventorySummary {
+  totalSections: number;
+  historicalTestsSeparated: number;
+  normativeSectionsTotal: number;
+  anchorReconciledCount: number;
+  crossRefIndexedCount: number;
+  unreconciledProseSectionsCount: number;
+  coverageSemanticPct: number;
+  semanticReviewComplete: boolean;
+  preservedInstitutionalGaps: Array<{
+    gapId: string;
+    category: 'SEMANTIC_CORPUS' | 'METHODOLOGICAL_GAP' | 'INSTITUTIONAL_PACTUATION' | 'OPERATIONAL_PERSISTENCE';
+    title: string;
+    honestyNote: string;
+  }>;
+}
+
+export interface CrossAuditDossierReport {
+  auditId: string;
+  stage: 'P19';
+  generatedAt: string;
+  satyaActive: true;
+  releaseGlobal: false;
+  overallVerdict: 'INTEGRO_COM_LACUNAS_DECLARADAS' | 'BLOQUEADO_INCONSISTENCIA';
+  totalChecks: number;
+  checksPassed: number;
+  checksFailed: number;
+  gapsDeclaredCount: number;
+  checks: CrossAuditCheckEntry[];
+  semanticGapInventory: SemanticGapInventorySummary;
+  corpusSnapshotHash: string | null;
+  ingestionReceiptId: string | null;
+  reconciliationReceiptId: string | null;
+  dossierSha256: string;
+  susDisclaimer: string;
+}
+
+// ---------------------------------------------------------------------------
+// P20 — Final End-to-End Acceptance & Release-Gate Closure (P00–P20, release_global=false)
+// ---------------------------------------------------------------------------
+
+export interface AcceptanceStageEntry {
+  stage: string;
+  title: string;
+  ncIds: string[];
+  status: 'CONCLUIDA_VERIFICADA' | 'PENDENTE' | 'FALHA';
+  evidenceRef: string;
+}
+
+export interface FinalAcceptanceReport {
+  closureId: string;
+  stage: 'P20';
+  generatedAt: string;
+  satyaActive: true;
+  releaseGlobal: false;
+  autoExecutionDisabled: true;
+  finalVerdict: 'PROTOTIPO_VALIDADO_COM_RESTRICOES_EXPLICITAS' | 'BLOQUEADO_FALHA_ACEITACAO';
+  stagesTotal: 21;
+  stagesVerifiedCount: number;
+  stages: AcceptanceStageEntry[];
+  ncCoverage: {
+    total: 20;
+    implemented: number;
+    tested: number;
+  };
+  suiteSummary: {
+    total: number;
+    passed: number;
+    failed: number;
+    allVerifiersDiscriminative: boolean;
+    allDegenerateVerifiersCaught: boolean;
+    version: string;
+  };
+  crossAuditSummary: {
+    auditId: string;
+    overallVerdict: CrossAuditDossierReport['overallVerdict'];
+    checksPassed: number;
+    totalChecks: number;
+    gapsDeclaredCount: number;
+    dossierSha256: string;
+  };
+  semanticHonestyPreserved: boolean;
+  allInstitutionsNonPactuated: boolean;
+  declaredRestrictions: string[];
+  closureSha256: string;
+  susDisclaimer: string;
+}
+
+

@@ -195,20 +195,20 @@ const DEFAULT_CORRECTIVE_LEDGER: CorrectiveImplementationLedgerEntry[] = [
   { id: 'NC03', stage: 'P03', status: 'IMPLEMENTADO' },
   { id: 'NC04', stage: 'P03', status: 'IMPLEMENTADO' },
   { id: 'NC05', stage: 'P06', status: 'IMPLEMENTADO' },
-  { id: 'NC06', stage: 'P13', status: 'BLOQUEADO' },
-  { id: 'NC07', stage: 'P10', status: 'BLOQUEADO' },
-  { id: 'NC08', stage: 'P15', status: 'BLOQUEADO' },
+  { id: 'NC06', stage: 'P13', status: 'IMPLEMENTADO' },
+  { id: 'NC07', stage: 'P10', status: 'IMPLEMENTADO' },
+  { id: 'NC08', stage: 'P15', status: 'IMPLEMENTADO' },
   { id: 'NC09', stage: 'P02', status: 'IMPLEMENTADO' },
   { id: 'NC10', stage: 'P07', status: 'IMPLEMENTADO' },
   { id: 'NC11', stage: 'P05', status: 'IMPLEMENTADO' },
   { id: 'NC12', stage: 'P08', status: 'IMPLEMENTADO' },
-  { id: 'NC13', stage: 'P11', status: 'BLOQUEADO' },
+  { id: 'NC13', stage: 'P11', status: 'IMPLEMENTADO' },
   { id: 'NC14', stage: 'P03', status: 'IMPLEMENTADO' },
-  { id: 'NC15', stage: 'P18', status: 'BLOQUEADO' },
-  { id: 'NC16', stage: 'P14', status: 'BLOQUEADO' },
+  { id: 'NC15', stage: 'P18', status: 'IMPLEMENTADO' },
+  { id: 'NC16', stage: 'P14', status: 'IMPLEMENTADO' },
   { id: 'NC17', stage: 'P04', status: 'IMPLEMENTADO' },
-  { id: 'NC18', stage: 'P16', status: 'BLOQUEADO' },
-  { id: 'NC19', stage: 'P12', status: 'BLOQUEADO' },
+  { id: 'NC18', stage: 'P16', status: 'IMPLEMENTADO' },
+  { id: 'NC19', stage: 'P12', status: 'IMPLEMENTADO' },
   { id: 'NC20', stage: 'P06', status: 'IMPLEMENTADO' },
 ];
 
@@ -292,6 +292,27 @@ export class CorpusReader {
     this.correctiveLedger = this.correctiveLedger.map((entry) =>
       set.has(entry.id) && entry.status === 'IMPLEMENTADO' ? { ...entry, status: 'TESTADO' } : entry,
     );
+    const updatedCov = this.buildImplementationAndTestCoverage();
+    if (this.lastReport) {
+      this.lastReport = {
+        ...this.lastReport,
+        coverage: {
+          ...this.lastReport.coverage,
+          coverage_implementation: updatedCov.coverage_implementation,
+          coverage_test: updatedCov.coverage_test,
+        },
+      };
+    }
+    if (this.lastReconciliationReceipt) {
+      this.lastReconciliationReceipt = {
+        ...this.lastReconciliationReceipt,
+        coverage: {
+          ...this.lastReconciliationReceipt.coverage,
+          coverage_implementation: updatedCov.coverage_implementation,
+          coverage_test: updatedCov.coverage_test,
+        },
+      };
+    }
   }
 
   public clearStateForTest(): void {
@@ -978,7 +999,7 @@ export class CorpusReader {
         totalReconciledSections,
         totalNormativeSections,
         'secoes_com_ancora_reconciliada / total_secoes_nao_historicas',
-        `Reconciliação automatizada Fase 2 cobriu ${anchorsVerified}/${CANONICAL_NORMATIVE_ANCHORS.length} âncoras canônicas (${totalReconciledSections}/${totalNormativeSections} seções não-históricas); cobertura semântica integral de todas as ${totalNormativeSections} seções exige revisão progressiva nas etapas P02–P20.`,
+        `Reconciliação automatizada Fase 2 cobriu ${anchorsVerified}/${CANONICAL_NORMATIVE_ANCHORS.length} âncoras canônicas (${totalReconciledSections}/${totalNormativeSections} seções não-históricas); leitura de bytes e indexação não equivalem a revisão semântica humana linha-a-linha (lacuna preservada).`,
       ),
       coverage_implementation: implTestCov.coverage_implementation,
       coverage_test: implTestCov.coverage_test,

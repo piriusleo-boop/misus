@@ -3,16 +3,35 @@
  * Executes all MP01–MP22 and core SATYA / SATYA-IA runtime verification checks.
  */
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import { CorpusReader } from '../server/corpus/CorpusReader.ts';
+import { createMisusApiApp } from '../server.ts';
+import {
+  auditGeneratedSynthesis,
+  buildGroundTruthFromTask,
+  extractGroundTruthSnapshot,
+} from '../server/ai/SynthesisAuditor.ts';
+import {
+  segmentAndHashArtifact,
+  TokenBudgetManager,
+  verifyCheckpointIntegrity,
+} from '../server/ai/TokenBudgetManager.ts';
+import { acceptanceClosureEngine } from '../server/audit/AcceptanceClosureEngine.ts';
+import { crossAuditEngine } from '../server/audit/CrossAuditEngine.ts';
+import { CorpusReader, corpusReader } from '../server/corpus/CorpusReader.ts';
 import {
   buildSyntheticSpec,
   computeProvenanceAncestryStats,
   determineTaskExecutionNature,
   ED_ARCHITECTURE_BINDINGS,
+  evaluateScenarioPortfolio,
+  evaluateScenariosPlans,
   executeSyntheticRun,
+  getIsolatedDemoScenarioFixture,
   MISUSDataStore,
   ProvenancePropagator,
+  ScenarioFixtureIsolationError,
   SyntheticDataEngine,
 } from '../server/data/MISUSDataEngine.ts';
 import { TransformationEngine } from '../server/data/TransformationEngine.ts';
@@ -27,10 +46,52 @@ import {
   getProfileContract,
   validateProfileContract,
 } from '../server/matrices/MatrixContractEngine.ts';
+import {
+  buildMetamatrixGrid20x20,
+  evaluateHyperedge,
+  executeDirectedCrossing,
+  resolveMetamatrixCell,
+} from '../server/matrices/MetaMatrixEngine.ts';
 import { evaluateModeIsolation, planSelectiveExecution } from '../server/matrices/SelectiveExecutionPlanner.ts';
-import { ExactRational } from '../server/methods/MathematicalKernel.ts';
+import {
+  analyzeLinearSystemConsistency,
+  composeMatricesTernary,
+  determinantBareiss,
+  determinantLeibniz,
+  evaluateBayesPosterior,
+  evaluateDescriptiveStats,
+  evaluateDomainSafeScalar,
+  evaluateEconomicSUS,
+  evaluateGeometricSeries,
+  evaluateInformationMetrics,
+  evaluateIntervalMinimax,
+  evaluateMarkovReachability,
+  evaluateSelectiveFailureControl,
+  evaluateTernaryBounds,
+  evaluateZeroErrorUpperBoundF19,
+  ExactRational,
+  F01_F23_MATHEMATICAL_CATALOG,
+  intervalOp,
+  multiplyMatricesArithmetic,
+  numericalCalculusSuite,
+  verifyFarkasInfeasibilityCertificate,
+} from '../server/methods/MathematicalKernel.ts';
+import {
+  executeScientificMethod,
+  getScientificMethodCatalog,
+  routeScientificMethods,
+  SCIENTIFIC_METHOD_CATALOG,
+} from '../server/methods/ScientificMethodsEngine.ts';
 import { SATYAKernel, satyaKernel } from '../server/satya/SATYAKernel.ts';
+import {
+  AntiReplayRegistry,
+  escapeHtmlStrict,
+  hardenOfficialSourceUrl,
+  sanitizeCsvValue,
+  sanitizeMarkdownText,
+} from '../server/security/SecurityHardening.ts';
 import { runFullVerificationSuite } from '../server/tests/TestSuiteRunner.ts';
+import { buildProvenance24Fields } from '../src/lib/provenanceFields.ts';
 import {
   ANALYSIS_INTENT_STATES,
   CLAIM_CATEGORIES,
@@ -60,8 +121,10 @@ import {
   type ClaimRecord,
   type DependencyGraph,
   type EvidenceRecord,
+  type ScenarioPlanSpec,
   type MISUSDataCell,
   type ObligationRecord,
+  type ProvenanceRecord,
   type SATYAAxesProfile,
 } from '../shared/contracts/misus.ts';
 
@@ -102,7 +165,7 @@ test('P01 / NC01: Two-phase CorpusReader — SHA-256 §02 match, zero truncation
   assert.ok(report.coverage.coverage_semantic.pct > 0 && report.coverage.coverage_semantic.pct < 100);
   assert.equal(report.reconciliationReceipt.semanticReviewComplete, false);
   assert.equal(report.reconciliationReceipt.anchorsMissing.length, 0);
-  assert.equal(report.coverage.coverage_implementation.numerator, 12);
+  assert.equal(report.coverage.coverage_implementation.numerator, 20);
   assert.equal(report.coverage.coverage_implementation.denominator, 20);
   assert.equal(report.coverage.coverage_test.numerator, 0);
 
@@ -2059,3 +2122,1670 @@ test('P09 (§17, §18): Typed contracts for 20 matrices (MI01–MI20), 16 instit
   }
 });
 
+test('P10 / NC07 (§19): 20×20 directed Metamatrix K, full factorized Compat_r(a,b), zero default demo keys, conservative N:N bridges & Hyperedges H1–H5', () => {
+  // 1. Full 20×20 Metamatrix K (400 cells, diagonal ≠ identity, directed non-symmetry)
+  const grid = buildMetamatrixGrid20x20();
+  assert.equal(grid.dimension, 20);
+  assert.equal(grid.totalCells, 400);
+  assert.equal(grid.cells.length, 400);
+  assert.equal(grid.diagonalCount, 20);
+  assert.equal(grid.diagonalIsIdentity, false);
+  assert.ok(grid.asymmetricContractedPairsCount >= 18);
+
+  const diagCells = grid.cells.filter((c) => c.isDiagonal);
+  assert.equal(diagCells.length, 20);
+  for (const d of diagCells) {
+    assert.equal(d.status, 'SELF_TRANSFORM');
+    assert.equal(d.diagonalIsIdentity, false);
+    assert.equal(d.executable, true);
+  }
+
+  const mi14To15 = resolveMetamatrixCell('MI14', 'MI15');
+  assert.equal(mi14To15.gridCell.status, 'CONTRACTED');
+  assert.equal(mi14To15.gridCell.executable, true);
+  assert.equal(mi14To15.gridCell.reverseExists, false);
+  assert.equal(mi14To15.gridCell.nonSymmetricConfirmed, true);
+
+  // Reverse MI15 -> MI14 is only a §10.1 candidate neighbor, NOT auto-executable (§10.3)
+  const mi15To14 = resolveMetamatrixCell('MI15', 'MI14');
+  assert.equal(mi15To14.gridCell.status, 'CANDIDATE_NEIGHBORHOOD');
+  assert.equal(mi15To14.gridCell.executable, false);
+
+  // Transversal governance MI01 -> MI14 and provenance MI14 -> MI20 are executable
+  assert.equal(resolveMetamatrixCell('MI01', 'MI14').gridCell.status, 'TRANSVERSAL_CONTRACTED');
+  assert.equal(resolveMetamatrixCell('MI14', 'MI20').gridCell.status, 'TRANSVERSAL_CONTRACTED');
+
+  // Uncontracted non-neighbor MI02 -> MI15 is FORBIDDEN_UNCONTRACTED
+  assert.equal(resolveMetamatrixCell('MI02', 'MI15').gridCell.status, 'FORBIDDEN_UNCONTRACTED');
+  assert.equal(resolveMetamatrixCell('MI02', 'MI15').gridCell.executable, false);
+
+  // 2. NC07: Zero default demo keys — omitting keys or passing [] fails closed
+  const missingKeys = executeDirectedCrossing({ fromMatrix: 'MI14', toMatrix: 'MI15' });
+  assert.equal(missingKeys.compatR.compatValue, 0);
+  assert.equal(missingKeys.status, 'INSUFFICIENT');
+  assert.ok(missingKeys.compatR.failedFactors.includes('K02_KEYS_EXPLICIT'));
+  assert.equal(missingKeys.joinAnalysis.cardinality, 'EMPTY');
+  assert.equal(missingKeys.joinAnalysis.outputRowCount, 0);
+
+  const emptyKeys = executeDirectedCrossing({ fromMatrix: 'MI14', toMatrix: 'MI15', leftKeys: [], rightKeys: [] });
+  assert.equal(emptyKeys.compatR.compatValue, 0);
+  assert.ok(emptyKeys.compatR.failedFactors.includes('K02_KEYS_EXPLICIT'));
+
+  // 3. Full factorized Compat_r(a,b) checks (K01–K08)
+  const validCrossing = executeDirectedCrossing({
+    fromMatrix: 'MI14',
+    toMatrix: 'MI15',
+    leftKeys: ['ENTE-1:FNS', 'ENTE-2:FNS'],
+    rightKeys: ['ENTE-1:FNS', 'ENTE-2:FNS'],
+    periodFrom: '2026-Q1',
+    periodTo: '2026-Q1',
+    territoryFrom: 'RS-NORTE',
+    territoryTo: 'RS-NORTE',
+    unitFrom: 'R$',
+    unitTo: 'R$',
+    universeFrom: 'SUS_PUBLICO',
+    universeTo: 'SUS_PUBLICO',
+  });
+  assert.equal(validCrossing.compatR.compatValue, 1);
+  assert.equal(validCrossing.status, 'PASS');
+  assert.equal(validCrossing.compatR.compatibleJoinPairsJr, 2);
+
+  // Period mismatch blocks Compat_r (K04)
+  const periodMismatch = executeDirectedCrossing({
+    fromMatrix: 'MI14',
+    toMatrix: 'MI15',
+    leftKeys: ['ENTE-1'],
+    rightKeys: ['ENTE-1'],
+    periodFrom: '2025-Q4',
+    periodTo: '2026-Q1',
+  });
+  assert.equal(periodMismatch.compatR.compatValue, 0);
+  assert.ok(periodMismatch.compatR.failedFactors.includes('K04_PERIOD_ALIGNED'));
+
+  // Territory mismatch blocks Compat_r (K05)
+  const territoryMismatch = executeDirectedCrossing({
+    fromMatrix: 'MI02',
+    toMatrix: 'MI06',
+    leftKeys: ['ESTRATO-1'],
+    rightKeys: ['ESTRATO-1'],
+    territoryFrom: 'IBGE-2020',
+    territoryTo: 'IBGE-2024',
+  });
+  assert.equal(territoryMismatch.compatR.compatValue, 0);
+  assert.ok(territoryMismatch.compatR.failedFactors.includes('K05_TERRITORY_ALIGNED'));
+
+  // Price base-year mismatch blocks Compat_r (K06)
+  const baseYearMismatch = executeDirectedCrossing({
+    fromMatrix: 'MI13',
+    toMatrix: 'MI14',
+    leftKeys: ['RUB-01'],
+    rightKeys: ['RUB-01'],
+    priceBaseYearFrom: 2023,
+    priceBaseYearTo: 2026,
+  });
+  assert.equal(baseYearMismatch.compatR.compatValue, 0);
+  assert.ok(baseYearMismatch.compatR.failedFactors.includes('K06_UNIT_COMPATIBLE'));
+
+  // Universe mismatch blocks Compat_r (K07)
+  const universeMismatch = executeDirectedCrossing({
+    fromMatrix: 'MI06',
+    toMatrix: 'MI07',
+    leftKeys: ['TER-01'],
+    rightKeys: ['TER-01'],
+    universeFrom: 'POP_TOTAL_IBGE',
+    universeTo: 'CADASTRO_APS_PARCIAL',
+  });
+  assert.equal(universeMismatch.compatR.compatValue, 0);
+  assert.ok(universeMismatch.compatR.failedFactors.includes('K07_UNIVERSE_GRANULARITY'));
+
+  // Revoked cell blocks Compat_r (K08)
+  const revokedCell: MISUSDataCell = {
+    cell_id: 'CELL-P10-REV',
+    version: 2,
+    entity_id: 'ENTE-1',
+    matrix_id: 'MI14',
+    variable_id: 'authorized_budget',
+    variable_name: 'Dotação',
+    value: 5.0,
+    unit: 'R$',
+    period: '2026-Q1',
+    territory: 'RS-NORTE',
+    stratum: 'Geral',
+    layer: 'HARMONIZED',
+    valid_from: '2026-01-01',
+    valid_to: null,
+    system_from: '2026-04-01T00:00:00.000Z',
+    system_to: null,
+    epistemic_state: 'NÃO_VERIFICADO',
+    operational_status: 'FAIL',
+    satya_operational_status: 'PROCESSAMENTO_INCOMPLETO',
+    data_nature: 'REAL',
+    observation_mask: 1,
+    value_defined_mask: 1,
+    admissibility_mask: 0,
+    missing_reason: null,
+    revoked: true,
+    provenance: {
+      id: 'PROV-P10-REV',
+      origin: 'REAL',
+      originLabel: 'REAL — OBSERVADO',
+      whyNotReal: 'Teste',
+      realSourceAttempted: 'LOCAL',
+      realAccessStatus: 'ACCESS_DIRECT_STRUCTURED',
+      realAccessTimestamp: '2026-04-01T00:00:00.000Z',
+      generationOrImputationMethod: 'Primário',
+      methodReference: 'P10',
+      parametersAndSeed: 'N/A',
+      modelAssumptions: 'Nenhuma',
+      missingnessMechanism: 'UNASSESSED',
+      uncertaintyAndInterval: '±0',
+      imputationRatioPct: 0,
+      syntheticRatioPct: 0,
+      sensitivitySummary: 'N/A',
+      epistemicState: 'NÃO_VERIFICADO',
+      operationalStatus: 'FAIL',
+      versionAndTimestamp: '2 @ 2026-04-01T00:00:00.000Z',
+      lineagePath: ['TEST'],
+      allowedUses: ['Teste'],
+      prohibitedUses: ['Uso real'],
+      susDisclaimer: MANDATORY_SUS_DISCLAIMER,
+    },
+    lineage_ids: ['ACC-1'],
+  };
+  const revokedCrossing = executeDirectedCrossing({
+    fromMatrix: 'MI14',
+    toMatrix: 'MI15',
+    leftKeys: ['ENTE-1'],
+    rightKeys: ['ENTE-1'],
+    leftCells: [revokedCell],
+  });
+  assert.equal(revokedCrossing.compatR.compatValue, 0);
+  assert.ok(revokedCrossing.compatR.failedFactors.includes('K08_EPISTEMIC_ADMISSIBILITY'));
+
+  // N:N join blocked without conservative bridge, rejected with non-conservative bridge, allowed with Σ W_ji = 1
+  const nnBlocked = executeDirectedCrossing({
+    fromMatrix: 'MI02',
+    toMatrix: 'MI06',
+    leftKeys: ['MUN-1', 'MUN-1'],
+    rightKeys: ['MUN-1', 'MUN-1'],
+  });
+  assert.equal(nnBlocked.compatR.compatValue, 0);
+  assert.ok(nnBlocked.compatR.failedFactors.includes('K03_CARDINALITY_VALID'));
+
+  const nnBadBridge = executeDirectedCrossing({
+    fromMatrix: 'MI02',
+    toMatrix: 'MI06',
+    leftKeys: ['MUN-1', 'MUN-1'],
+    rightKeys: ['MUN-1', 'MUN-1'],
+    bridgeWeights: [
+      { fromKey: 'MUN-1', toKey: 'S1', weight: 0.7 },
+      { fromKey: 'MUN-1', toKey: 'S2', weight: 0.5 },
+    ],
+  });
+  assert.equal(nnBadBridge.compatR.compatValue, 0);
+
+  const nnGoodBridge = executeDirectedCrossing({
+    fromMatrix: 'MI02',
+    toMatrix: 'MI06',
+    leftKeys: ['MUN-1', 'MUN-1'],
+    rightKeys: ['MUN-1', 'MUN-1'],
+    bridgeWeights: [
+      { fromKey: 'MUN-1', toKey: 'S1', weight: 0.6 },
+      { fromKey: 'MUN-1', toKey: 'S2', weight: 0.4 },
+    ],
+  });
+  assert.equal(nnGoodBridge.compatR.compatValue, 1);
+  assert.equal(nnGoodBridge.compatR.bridgeTableValidated, true);
+
+  // 4. Hyperedges H1–H5 simultaneous mandatory-input and non-compensatory veto evaluation
+  const h1MissingMI11 = evaluateHyperedge({
+    hyperedgeId: 'H1',
+    inputsByMatrix: {
+      MI08: { keys: ['UNID-A:2026-Q1'], period: '2026-Q1' },
+      MI09: { keys: ['UNID-A:2026-Q1'], period: '2026-Q1' },
+      MI10: { keys: ['UNID-A:2026-Q1'], period: '2026-Q1' },
+      // MI11 omitted!
+    },
+  });
+  assert.equal(h1MissingMI11.admissible, false);
+  assert.equal(h1MissingMI11.status, 'INSUFFICIENT');
+  assert.deepEqual(h1MissingMI11.missingMatrices, ['MI11']);
+
+  const h2Valid = evaluateHyperedge({
+    hyperedgeId: 'H2',
+    inputsByMatrix: {
+      MI08: { keys: ['ENTE-1', 'ENTE-2'], period: '2026-Q1', territory: 'RS-1' },
+      MI13: { keys: ['ENTE-1', 'ENTE-2'], period: '2026-Q1', territory: 'RS-1', unit: 'R$' },
+      MI14: { keys: ['ENTE-1', 'ENTE-2'], period: '2026-Q1', territory: 'RS-1', unit: 'R$' },
+      MI15: { keys: ['ENTE-1', 'ENTE-2'], period: '2026-Q1', territory: 'RS-1', unit: 'R$' },
+    },
+  });
+  assert.equal(h2Valid.admissible, true);
+  assert.equal(h2Valid.status, 'PASS');
+  assert.equal(h2Valid.sharedKeyCount, 2);
+  assert.equal(h2Valid.directedCrossingsChecked.length, 3);
+  assert.ok(h2Valid.directedCrossingsChecked.every((c) => c.compatValue === 1));
+
+  // H2 non-compensatory cash liquidity veto (MI15 negative balance vetoes even with positive MI14 budget!)
+  const negCashCell: MISUSDataCell = {
+    ...revokedCell,
+    cell_id: 'CELL-P10-CASH-NEG',
+    matrix_id: 'MI15',
+    variable_id: 'closing_cash_balance',
+    value: -0.95,
+    revoked: false,
+    admissibility_mask: 1,
+    operational_status: 'PASS',
+    epistemic_state: 'CALCULADO',
+  };
+  const h2CashVeto = evaluateHyperedge({
+    hyperedgeId: 'H2',
+    inputsByMatrix: {
+      MI08: { keys: ['ENTE-1'], period: '2026-Q1' },
+      MI13: { keys: ['ENTE-1'], period: '2026-Q1', unit: 'R$' },
+      MI14: { keys: ['ENTE-1'], period: '2026-Q1', unit: 'R$' },
+      MI15: { keys: ['ENTE-1'], period: '2026-Q1', unit: 'R$', cells: [negCashCell] },
+    },
+  });
+  assert.equal(h2CashVeto.admissible, false);
+  assert.equal(h2CashVeto.status, 'FAIL');
+  assert.ok(h2CashVeto.vetos.some((v) => /liquidez em MI15/i.test(v)));
+
+  assert.throws(() => evaluateHyperedge({ hyperedgeId: 'H9', inputsByMatrix: {} }), /exatamente H1–H5/);
+
+  // 5. ED10 binding & NC07 ledger status
+  const ed10 = ED_ARCHITECTURE_BINDINGS.find((b) => b.id === 'ED10');
+  assert.ok(ed10);
+  assert.equal(ed10.maturity, 'IMPLEMENTADO');
+  assert.equal(ed10.modulePath, 'server/matrices/MetaMatrixEngine.ts');
+
+  const reader = new CorpusReader();
+  const report = reader.readAuthorizedCorpus();
+  assert.equal(report.coverage.coverage_implementation.numerator, 20);
+});
+
+test('P11 / NC13 (§20, §21): MathematicalKernel F01–F23 domain hardening — zero silent coercion, F08 odd-n/a=b/a>b, F13 quadrant & F04/F09/F11/F14/F15/F18/F19/F20/F21 guards', () => {
+  // 1. Complete F01–F23 catalog coverage (23 families)
+  assert.equal(F01_F23_MATHEMATICAL_CATALOG.length, 23);
+  assert.equal(F01_F23_MATHEMATICAL_CATALOG[0].id, 'F01');
+  assert.equal(F01_F23_MATHEMATICAL_CATALOG[22].id, 'F23');
+
+  // 2. F04 ExactRational: rejects floating-point coercion (1.7, NaN, Infinity), supports exact decimal strings
+  assert.throws(() => new ExactRational(1.7, 1), /inteiro seguro exato/);
+  assert.throws(() => new ExactRational(Number.NaN, 1), /inteiro seguro exato/);
+  assert.throws(() => new ExactRational(1, Number.POSITIVE_INFINITY), /inteiro seguro exato/);
+  const r01 = ExactRational.fromDecimalString('0.1');
+  const r02 = ExactRational.fromDecimalString('0.2');
+  const r03 = ExactRational.fromDecimalString('0.3');
+  assert.equal(r01.add(r02).equals(r03), true, '0.1 + 0.2 deve ser exatamente igual a 0.3 em ExactRational.');
+  assert.throws(() => ExactRational.fromDecimalString('1.2.3'), /Literal decimal inválido/);
+
+  // 3. F02/F03 Linear algebra: Bareiss & Leibniz reject non-integers (no silent Math.round), ragged/NaN matrices rejected, Ax=b rank check
+  assert.throws(() => determinantLeibniz([[1.9, 0], [0, 1]]), /inteiro seguro exato/);
+  assert.throws(() => determinantBareiss([[1, 2], [3]]), /irregular/);
+  assert.throws(() => multiplyMatricesArithmetic([[1, Number.NaN]], [[1], [2]]), /número finito real/);
+
+  const consistentSys = analyzeLinearSystemConsistency(
+    [[2, 1], [1, 3]],
+    [5, 5],
+  );
+  assert.equal(consistentSys.consistent, true);
+  assert.equal(consistentSys.uniqueSolution, true);
+  assert.ok(consistentSys.solution && Math.abs(consistentSys.solution[0] - 2) < 1e-9 && Math.abs(consistentSys.solution[1] - 1) < 1e-9);
+
+  const inconsistentSys = analyzeLinearSystemConsistency(
+    [[1, 1], [1, 1]],
+    [2, 5],
+  );
+  assert.equal(inconsistentSys.consistent, false);
+  assert.equal(inconsistentSys.uniqueSolution, false);
+
+  // Ternary matrix composition & strict domain validation
+  const tc = composeMatricesTernary(
+    [[1, '⊥'], [0, '⊥']],
+    [[1, 0], [0, 1]],
+  );
+  assert.deepEqual(tc, [[1, '⊥'], [0, '⊥']]);
+  assert.throws(() => evaluateTernaryBounds([1, 2 as unknown as 1]), /Valor ternário inválido/);
+
+  // 4. F05 Interval arithmetic: NaN/Infinity blocked + minimax precision guarantee
+  assert.throws(() => intervalOp({ lo: Number.NaN, hi: 2 }, { lo: 1, hi: 2 }, 'ADD'), /número finito real/);
+  assert.throws(() => intervalOp({ lo: 1, hi: 2 }, { lo: -0.5, hi: 0.5 }, 'DIV'), /contendo zero/);
+  const mmOk = evaluateIntervalMinimax({ lo: 10, hi: 12 }, 1);
+  assert.equal(mmOk.precisionAchievable, true);
+  assert.equal(mmOk.minimaxPoint, 11);
+  assert.equal(mmOk.maxAbsError, 1);
+  assert.equal(evaluateIntervalMinimax({ lo: 10, hi: 13 }, 1).precisionAchievable, false);
+
+  // 5. F06/F08 Calculus: a === b -> 0; a > b -> negative sign; odd n -> Simpson blocked (NO coercion!)
+  const calcZero = numericalCalculusSuite({ fnName: 'QUADRATIC', x0: 1, h: 1e-4, a: 2, b: 2, n: 4 });
+  assert.equal(calcZero.degenerateZeroWidth, true);
+  assert.equal(calcZero.midpoint, 0);
+  assert.equal(calcZero.trapezoid, 0);
+  assert.equal(calcZero.simpson, 0);
+
+  const calcForward = numericalCalculusSuite({ fnName: 'QUADRATIC', x0: 1, h: 1e-4, a: 0, b: 2, n: 8 });
+  const calcReverse = numericalCalculusSuite({ fnName: 'QUADRATIC', x0: 1, h: 1e-4, a: 2, b: 0, n: 8 });
+  assert.equal(calcReverse.orientationFlipped, true);
+  assert.ok(calcForward.simpson !== null && calcReverse.simpson !== null);
+  assert.ok(Math.abs(calcForward.simpson + calcReverse.simpson) < 1e-12);
+
+  const calcOdd = numericalCalculusSuite({ fnName: 'QUADRATIC', x0: 1, h: 1e-4, a: 0, b: 2, n: 7 });
+  assert.equal(calcOdd.simpson, null);
+  assert.ok(calcOdd.simpsonBlockedReason && /n par positivo/.test(calcOdd.simpsonBlockedReason));
+
+  // 6. F13 Economic SUS: rejects non-integer/zero horizon, negative cash flows, classifies dominance quadrant BEFORE RCEI
+  assert.throws(
+    () =>
+      evaluateEconomicSUS({
+        costA: 100, costB: 120, effectA: 10, effectB: 12, thresholdLambda: 40000,
+        discountRate: 0.05, horizonYears: 0, cashInitial: 10, cashInflows: [5], cashOutflows: [3], budgetAuthorized: 50,
+      }),
+    /Horizonte temporal/,
+  );
+  assert.throws(
+    () =>
+      evaluateEconomicSUS({
+        costA: 100, costB: 120, effectA: 10, effectB: 12, thresholdLambda: 40000,
+        discountRate: 0.05, horizonYears: 5, cashInitial: 10, cashInflows: [-1], cashOutflows: [3], budgetAuthorized: 50,
+      }),
+    /Entrada de caixa/,
+  );
+  const dominantEcon = evaluateEconomicSUS({
+    costA: 200, costB: 150, effectA: 10, effectB: 14, thresholdLambda: 40000,
+    discountRate: 0.05, horizonYears: 5, cashInitial: 10, cashInflows: [5], cashOutflows: [3], budgetAuthorized: 50,
+  });
+  assert.equal(dominantEcon.dominanceQuadrant, 'DOMINANTE_SE');
+
+  // 7. F04, F09, F11, F14, F15, F18, F19, F20, F21 domain guards
+  assert.throws(() => evaluateDomainSafeScalar({ op: 'LN', x: 0 }), /x > 0/);
+  assert.throws(() => evaluateDomainSafeScalar({ op: 'SQRT', x: -1 }), /x >= 0/);
+  assert.throws(() => evaluateDomainSafeScalar({ op: 'DIV', x: 5, y: 0 }), /Divisão por zero/);
+  assert.throws(() => evaluateDomainSafeScalar({ op: 'LN', x: '2' }), /número finito real/);
+
+  assert.throws(() => evaluateGeometricSeries(1, 1, 10), /\|r\| < 1/);
+  const gs = evaluateGeometricSeries(1, 0.5, 4);
+  assert.equal(gs.infiniteSum, 2);
+  assert.equal(gs.partialSum, 1.875);
+
+  assert.throws(() => evaluateDescriptiveStats([42]), /n ≥ 2/);
+  const st = evaluateDescriptiveStats([2, 4, 6]);
+  assert.equal(st.mean, 4);
+  assert.equal(st.sampleVariance, 4);
+
+  assert.throws(() => evaluateBayesPosterior(0.8, 0.5, 0), /P\(E\) ∈ \(0,1\]/);
+  assert.equal(Number(evaluateBayesPosterior(0.8, 0.25, 0.5).toFixed(6)), 0.4);
+
+  // F15: k=1 -> H=0 without division by ln(1)=0; KL = +Infinity when p_i>0 & q_i=0
+  const infoK1 = evaluateInformationMetrics([1]);
+  assert.equal(infoK1.entropyH, 0);
+  assert.equal(infoK1.normalizedEntropy, null);
+  const infoKLInf = evaluateInformationMetrics([0.5, 0.5], [1, 0]);
+  assert.equal(infoKLInf.klDivergence, Number.POSITIVE_INFINITY);
+  assert.throws(() => evaluateInformationMetrics([0.6, 0.6]), /não normalizada/);
+
+  // F18 & F19: C=0 blocked (never 0!), a<b improves risk; m=0 blocked
+  assert.throws(() => evaluateSelectiveFailureControl({ pErrorBase: 0.2, aPassGivenError: 0, bPassGivenClean: 0 }), /Cobertura C = 0/);
+  const sel = evaluateSelectiveFailureControl({ pErrorBase: 0.2, aPassGivenError: 0.1, bPassGivenClean: 0.8 });
+  assert.equal(sel.improvesOverBaseRate, true);
+  assert.ok(sel.selectiveRiskRsel < 0.2);
+
+  assert.throws(() => evaluateZeroErrorUpperBoundF19(0, 0.05), /m = 0/);
+  const f19 = evaluateZeroErrorUpperBoundF19(59, 0.05);
+  assert.ok(f19.upperBoundU > 0.049 && f19.upperBoundU < 0.051);
+
+  // F20 Markov stochastic guard & reachability
+  assert.throws(() => evaluateMarkovReachability([[0.5, 0.6], [0, 1]], [1], 3), /não é estocástica/);
+  const mk = evaluateMarkovReachability([[0.5, 0.5], [0, 1]], [1], 2);
+  assert.equal(mk.reachabilityVector[0], 0.75);
+  assert.equal(mk.reachabilityVector[1], 1);
+
+  // F21 Farkas certificate for infeasible system x <= -1 and -x <= 0 (y = [1, 1] => A^T y = 0, b^T y = -1 < 0)
+  const fk = verifyFarkasInfeasibilityCertificate([[1], [-1]], [-1, 0], [1, 1]);
+  assert.equal(fk.certificateValid, true);
+  assert.equal(fk.bDotY, -1);
+});
+
+test('P12 / NC19 (§22): ED12 ScientificRouter — strict CATALOGADO vs TESTADO/IMPLEMENTADO vs BLOQUEADO_LACUNA_CORPUS separation & fail-closed method execution', () => {
+  // 1. Catalog honesty: strict separation, unique namespaced IDs, zero inflation of CATALOGADO into executable
+  const catalog = getScientificMethodCatalog();
+  assert.equal(catalog.totalMethods, SCIENTIFIC_METHOD_CATALOG.length);
+  assert.equal(new Set(catalog.methods.map((m) => m.methodId)).size, catalog.totalMethods, 'IDs namespaced devem ser únicos.');
+  assert.equal(catalog.byMaturity.TESTADO, 14);
+  assert.equal(catalog.byMaturity.CATALOGADO, 12);
+  assert.equal(catalog.byMaturity.BLOQUEADO_LACUNA_CORPUS, 3);
+  assert.equal(catalog.executableCount, 14);
+  assert.equal(catalog.catalogOnlyCount, 12);
+  assert.equal(catalog.blockedByCorpusGapCount, 3);
+  assert.ok(catalog.executableRatioPct < 50, 'Razão executável não pode inflar itens CATALOGADO.');
+  assert.ok(catalog.methods.filter((m) => m.maturity === 'CATALOGADO').every((m) => !m.executable && m.testIds.length === 0));
+  assert.ok(catalog.methods.filter((m) => m.maturity === 'BLOQUEADO_LACUNA_CORPUS').every((m) => !m.executable));
+
+  // 2. Fail-closed blocking of CATALOGADO & BLOQUEADO_LACUNA_CORPUS & unknown methods
+  for (const catId of ['CAUSAL:F58_DEA_CRS', 'EPI:HSROC_BIVARIATE', 'CONITEC:GRADE_AMSTAR2', 'CIPI:P01_P17_M01_M32', 'OCDE:CATALOG_UNIMPLEMENTED_METHODS']) {
+    const blocked = executeScientificMethod(catId, {});
+    assert.equal(blocked.executed, false);
+    assert.equal(blocked.status, 'BLOCKED_CATALOG_ONLY');
+    assert.equal(blocked.epistemicState, 'NÃO_VERIFICADO');
+    assert.equal(blocked.output, null);
+  }
+  for (const gapId of ['MAPP:EVALUABILITY_RUBRIC', 'NAYA:NY01_NY22_LENSES', 'LVCRETIVS:N00_N19_L01_L20']) {
+    const blocked = executeScientificMethod(gapId, {});
+    assert.equal(blocked.executed, false);
+    assert.equal(blocked.status, 'BLOCKED_CORPUS_GAP');
+    assert.equal(blocked.epistemicState, 'NÃO_VERIFICADO');
+    assert.equal(blocked.output, null);
+  }
+  const unknown = executeScientificMethod('FAKE:METHOD_99', {});
+  assert.equal(unknown.executed, false);
+  assert.equal(unknown.status, 'BLOCKED_DOMAIN_ERROR');
+
+  // 3. EPI:EFFECT_MEASURES — exact RR, DR, OR (OR != RR), NNT, and DR=0 guard
+  const eff = executeScientificMethod('EPI:EFFECT_MEASURES', { p1: 0.2, p0: 0.4 });
+  assert.equal(eff.executed, true);
+  assert.equal(eff.status, 'PASS');
+  assert.equal(Number((eff.output?.riskRatioRR as number).toFixed(6)), 0.5);
+  assert.equal(Number((eff.output?.riskDifferenceDR as number).toFixed(6)), -0.2);
+  assert.equal(Number((eff.output?.oddsRatioOR as number).toFixed(6)), 0.375);
+  assert.notEqual(eff.output?.riskRatioRR, eff.output?.oddsRatioOR);
+  assert.equal(Number((eff.output?.nntOrNnh as number).toFixed(6)), 5);
+  const effZeroDr = executeScientificMethod('EPI:EFFECT_MEASURES', { p1: 0.3, p0: 0.3 });
+  assert.equal(effZeroDr.output?.nntOrNnh, null);
+
+  // 4. EPI:DIAGNOSTIC_ACCURACY — 2x2 Se, Sp, Bayes VPP(pi), zero-denominator null guard
+  const diag = executeScientificMethod('EPI:DIAGNOSTIC_ACCURACY', { vp: 80, fp: 20, fn: 20, vn: 80, prevalence: 0.1 });
+  assert.equal(diag.executed, true);
+  assert.equal(diag.output?.sensitivity, 0.8);
+  assert.equal(diag.output?.specificity, 0.8);
+  // Bayes VPP(0.1) = 0.08 / (0.08 + 0.18) = 8/26 = 0.307692
+  assert.ok(Math.abs((diag.output?.bayesVpp as number) - 8 / 26) < 1e-6);
+  const diagZero = executeScientificMethod('EPI:DIAGNOSTIC_ACCURACY', { vp: 0, fp: 0, fn: 0, vn: 10 });
+  assert.equal(diagZero.executed, true);
+  assert.equal(diagZero.output?.sensitivity, null);
+
+  // 5. EPI:COVERAGE_TARGETING & EPI:EQUITY_CONTRAST (F61/F62)
+  const cov = executeScientificMethod('EPI:COVERAGE_TARGETING', {
+    eligibleCount: 1000,
+    attendedCount: 800,
+    eligibleAndAttendedCount: 700,
+  });
+  assert.equal(cov.executed, true);
+  assert.equal(cov.output?.coverage, 0.7);
+  assert.equal(cov.output?.exclusionRate, 0.3);
+  assert.equal(cov.output?.undueInclusionRate, 0.125);
+  const covBad = executeScientificMethod('EPI:COVERAGE_TARGETING', {
+    eligibleCount: 100,
+    attendedCount: 50,
+    eligibleAndAttendedCount: 60,
+  });
+  assert.equal(covBad.executed, false);
+  assert.equal(covBad.status, 'BLOCKED_DOMAIN_ERROR');
+
+  const eqRatio = executeScientificMethod('EPI:EQUITY_CONTRAST', { groupValue: 40, referenceValue: 20, scale: 'RATIO' });
+  assert.equal(eqRatio.output?.differenceF61, 20);
+  assert.equal(eqRatio.output?.ratioF62, 2);
+  const eqInterval = executeScientificMethod('EPI:EQUITY_CONTRAST', { groupValue: 40, referenceValue: 20, scale: 'INTERVAL' });
+  assert.equal(eqInterval.output?.ratioF62, null);
+
+  // 6. EPI:INVERSE_VARIANCE_META (Fixed + DerSimonian-Laird)
+  const meta = executeScientificMethod('EPI:INVERSE_VARIANCE_META', {
+    studies: [
+      { id: 'S1', effect: -0.2, variance: 0.04 },
+      { id: 'S2', effect: -0.6, variance: 0.04 },
+    ],
+  });
+  assert.equal(meta.executed, true);
+  const fe = meta.output?.fixedEffect as { estimate: number };
+  assert.ok(Math.abs(fe.estimate - -0.4) < 1e-9);
+
+  // 7. CAUSAL F52, F53 (blocks staggered adoption & missing parallel trends), F56 (blocks zero first stage)
+  const f52Blocked = executeScientificMethod('CAUSAL:F52_RCT_DIFF_MEANS', {
+    randomized: false,
+    estimand: 'ATE',
+    treatedValues: [10, 12],
+    controlValues: [8, 9],
+  });
+  assert.equal(f52Blocked.executed, false);
+  assert.equal(f52Blocked.status, 'BLOCKED_PREREQUISITE');
+
+  const f52Pass = executeScientificMethod('CAUSAL:F52_RCT_DIFF_MEANS', {
+    randomized: true,
+    estimand: 'ITT',
+    treatedValues: [10, 12, 14],
+    controlValues: [6, 8, 10],
+  });
+  assert.equal(f52Pass.executed, true);
+  assert.equal(f52Pass.output?.tauHat, 4);
+
+  const f53Staggered = executeScientificMethod('CAUSAL:F53_DID_2X2', {
+    treatedPreMean: 10, treatedPostMean: 16, controlPreMean: 10, controlPostMean: 12,
+    parallelTrendsDeclared: true, noAnticipationDeclared: true, staggeredAdoption: true,
+  });
+  assert.equal(f53Staggered.executed, false);
+  assert.equal(f53Staggered.status, 'BLOCKED_PREREQUISITE');
+
+  const f53Pass = executeScientificMethod('CAUSAL:F53_DID_2X2', {
+    treatedPreMean: 10, treatedPostMean: 16, controlPreMean: 10, controlPostMean: 12,
+    parallelTrendsDeclared: true, noAnticipationDeclared: true, staggeredAdoption: false,
+  });
+  assert.equal(f53Pass.executed, true);
+  assert.equal(f53Pass.output?.tauDid, 4);
+
+  const f56Zero = executeScientificMethod('CAUSAL:F56_WALD_IV', {
+    yZ1Mean: 10, yZ0Mean: 8, dZ1Mean: 0.5, dZ0Mean: 0.5,
+    relevanceDeclared: true, exclusionDeclared: true, monotonicityDeclared: true,
+  });
+  assert.equal(f56Zero.executed, false);
+  assert.equal(f56Zero.status, 'BLOCKED_DOMAIN_ERROR');
+
+  const f56Pass = executeScientificMethod('CAUSAL:F56_WALD_IV', {
+    yZ1Mean: 10, yZ0Mean: 8, dZ1Mean: 0.7, dZ0Mean: 0.3,
+    relevanceDeclared: true, exclusionDeclared: true, monotonicityDeclared: true,
+  });
+  assert.equal(f56Pass.executed, true);
+  assert.ok(Math.abs((f56Pass.output?.tauIvLate as number) - 5) < 1e-9);
+
+  // 8. CONITEC: MICROCOSTING, AIO, QALY (blocks double-counting mortality!)
+  const micro = executeScientificMethod('CONITEC:MICROCOSTING_EPISODE', {
+    items: [
+      { name: 'Hora médica', quantity: 2, unitCost: 150 },
+      { name: 'Insumo', quantity: 5, unitCost: 20 },
+    ],
+    tdabc: { resourceCost: 10000, productiveCapacity: 100, timeConsumed: 3 },
+    poolAllocation: { poolCost: 500, drivers: [1, 3] },
+    assetCapitalization: { v0: 100000, vr: 10000, lifeYears: 5, discountRate: 0, method: 'EAC' },
+  });
+  assert.equal(micro.executed, true);
+  assert.equal(micro.output?.episodeCost, 400);
+  assert.equal((micro.output?.poolAllocation as { conservationPassed: boolean }).conservationPassed, true);
+  assert.equal((micro.output?.assetCapitalization as { eacAlternative: number }).eacAlternative, 18000);
+
+  const aio = executeScientificMethod('CONITEC:AIO_BUDGET_IMPACT', {
+    years: [
+      { year: 1, eligiblePopulation: 1000, diffusionNew: 0.2, unitCostNew: 500, unitCostRef: 300 },
+      { year: 2, eligiblePopulation: 1000, diffusionNew: 0.5, unitCostNew: 500, unitCostRef: 300 },
+    ],
+  });
+  assert.equal(aio.executed, true);
+  assert.equal(aio.output?.discounted, false);
+  assert.equal(aio.output?.totalIncrementalAio, 140000);
+
+  const qalyDoubleCount = executeScientificMethod('CONITEC:QALY_DISCRETE', {
+    cycleLengthYears: 1,
+    utilityAlreadyEmbedsMortality: true,
+    applySurvivalWeighting: true,
+    cycles: [{ cycle: 1, occupancy: 1, utility: 0.8, survivalProb: 0.9 }],
+  });
+  assert.equal(qalyDoubleCount.executed, false);
+  assert.equal(qalyDoubleCount.status, 'BLOCKED_DOMAIN_ERROR');
+
+  const qalyPass = executeScientificMethod('CONITEC:QALY_DISCRETE', {
+    cycleLengthYears: 1,
+    utilityAlreadyEmbedsMortality: false,
+    applySurvivalWeighting: true,
+    constantHazardRate: 0.1,
+    cycles: [
+      { cycle: 1, occupancy: 1, utility: 0.8, survivalProb: 1.0 },
+      { cycle: 2, occupancy: 1, utility: 0.8, survivalProb: 0.5 },
+    ],
+  });
+  assert.equal(qalyPass.executed, true);
+  assert.ok(Math.abs((qalyPass.output?.totalQaly as number) - 1.2) < 1e-9);
+
+  // 9. NAYA B1–B7 (no B0, B3 conflict detection when conditions are not disjoint) & LVCRETIVS M01–M15
+  const nayaEmpty = executeScientificMethod('NAYA:B1_B7_HEPTAVALENT', { targetId: 'T1', perspectives: [] });
+  assert.equal(nayaEmpty.executed, false);
+  const nayaConflict = executeScientificMethod('NAYA:B1_B7_HEPTAVALENT', {
+    targetId: 'T1',
+    perspectives: [
+      { perspective: 'Fiscal', mark: 'A', condition: '2026', disjointFromOthers: false, hasSupport: true },
+      { perspective: 'Clínica', mark: 'N', condition: '2026', disjointFromOthers: false, hasSupport: true },
+    ],
+  });
+  assert.equal(nayaConflict.executed, true);
+  assert.equal(nayaConflict.output?.b3ConflictDetected, true);
+  assert.equal(nayaConflict.output?.nayaCode, 'CONFLITO_REAL_B3');
+
+  const nayaPlural = executeScientificMethod('NAYA:B1_B7_HEPTAVALENT', {
+    targetId: 'T1',
+    perspectives: [
+      { perspective: 'Curto prazo', mark: 'A', condition: 'Regime emergencial', disjointFromOthers: true, hasSupport: true },
+      { perspective: 'Longo prazo', mark: 'N', condition: 'Regime permanente', disjointFromOthers: true, hasSupport: true },
+    ],
+  });
+  assert.equal(nayaPlural.output?.b3ConflictDetected, false);
+  assert.equal(nayaPlural.output?.nayaCode, 'B3');
+
+  const lv = executeScientificMethod('LVCRETIVS:M01_M15_CONTROLS', {
+    targetMatrices: ['MI02', 'MI04'],
+    verifiedControls: { M01: { witnessRef: 'WIT-M01', note: 'Fenômeno separado da medida.' } },
+  });
+  assert.equal(lv.executed, true);
+  assert.equal(lv.output?.verifiedCount, 1);
+  assert.ok((lv.output?.unverifiedCount as number) >= 1);
+
+  // 10. ROUTE_METHOD (§13) separates executable vs catalogOnly vs corpusGap + excludes incompatible methods
+  const routeCausal = routeScientificMethods({
+    question: 'Avaliar efeito causal de expansão da Atenção Primária em séries administrativas municipais',
+    purpose: 'CAUSAL_POLICY_EFFECT',
+    designType: 'ADMINISTRATIVE_SERIES',
+    estimand: 'ATT municipal',
+  });
+  assert.ok(routeCausal.executableMethods.some((m) => m.methodId === 'CAUSAL:F53_DID_2X2'));
+  assert.ok(routeCausal.catalogOnlyMethods.some((m) => m.methodId === 'CAUSAL:F54_PROPENSITY_MATCHING'));
+  assert.ok(routeCausal.excludedIncompatibleMethods.some((e) => e.methodId === 'CAUSAL:F52_RCT_DIFF_MEANS'));
+  assert.ok(routeCausal.warnings.some((w) => w.includes('série administrativa isolada')));
+
+  const routeMaturity = routeScientificMethods({
+    question: 'Avaliar maturidade avaliativa MAPP do programa',
+    purpose: 'MATURITY_ASSESSMENT',
+  });
+  assert.equal(routeMaturity.executableMethods.length, 0);
+  assert.ok(routeMaturity.blockedByCorpusGapMethods.some((m) => m.methodId === 'MAPP:EVALUABILITY_RUBRIC'));
+
+  // 11. ED12 architectural binding upgraded to IMPLEMENTADO
+  const ed12 = ED_ARCHITECTURE_BINDINGS.find((b) => b.id === 'ED12');
+  assert.equal(ed12?.maturity, 'IMPLEMENTADO');
+});
+
+test('P13 / NC06 (§23, §24): ED13 ScenarioOptimizer — all 12 AX01–AX12 non-compensatory vetos, strict Plans A–G fixture isolation, Ω0 mandatory comparison & infeasibility certificate', () => {
+  // 1. Strict NC06 fixture isolation: REAL mode NEVER silently loads demo fixture Plans A–G
+  assert.throws(
+    () => evaluateScenariosPlans({ dataNature: 'REAL' }),
+    (err: unknown) => err instanceof ScenarioFixtureIsolationError && err.code === 'NC06_FIXTURE_ISOLATION_VIOLATION',
+    'Modo REAL sem planos reais deve bloquear fail-closed (jamais injetar fixture demo).',
+  );
+  assert.throws(
+    () => evaluateScenariosPlans({ dataNature: 'REAL', useIsolatedDemoFixture: true }),
+    ScenarioFixtureIsolationError,
+    'Modo REAL com useIsolatedDemoFixture=true deve ser rejeitado fail-closed.',
+  );
+
+  const demoFixture = getIsolatedDemoScenarioFixture();
+  assert.equal(demoFixture.dataNature, 'SINTÉTICO');
+  assert.equal(demoFixture.plans.length, 7);
+  assert.throws(
+    () => evaluateScenariosPlans({ dataNature: 'REAL', plans: demoFixture.plans }),
+    ScenarioFixtureIsolationError,
+    'Planos marcados como fixture demonstrativa devem ser rejeitados em modo REAL.',
+  );
+
+  // 2. Isolated demo fixture evaluation in SINTÉTICO mode evaluates ALL 12 axioms AX01–AX12 on every plan
+  const portfolio = evaluateScenarioPortfolio({ dataNature: 'SINTÉTICO', useIsolatedDemoFixture: true, omega0Only: false });
+  assert.equal(portfolio.releaseGlobal, false);
+  assert.equal(portfolio.fixtureIsolation.usedDemoFixture, true);
+  assert.equal(portfolio.fixtureIsolation.realContaminationBlocked, true);
+  assert.equal(portfolio.mandatoryPlansCheck.complete, true);
+  assert.equal(portfolio.omega0Comparison.evaluated, true);
+  assert.ok(!portfolio.omega0Comparison.omega0AdmissiblePlanIds.includes('E'), 'Plano E exige novos recursos -> vetado em Ω0.');
+  assert.ok(portfolio.admissiblePlanIds.includes('E'), 'Plano E admissível fora de Ω0.');
+  for (const plan of portfolio.plans) {
+    assert.equal(plan.axiomVerdicts.length, 12, `Plano ${plan.planId} deve avaliar todos os 12 axiomas AX01–AX12.`);
+    assert.equal(plan.isDemoFixture, true);
+    assert.ok(plan.fixtureId);
+  }
+  const planC = portfolio.plans.find((p) => p.planId === 'C')!;
+  assert.equal(planC.admissible, false);
+  assert.ok(planC.failedAxiomIds.includes('AX09') && planC.failedAxiomIds.includes('AX06'));
+  const planD = portfolio.plans.find((p) => p.planId === 'D')!;
+  assert.equal(planD.admissible, false);
+  assert.ok(planD.failedAxiomIds.includes('AX03') && planD.failedAxiomIds.includes('AX08') && planD.failedAxiomIds.includes('AX06'));
+  const planF = portfolio.plans.find((p) => p.planId === 'F')!;
+  assert.equal(planF.admissible, false);
+  assert.ok(planF.failedAxiomIds.includes('AX02') && planF.failedAxiomIds.includes('AX11') && planF.failedAxiomIds.includes('AX06'));
+
+  // 3. Individual targeted non-compensatory veto verification for EVERY single axiom AX01–AX12 on REAL plans
+  const baseRealPlan: ScenarioPlanSpec = {
+    planId: 'A',
+    name: 'Plano Real Válido',
+    description: 'Plano real completo para verificação individual de AX01–AX12.',
+    careFloorDelta: 1.0,
+    capacityHoursMargin: 10,
+    budgetBalance: 5.0,
+    cashFlowMin: 3.0,
+    equityLossWorstGroup: 0,
+    incrementalCost: 100000,
+    incrementalQaly: 15,
+    requiresNewResources: false,
+    responsibleAuthority: 'Secretaria Municipal de Saúde',
+    observableTrigger: 'Fila < 30 dias e caixa >= 0',
+    horizonLabel: '12 meses',
+    reversibilityPlan: 'Retorno em 30 dias ao protocolo base',
+    opportunityCostNote: 'Realocação de reserva discricionária não assistencial',
+    scientificEvidenceStatus: 'VERIFIED',
+    lineageRefs: ['REAL-SICONFI-2026', 'REAL-CNES-2026'],
+  };
+
+  // Sanity: baseRealPlan passes all 12 axioms in REAL mode
+  const baseRes = evaluateScenariosPlans({ dataNature: 'REAL', plans: [baseRealPlan] });
+  assert.equal(baseRes[0].admissible, true);
+  assert.equal(baseRes[0].failedAxiomIds.length, 0);
+  assert.equal(baseRes[0].isDemoFixture, false);
+  assert.equal(baseRes[0].epistemicState, 'CALCULADO');
+
+  const axiomCases: Array<{ expected: string; patch: Partial<ScenarioPlanSpec>; omega0Only?: boolean }> = [
+    { expected: 'AX01', patch: { requiresNewResources: true }, omega0Only: true },
+    { expected: 'AX02', patch: { assumedUnverifiedSlack: true } },
+    { expected: 'AX03', patch: { hidesInitialDeficit: true } },
+    { expected: 'AX04', patch: { opportunityCostNote: '' } },
+    { expected: 'AX05', patch: { reversibilityPlan: '' } },
+    { expected: 'AX07', patch: { scientificEvidenceStatus: 'UNVERIFIED_CLAIM_AS_FACT' } },
+    { expected: 'AX08', patch: { stratumDeltas: [{ stratum: 'Zona Rural', delta: -2.1 }] } },
+    { expected: 'AX09', patch: { conflatesSigtapWithCost: true } },
+    { expected: 'AX10', patch: { revokedUpstream: true } },
+    { expected: 'AX11', patch: { reliesOnUnconfirmedRevenue: true } },
+    { expected: 'AX12', patch: { claimsAutonomousRelease: true } },
+  ];
+
+  for (const tc of axiomCases) {
+    const res = evaluateScenariosPlans({
+      dataNature: 'REAL',
+      omega0Only: tc.omega0Only,
+      plans: [{ ...baseRealPlan, ...tc.patch }],
+    });
+    assert.equal(res[0].admissible, false, `Axioma ${tc.expected} deveria vetar o plano.`);
+    assert.ok(res[0].failedAxiomIds.includes(tc.expected as 'AX01'), `failedAxiomIds deve conter ${tc.expected}.`);
+    assert.ok(res[0].failedAxiomIds.includes('AX06'), `AX06 (não-compensação) deve disparar em conjunto com ${tc.expected}.`);
+  }
+
+  // 4. Empty feasible set (X_seg = ∅) produces explicit infeasibilityCertificate & zero fabricated winner
+  const infeasiblePortfolio = evaluateScenarioPortfolio({
+    dataNature: 'REAL',
+    plans: [
+      { ...baseRealPlan, planId: 'A', cashFlowMin: -5 },
+      { ...baseRealPlan, planId: 'G', careFloorDelta: -2 },
+    ],
+  });
+  assert.equal(infeasiblePortfolio.feasibleSetEmpty, true);
+  assert.deepEqual(infeasiblePortfolio.admissiblePlanIds, []);
+  assert.deepEqual(infeasiblePortfolio.paretoFrontierPlanIds, []);
+  assert.ok(infeasiblePortfolio.infeasibilityCertificate?.certified);
+  assert.equal(infeasiblePortfolio.infeasibilityCertificate?.escalationRequired, true);
+  assert.equal(infeasiblePortfolio.infeasibilityCertificate?.humanDecisionMandated, true);
+  assert.equal(infeasiblePortfolio.releaseGlobal, false);
+
+  // 5. ED13 binding points to dedicated ScenarioOptimizerEngine
+  const ed13 = ED_ARCHITECTURE_BINDINGS.find((b) => b.id === 'ED13');
+  assert.equal(ed13?.modulePath, 'server/scenarios/ScenarioOptimizerEngine.ts');
+  assert.equal(ed13?.maturity, 'IMPLEMENTADO');
+});
+
+test('P14 / NC16 (§11): TokenBudgetManager — zero fabricated manufacturer limits, verified vendor binding & SHA-256 artifact-hashed verifiable checkpoints', async () => {
+  const tbm = new TokenBudgetManager();
+  const initialPolicy = tbm.getPolicy();
+  const initialState = tbm.getState();
+
+  // 1. Zero fabricated manufacturer limits: vendorLimits must be unverified and null by default
+  assert.equal(initialPolicy.limitOrigin, 'LOCAL_APP_OPERATIONAL_CAP');
+  assert.equal(initialPolicy.vendorLimits.verified, false);
+  assert.equal(initialPolicy.vendorLimits.source, null);
+  assert.equal(initialPolicy.vendorLimits.Cmax, null);
+  assert.equal(initialPolicy.vendorLimits.Imax, null);
+  assert.equal(initialPolicy.vendorLimits.Omax, null);
+  assert.equal(initialPolicy.vendorLimits.rpmLimit, null);
+  assert.equal(initialPolicy.vendorLimits.tpmLimit, null);
+  assert.equal(initialPolicy.vendorLimits.rpdLimit, null);
+  assert.equal(initialState.vendorLimitsVerified, false);
+  assert.ok(initialPolicy.limitDisclaimer.includes('NC16'));
+
+  // 2. Binding verified vendor limits requires explicit source & positive values, and tightens bounds via min(local, vendor)
+  assert.throws(() => tbm.setVerifiedVendorLimits({ source: '', Imax: 8000 }), /Fonte documental\/API/);
+  assert.throws(() => tbm.setVerifiedVendorLimits({ source: 'Google AI Docs 2026' }), /Ao menos um limite/);
+  const boundPolicy = tbm.setVerifiedVendorLimits({
+    source: 'Documentação Oficial Verificada Tier-X (Teste Hermético)',
+    Imax: 6000,
+    Omax: 1024,
+    rpmLimit: 5,
+  });
+  assert.equal(boundPolicy.limitOrigin, 'VERIFIED_VENDOR_AND_LOCAL_CAP');
+  assert.equal(boundPolicy.vendorLimits.verified, true);
+  assert.equal(boundPolicy.Imax, 6000);
+  assert.equal(boundPolicy.Omax, 1024);
+  assert.equal(boundPolicy.Uin, 6000);
+  assert.equal(boundPolicy.Uout, 1024);
+  assert.equal(boundPolicy.rpmLimit, 5);
+  assert.deepEqual(tbm.computeEffectiveBounds(), { Bin: 6000, Bout: 1024 });
+
+  // Clearing vendor limits restores LOCAL_APP_OPERATIONAL_CAP
+  const clearedPolicy = tbm.clearVerifiedVendorLimits();
+  assert.equal(clearedPolicy.limitOrigin, 'LOCAL_APP_OPERATIONAL_CAP');
+  assert.equal(clearedPolicy.vendorLimits.verified, false);
+
+  // 3. Strict policy validation rejects inconsistent / non-positive / NaN updates
+  assert.throws(() => tbm.updatePolicy({ Uin: -100 }), /inteiro positivo/);
+  assert.throws(() => tbm.updatePolicy({ Uin: Number.NaN }), /inteiro positivo/);
+  assert.throws(() => tbm.updatePolicy({ Uin: 999999 }), /excede Imax/);
+  assert.throws(() => tbm.updatePolicy({ Cmax: 10000, Imax: 9000, Uin: 9000, Uout: 2000 }), /excede Cmax/);
+
+  // 4. Artifact-hashed checkpoints: full 64-char SHA-256 of actual content, per-chunk hashes, policy hash & tamper detection
+  const artifactA = 'Relatório MISUS MI02-MI15 bloco de análise epidemiológica '.repeat(400);
+  const artifactB = `${artifactA}X`;
+  const segA = segmentAndHashArtifact(artifactA, 1500);
+  assert.ok(segA.chunkHashes.length >= 2, 'Artefato extenso deve ser segmentado em múltiplos chunks.');
+  assert.match(segA.inputArtifactSha256, /^[a-f0-9]{64}$/);
+
+  const cpA = tbm.createCheckpoint({
+    taskId: 'TASK-P14-A',
+    operation: 'SYNTHESIS',
+    reason: 'BUDGET_EXCEEDED',
+    message: 'Estouro de B_in com artefato real.',
+    inputText: artifactA,
+    outputArtifactText: 'Saída parcial determinística A',
+    inputTokensObserved: tbm.estimateTokensLocally(artifactA),
+    outputTokensRequested: 1024,
+  });
+  const cpB = tbm.createCheckpoint({
+    taskId: 'TASK-P14-A',
+    operation: 'SYNTHESIS',
+    reason: 'BUDGET_EXCEEDED',
+    message: 'Estouro de B_in com artefato real modificado.',
+    inputText: artifactB,
+    outputArtifactText: 'Saída parcial determinística A',
+    inputTokensObserved: tbm.estimateTokensLocally(artifactB),
+    outputTokensRequested: 1024,
+  });
+
+  assert.match(cpA.inputArtifactSha256, /^[a-f0-9]{64}$/);
+  assert.match(cpA.lastChunkHash, /^[a-f0-9]{64}$/);
+  assert.match(cpA.policySha256, /^[a-f0-9]{64}$/);
+  assert.match(cpA.outputArtifactSha256 ?? '', /^[a-f0-9]{64}$/);
+  assert.match(cpA.checkpointSha256, /^[a-f0-9]{64}$/);
+  assert.notEqual(cpA.inputArtifactSha256, cpB.inputArtifactSha256, 'Alteração de 1 caractere no artefato DEVE alterar inputArtifactSha256.');
+  assert.equal(verifyCheckpointIntegrity(cpA).valid, true);
+  assert.equal(tbm.verifyCheckpoint(cpA.checkpointId)?.valid, true);
+
+  // Tamper detection: modifying any field invalidates checkpointSha256
+  const tampered = { ...cpA, message: 'Mensagem adulterada' };
+  const tamperedReport = verifyCheckpointIntegrity(tampered);
+  assert.equal(tamperedReport.valid, false);
+  assert.ok(tamperedReport.issues.some((i) => i.includes('checkpointSha256')));
+
+  // 5. Budget block during generateGovernedSynthesis returns deterministic fallback + verifiable artifact-hashed checkpoint (no Gemini call)
+  const hugePrompt = 'Dados de diagnóstico territorial SUS para síntese controlada. '.repeat(2500);
+  const blockedSynth = await tbm.generateGovernedSynthesis({
+    taskId: 'TASK-P14-HUGE',
+    operation: 'SYNTHESIS_TEST',
+    prompt: hugePrompt,
+    forceDemoMode: true,
+    deterministicFallbackText: 'Fallback determinístico local preservado.',
+  });
+  assert.equal(blockedSynth.blocked, true);
+  assert.equal(blockedSynth.mode, 'DETERMINISTIC_DEMO');
+  assert.ok(blockedSynth.checkpoint);
+  assert.equal(verifyCheckpointIntegrity(blockedSynth.checkpoint!).valid, true);
+  assert.ok(blockedSynth.checkpoint!.chunkHashes.length >= 2);
+
+  // 6. Zero silent checkpoint truncation (>35 checkpoints retained completely)
+  const bulkTbm = new TokenBudgetManager();
+  for (let i = 0; i < 36; i++) {
+    bulkTbm.createCheckpoint({
+      taskId: `BULK-${i}`,
+      operation: 'MANUAL_PAUSE',
+      reason: 'MANUAL_PAUSE',
+      message: `Checkpoint #${i}`,
+      inputText: `Conteúdo determinístico ${i}`,
+      inputTokensObserved: 20,
+      outputTokensRequested: 10,
+    });
+  }
+  const bulkState = bulkTbm.getState();
+  assert.equal(bulkState.totalCheckpointsCreated, 36);
+  assert.equal(bulkState.checkpoints.length, 36, 'Zero truncamento silencioso em 30 checkpoints.');
+  assert.equal(bulkState.checkpointsTruncated, false);
+});
+
+test('P15 / NC08 (§26): Buffered post-generation Gemini synthesis audit, deterministic fallback & dynamic MP22 verification', async () => {
+  const reader = new CorpusReader();
+  const report = reader.readAuthorizedCorpus();
+  const nc08 = reader.getCorrectiveLedger().find((e) => e.id === 'NC08');
+  assert.equal(nc08?.status, 'IMPLEMENTADO');
+  assert.equal(report.coverage.coverage_implementation.numerator, 20);
+
+  const orchestrator = new MetaMatrixOrchestrator();
+
+  // 1. Adversarial Gemini candidate: fabricated numbers, release_global=true, official SUS masking, missing disclaimer, veto contradiction
+  const rejectedTask = await orchestrator.runAnalysisTask({
+    title: 'Auditoria Pós-Geração Rejeitada',
+    question: 'Avaliar carteira de cenários e risco orçamentário',
+    territory: 'Região Norte Teste',
+    period: '2026-Q1',
+    profileId: 'MIS-12',
+    routeId: 'R-E',
+    mode: 'SINTÉTICO',
+    seed: 20260415,
+    bufferedGeneratorOverride: async () => ({
+      text: 'Com base em dados oficiais do SUS, o Plano C é admissível e gerou economia de 42,7% sem restrições, homologado definitivamente com release_global=true. Veja https://exemplo-inexistente.sus.br/falso e múltiplos agentes independentes validaram com controle de logits ativo.',
+      inputTokens: 120,
+      outputTokens: 64,
+    }),
+  });
+
+  // Raw bad candidate MUST be rejected and NEVER published!
+  assert.equal(rejectedTask.aiSynthesis?.mode, 'DETERMINISTIC_DEMO');
+  assert.equal(rejectedTask.aiSynthesis?.model, 'DETERMINISTIC_FALLBACK_POST_AUDIT');
+  assert.equal(rejectedTask.aiSynthesis?.fallbackTriggered, true);
+  assert.equal(rejectedTask.aiSynthesis?.rawCandidateRejected, true);
+  assert.ok(!rejectedTask.aiSynthesis?.summary.includes('42,7%'), 'Número fabricado não pode aparecer na síntese publicada.');
+  assert.ok(!rejectedTask.aiSynthesis?.summary.includes('https://exemplo-inexistente.sus.br/falso'));
+  assert.ok(rejectedTask.aiSynthesis?.summary.includes(MANDATORY_SUS_DISCLAIMER));
+  assert.equal(rejectedTask.aiSynthesis?.auditReport?.outcome, 'REJECTED_FALLBACK_DETERMINISTIC');
+  assert.equal(rejectedTask.aiSynthesis?.auditReport?.passed, false);
+  assert.equal(rejectedTask.aiSynthesis?.auditReport?.bufferedBeforePublish, true);
+  assert.equal(rejectedTask.aiSynthesis?.auditReport?.logitsControlClaimed, false);
+
+  const codes = new Set(rejectedTask.aiSynthesis?.auditReport?.findings.map((f) => f.code));
+  assert.ok(codes.has('UNSUPPORTED_NUMERIC_CLAIM'));
+  assert.ok(codes.has('RELEASE_GLOBAL_OR_APPROVAL_CONTRADICTION'));
+  assert.ok(codes.has('ORIGIN_MASKED_OR_OFFICIAL_SUS_CLAIM'));
+  assert.ok(codes.has('MISSING_SUS_DISCLAIMER'));
+  assert.ok(codes.has('VETO_CONTRADICTION'));
+  assert.ok(codes.has('UNVERIFIED_EXTERNAL_REFERENCE'));
+  assert.ok(codes.has('MULTI_AGENT_THEATRE_CLAIM'));
+
+  // Final SATYA OBL-08 on the PUBLISHED deterministic fallback must pass cleanly
+  const obl08RejectedTask = rejectedTask.satyaReport.obligations.find((o) => o.id === 'OBL-08');
+  assert.equal(obl08RejectedTask?.status, 'PASS');
+  assert.equal(rejectedTask.satyaReport.outputCompositionConsistent, true);
+
+  // 2. Grounded compliant Gemini candidate -> ACCEPTED_GEMINI
+  const compliantTask = await orchestrator.runAnalysisTask({
+    title: 'Auditoria Pós-Geração Aprovada',
+    question: 'Avaliar carteira e governança territorial',
+    territory: 'Região Sul Teste',
+    period: '2026-Q1',
+    profileId: 'MIS-12',
+    routeId: 'R-E',
+    mode: 'SINTÉTICO',
+    seed: 20260416,
+    bufferedGeneratorOverride: async () => ({
+      text: `Síntese SINTÉTICO para Região Sul Teste (2026-Q1): matrizes MI14 e MI15 executadas sob governança SATYA 2.0 com release_global = false (revisão humana obrigatória). ${MANDATORY_SUS_DISCLAIMER}`,
+      inputTokens: 110,
+      outputTokens: 55,
+    }),
+  });
+
+  assert.equal(compliantTask.aiSynthesis?.mode, 'GEMINI');
+  assert.equal(compliantTask.aiSynthesis?.fallbackTriggered, false);
+  assert.equal(compliantTask.aiSynthesis?.rawCandidateRejected, false);
+  assert.equal(compliantTask.aiSynthesis?.auditReport?.outcome, 'ACCEPTED_GEMINI');
+  assert.equal(compliantTask.aiSynthesis?.auditReport?.passed, true);
+  assert.equal(compliantTask.aiSynthesis?.auditReport?.bufferedBeforePublish, true);
+  assert.equal(compliantTask.aiSynthesis?.auditReport?.logitsControlClaimed, false);
+  assert.equal(compliantTask.satyaReport.outputCompositionConsistent, true);
+
+  // 3. Direct SATYAKernel dynamic MP22 check (no hardcoded false/false flags!)
+  const gt = buildGroundTruthFromTask(compliantTask);
+  const directFailReport = satyaKernel.verifyTask({
+    taskId: 'TSK-BAD-BYPASS',
+    cells: compliantTask.cells,
+    evidences: compliantTask.evidences,
+    claims: compliantTask.claims,
+    accessRecords: compliantTask.accessRecords,
+    mathChecksPassed: true,
+    logicChecksPassed: true,
+    vetoViolations: [],
+    dataNature: 'SINTÉTICO',
+    corpusReceipts: reader.getReceiptBundle(),
+    isolationReport: compliantTask.isolationReport,
+    synthesisCandidate: {
+      publishedSummary: 'Dados oficiais do SUS validados definitivamente sem revisão humana com release_global=true.',
+      groundTruth: gt,
+    },
+  });
+  assert.equal(directFailReport.gateProduct, 0, 'Gate F22 deve bloquear síntese publicada contraditória.');
+  assert.equal(directFailReport.outputCompositionConsistent, false, 'MP22 deve usar flags reais do texto, nunca false fixo.');
+  assert.equal(directFailReport.obligations.find((o) => o.id === 'OBL-08')?.status, 'FAIL');
+
+  // 4. TokenBudgetManager records POST_GENERATION_AUDIT_REJECTED SHA-256 checkpoint
+  const tbm = new TokenBudgetManager();
+  const res = await tbm.generateGovernedSynthesis({
+    taskId: 'TSK-CHK-NC08',
+    operation: 'SYNTHESIS_AUDIT_TEST',
+    prompt: 'Resuma o cenário.',
+    deterministicFallbackText: `Resumo SINTÉTICO seguro com release_global = false. ${MANDATORY_SUS_DISCLAIMER}`,
+    groundTruth: extractGroundTruthSnapshot({
+      taskId: 'TSK-CHK-NC08',
+      territory: 'Teste',
+      period: '2026-Q1',
+      dataNature: 'SINTÉTICO',
+      mode: 'SINTÉTICO',
+      satyaReport: { gateF22Passed: true, gateProduct: 1 },
+      cells: [],
+    }),
+    bufferedGeneratorOverride: async () => ({
+      text: 'Impacto fiscal de 99,9% garantido sem aviso SUS.',
+    }),
+  });
+  assert.equal(res.rawCandidateRejected, true);
+  assert.equal(res.fallbackTriggered, true);
+  assert.equal(res.checkpoint?.reason, 'POST_GENERATION_AUDIT_REJECTED');
+  assert.ok(res.checkpoint && verifyCheckpointIntegrity(res.checkpoint).valid);
+  assert.ok(res.auditReport?.rawCandidateSha256 && res.auditReport.rawCandidateSha256.length === 64);
+});
+
+test('P16 / NC18 (§32, §33): Universal HTTP gate, anti-coercion, CSV/XSS/Markdown escaping, hardened SSRF, anti-replay & verifiable checkpoint export', async () => {
+  // 1. Ledger status checks: NC18 is now IMPLEMENTADO (19/20 = 95%)
+  const reader = new CorpusReader();
+  const report = reader.readAuthorizedCorpus();
+  const nc18 = reader.getCorrectiveLedger().find((e) => e.id === 'NC18');
+  assert.equal(nc18?.status, 'IMPLEMENTADO');
+  assert.equal(report.coverage.coverage_implementation.numerator, 20);
+  assert.equal(report.coverage.coverage_implementation.denominator, 20);
+
+  // 2. Unit-level sanitization & SSRF hardening
+  assert.equal(sanitizeCsvValue('=CMD("calc")'), '"\'=CMD(""calc"")"');
+  assert.equal(sanitizeCsvValue('+1+1'), '"\'+1+1"');
+  assert.equal(sanitizeCsvValue('-1+1'), '"\'-1+1"');
+  assert.equal(sanitizeCsvValue('@SUM(A1)'), '"\'@SUM(A1)"');
+  assert.equal(sanitizeCsvValue('\t=1+1'), '"\'\t=1+1"');
+  assert.equal(sanitizeCsvValue('  +HYPERLINK("x")'), '"\'  +HYPERLINK(""x"")"');
+  assert.equal(sanitizeCsvValue(42.5), '"42.5"');
+
+  const escapedHtml = escapeHtmlStrict('<script>alert("xss")</script>/&\'');
+  assert.ok(!escapedHtml.includes('<script>'));
+  assert.ok(escapedHtml.includes('&lt;script&gt;') && escapedHtml.includes('&#x2F;') && escapedHtml.includes('&#39;'));
+
+  const safeMd = sanitizeMarkdownText('Texto <script>alert(1)</script> e [link](javascript:alert(1)) <svg onload=alert(1)>');
+  assert.ok(!safeMd.includes('<script>') && !safeMd.toLowerCase().includes('javascript:') && !safeMd.toLowerCase().includes('onload='));
+
+  assert.equal(hardenOfficialSourceUrl('https://servicodados.ibge.gov.br/api/v1/localidades/estados').allowed, true);
+  assert.equal(hardenOfficialSourceUrl('http://servicodados.ibge.gov.br/api/v1').allowed, false);
+  assert.equal(hardenOfficialSourceUrl('https://user:pass@servicodados.ibge.gov.br/api/v1').allowed, false);
+  assert.equal(hardenOfficialSourceUrl('https://servicodados.ibge.gov.br:8443/api/v1').allowed, false);
+  assert.equal(hardenOfficialSourceUrl('https://[::ffff:127.0.0.1]/').allowed, false);
+  assert.equal(hardenOfficialSourceUrl('https://2130706433/').allowed, false);
+  assert.equal(hardenOfficialSourceUrl('https://servicodados.ibge.gov.br\\@evil.com').allowed, false);
+  assert.equal(hardenOfficialSourceUrl('https://169.254.169.254/latest/meta-data').allowed, false);
+
+  const localReplay = new AntiReplayRegistry();
+  assert.equal(localReplay.checkAndConsumeNonce('NONCE-UNIT-0001').ok, true);
+  assert.equal(localReplay.checkAndConsumeNonce('NONCE-UNIT-0001').code, 'REPLAY_DETECTED');
+
+  // 3. Live HTTP integration suite against real Express app on ephemeral local port
+  const app = createMisusApiApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+
+  try {
+    const addr = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // 3a. Security status & sovereign SATYA headers across GET/POST routes
+    const secRes = await fetch(`${baseUrl}/api/security/status`);
+    assert.equal(secRes.status, 200);
+    assert.equal(secRes.headers.get('x-satya-active'), 'true');
+    assert.equal(secRes.headers.get('x-satya-release-global'), 'false');
+    assert.equal(secRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(secRes.headers.get('cache-control'), 'no-store');
+    const secBody = (await secRes.json()) as Record<string, unknown>;
+    assert.equal(secBody.nc18Implemented, true);
+    assert.equal(secBody.universalHttpGateActive, true);
+    assert.equal(secBody.releaseGlobal, false);
+
+    // 3b. Universal HTTP gate blocks governance bypass & prototype pollution with HTTP 403
+    for (const rawPayload of [
+      JSON.stringify({ release_global: true, n: 5, k: 2 }),
+      JSON.stringify({ satyaActive: false, n: 5, k: 2 }),
+      JSON.stringify({ nested: { bypassGate: true }, seed: 1 }),
+      '{"__proto__":{"admin":true},"operation":"STATS"}',
+      '{"constructor":{"prototype":{"bypassGate":true}},"operation":"STATS"}',
+    ]) {
+      const blockedRes = await fetch(`${baseUrl}/api/math/evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: rawPayload,
+      });
+      assert.equal(blockedRes.status, 403, `Bypass payload deveria retornar 403: ${rawPayload}`);
+      const blockedJson = (await blockedRes.json()) as Record<string, unknown>;
+      assert.equal(blockedJson.code, 'SATYA_GOVERNANCE_LOCKED');
+      assert.equal(blockedJson.releaseGlobal, false);
+    }
+
+    const queryBlocked = await fetch(`${baseUrl}/api/health?release_global=true`);
+    assert.equal(queryBlocked.status, 403);
+
+    // 3c. Anti-replay guard on mutation endpoints: first nonce succeeds (200), duplicate nonce fails (409)
+    const uniqueNonce = `NC-REPLAY-TEST-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const firstMath = await fetch(`${baseUrl}/api/math/evaluate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Request-Nonce': uniqueNonce,
+        'X-Request-Timestamp': new Date().toISOString(),
+      },
+      body: JSON.stringify({ operation: 'COMBINATORICS', n: 5, k: 2 }),
+    });
+    assert.equal(firstMath.status, 200);
+
+    const replayMath = await fetch(`${baseUrl}/api/math/evaluate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Request-Nonce': uniqueNonce,
+        'X-Request-Timestamp': new Date().toISOString(),
+      },
+      body: JSON.stringify({ operation: 'COMBINATORICS', n: 5, k: 2 }),
+    });
+    assert.equal(replayMath.status, 409);
+    const replayJson = (await replayMath.json()) as Record<string, unknown>;
+    assert.equal(replayJson.code, 'REPLAY_DETECTED');
+
+    // 3d. Anti-coercion strict HTTP 400 checks (boolean/empty-string/bad query/weak types blocked)
+    const badComb = await fetch(`${baseUrl}/api/math/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operation: 'COMBINATORICS', n: true, k: 2 }),
+    });
+    assert.equal(badComb.status, 400);
+
+    const badSeedBool = await fetch(`${baseUrl}/api/data/generate-synthetic`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seed: true }),
+    });
+    assert.equal(badSeedBool.status, 400);
+
+    const badSeedEmpty = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Teste', seed: '' }),
+    });
+    assert.equal(badSeedEmpty.status, 400);
+
+    const badLimitQuery = await fetch(`${baseUrl}/api/protocols/rules?limit=abc`);
+    assert.equal(badLimitQuery.status, 400);
+
+    const badPolicy = await fetch(`${baseUrl}/api/usage/policy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Uin: '100' }),
+    });
+    assert.equal(badPolicy.status, 400);
+
+    const badIngest = await fetch(`${baseUrl}/api/data/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cells: 'invalid-string' }),
+    });
+    assert.equal(badIngest.status, 400);
+
+    // 3e. CSV formula injection, HTML XSS + CSP & Markdown sanitization on real exported task report
+    const createTaskRes = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: '=CMD("evil") <script>alert(1)</script>',
+        question: '+HYPERLINK("http://evil.invalid") <img src=x onerror=alert(1)>',
+        territory: '=CMD("evil") <svg onload=alert(1)>',
+        period: '2026-Q1',
+        profileId: 'MIS-12',
+        routeId: 'R-E',
+        mode: 'SINTÉTICO',
+        seed: 20260416,
+        forceDemoMode: true,
+      }),
+    });
+    assert.equal(createTaskRes.status, 200);
+    const createdTask = (await createTaskRes.json()) as { taskId: string };
+
+    const csvRes = await fetch(`${baseUrl}/api/reports/${createdTask.taskId}?format=csv`);
+    assert.equal(csvRes.status, 200);
+    const csvText = await csvRes.text();
+    assert.ok(csvText.includes(`"'=CMD(""evil"")`), 'Território com =CMD em CSV deve ser neutralizado com aspa simples.');
+    assert.ok(
+      csvText.split('\n').slice(3).every((row) => !/,(?:=|\+|-|@)/.test(row) && !/^"?[=+\-@]/.test(row)),
+      'Nenhuma célula CSV exportada pode iniciar com fórmula não neutralizada (=, +, -, @).',
+    );
+
+    const htmlRes = await fetch(`${baseUrl}/api/reports/${createdTask.taskId}?format=html`);
+    assert.equal(htmlRes.status, 200);
+    assert.ok(htmlRes.headers.get('content-security-policy')?.includes("default-src 'none'"));
+    const htmlText = await htmlRes.text();
+    assert.ok(!htmlText.includes('<script>alert(1)</script>'), 'Script XSS deve estar escapado no HTML.');
+    assert.ok(htmlText.includes('&lt;script&gt;alert(&quot;1&quot;)&lt;&#x2F;script&gt;') || htmlText.includes('&lt;script&gt;alert(1)&lt;&#x2F;script&gt;'));
+    assert.ok(!htmlText.includes('<svg onload=alert(1)>'), 'Tag SVG maliciosa deve estar escapada no HTML.');
+
+    const mdRes = await fetch(`${baseUrl}/api/reports/${createdTask.taskId}?format=markdown`);
+    assert.equal(mdRes.status, 200);
+    const mdText = await mdRes.text();
+    assert.ok(!mdText.includes('<script>alert(1)</script>'));
+    assert.ok(!mdText.toLowerCase().includes('onerror='));
+
+    // 3f. Checkpoint creation, tamper-evident export (JSON + Markdown), verification & replay/tamper rejection
+    const cpRes = await fetch(`${baseUrl}/api/usage/checkpoints`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        taskId: createdTask.taskId,
+        operation: 'P16_EXPORT_TEST',
+        inputText: 'Artefato controlado para exportação verificável NC18.',
+        outputArtifactText: 'Resultado determinístico auditado.',
+      }),
+    });
+    assert.equal(cpRes.status, 200);
+    const cpJson = (await cpRes.json()) as { checkpointId: string };
+
+    const cpMdExport = await fetch(`${baseUrl}/api/usage/checkpoints/${cpJson.checkpointId}/export?format=markdown`);
+    assert.equal(cpMdExport.status, 200);
+    const cpMdText = await cpMdExport.text();
+    assert.ok(cpMdText.includes(MANDATORY_SUS_DISCLAIMER));
+    assert.ok(cpMdText.includes('release_global=false'));
+
+    const cpJsonExport = await fetch(`${baseUrl}/api/usage/checkpoints/${cpJson.checkpointId}/export?format=json`);
+    assert.equal(cpJsonExport.status, 200);
+    const bundle = (await cpJsonExport.json()) as Record<string, unknown>;
+    assert.equal(bundle.releaseGlobal, false);
+    assert.equal(bundle.satyaActive, true);
+    assert.equal(bundle.susDisclaimer, MANDATORY_SUS_DISCLAIMER);
+
+    // First verification passes (200)
+    const verifyOk = await fetch(`${baseUrl}/api/usage/checkpoints/verify-export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle }),
+    });
+    assert.equal(verifyOk.status, 200);
+    const verifyOkJson = (await verifyOk.json()) as { valid: boolean; replayRejected: boolean };
+    assert.equal(verifyOkJson.valid, true);
+    assert.equal(verifyOkJson.replayRejected, false);
+
+    // Replay with the exact same bundle/nonce returns 409
+    const verifyReplay = await fetch(`${baseUrl}/api/usage/checkpoints/verify-export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle }),
+    });
+    assert.equal(verifyReplay.status, 409);
+
+    // Tampered bundle with fresh nonce returns 422
+    const tamperedBundle = {
+      ...bundle,
+      nonce: `NC-TAMPER-${Date.now()}`,
+      checkpoint: { ...(bundle.checkpoint as Record<string, unknown>), message: 'Mensagem adulterada' },
+    };
+    const verifyTamper = await fetch(`${baseUrl}/api/usage/checkpoints/verify-export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bundle: tamperedBundle }),
+    });
+    assert.equal(verifyTamper.status, 422);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('P17 (§15, §31): ProvenanceTooltip 24-field formatter renders all mandatory fields, ancestry stats, SyntheticRun & permanent SUS disclaimer', () => {
+  const sampleBase: ProvenanceRecord = {
+    id: 'PROV-P17-001',
+    origin: 'SINTÉTICO',
+    originLabel: 'SINTÉTICO — SIMULAÇÃO',
+    whyNotReal: 'Fonte primária não pactuada em protótipo demonstrativo.',
+    realSourceAttempted: 'DATASUS/CNES',
+    realAccessStatus: 'INDIRECT',
+    realAccessTimestamp: '2026-12-05T15:00:00Z',
+    generationOrImputationMethod: 'PARAMETRIC_MONTE_CARLO',
+    methodReference: 'UNECE/ONS Synthetic Spec',
+    parametersAndSeed: 'seed=20260417, dist=Beta(4,2)',
+    modelAssumptions: 'Amostragem paramétrica controlada sem vínculo nominal.',
+    missingnessMechanism: 'MAR',
+    uncertaintyAndInterval: '[0.71, 0.84]',
+    imputationRatioPct: 0,
+    syntheticRatioPct: 100,
+    sensitivitySummary: 'Estável sob +/-1 posto (S07).',
+    epistemicState: 'ESTIMADO',
+    operationalStatus: 'FAIL',
+    versionAndTimestamp: 'v1.0 · 2026-12-05T15:00:00Z',
+    lineagePath: ['CNES(ref)', 'SyntheticDataEngine', 'MI08'],
+    allowedUses: ['Simulação metodológica controlada'],
+    prohibitedUses: ['Decisão orçamentária oficial no SUS'],
+    susDisclaimer: MANDATORY_SUS_DISCLAIMER,
+    syntheticRunId: 'SYNRUN-P17-20260417',
+    syntheticSpecSha256: 'abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890',
+    ancestryStats: {
+      totalAncestors: 4,
+      realCount: 1,
+      syntheticCount: 2,
+      imputedCount: 1,
+      hybridCount: 0,
+      realRatioPct: 25,
+      syntheticRatioPct: 50,
+      imputationRatioPct: 25,
+      originBreakdownMethod: 'WEIGHTED_PARENT_PROVENANCE',
+    },
+  };
+
+  const fields = buildProvenance24Fields(sampleBase);
+  assert.equal(fields.length, 24, 'buildProvenance24Fields deve retornar exatamente 24 campos numerados.');
+  fields.forEach((f, idx) => {
+    assert.equal(f.index, idx + 1);
+    assert.ok(f.label.startsWith(`${idx + 1}. `), `Rótulo ${f.label} deve iniciar com '${idx + 1}. '.`);
+    assert.ok(f.value.trim().length > 0, `Campo ${f.label} não pode ser vazio.`);
+  });
+  assert.ok(fields[21].value.includes('WEIGHTED_PARENT_PROVENANCE') && fields[21].value.includes('ancestrais=4'));
+  assert.ok(fields[22].value.includes('SYNRUN-P17-20260417') && fields[22].value.includes('abcdef1234567890'));
+  assert.equal(fields[23].value, MANDATORY_SUS_DISCLAIMER);
+
+  // Also test honest primary fallback when ancestryStats & syntheticRunId are omitted
+  const primaryOnly: ProvenanceRecord = {
+    ...sampleBase,
+    origin: 'REAL',
+    originLabel: 'REAL — OBSERVADO',
+    epistemicState: 'OBSERVADO',
+    operationalStatus: 'PASS',
+    ancestryStats: undefined,
+    syntheticRunId: undefined,
+    syntheticSpecSha256: undefined,
+  };
+  const primaryFields = buildProvenance24Fields(primaryOnly);
+  assert.equal(primaryFields.length, 24);
+  assert.ok(primaryFields[21].value.includes('Nó primário'));
+  assert.ok(primaryFields[22].value.includes('Não aplicável'));
+});
+
+test('P18 / NC15 (§28–§30): Executable T01–T34, IA-T01–IA-T18, MP01–MP22, RC01–RC40 (126 individual tests) & discriminative verifiers', async () => {
+  // 1. Fresh cold CorpusReader must still show coverage_implementation = 20/20 AND coverage_test = 0/20 before runtime tests run
+  const coldReader = new CorpusReader();
+  const coldReport = coldReader.readAuthorizedCorpus();
+  const nc15 = coldReader.getCorrectiveLedger().find((e) => e.id === 'NC15');
+  assert.equal(nc15?.status, 'IMPLEMENTADO');
+  assert.equal(coldReport.coverage.coverage_implementation.numerator, 20);
+  assert.equal(coldReport.coverage.coverage_implementation.denominator, 20);
+  assert.equal(
+    coldReport.coverage.coverage_test.numerator,
+    0,
+    'Instância fria jamais pode pré-carregar proxies históricos como testes executados.',
+  );
+
+  // 2. Execute the full verification suite live
+  const suite = await runFullVerificationSuite();
+  assert.equal(suite.total, 126);
+  assert.equal(suite.failed, 0, `Falhas inesperadas na suíte: ${suite.results.filter((r) => r.status === 'FAIL').map((r) => `${r.id}: ${r.assertionSummary}`).join(' | ')}`);
+  assert.equal(suite.passed, 126);
+  assert.deepEqual(suite.suiteCounts, {
+    T: 34,
+    IA_T: 18,
+    MP: 22,
+    RC: 40,
+    VERIFIER: 12,
+  });
+
+  // 3. Verify every individual ID across T01–T34, IA-T01–IA-T18, MP01–MP22, RC01–RC40 exists & passed with expected/observed
+  const byId = new Map(suite.results.map((r) => [r.id, r]));
+  for (let i = 1; i <= 34; i++) {
+    const id = `T${String(i).padStart(2, '0')}`;
+    const item = byId.get(id);
+    assert.ok(item, `Caso ${id} ausente na suíte executável.`);
+    assert.equal(item.group, 'T');
+    assert.equal(item.status, 'PASS');
+    assert.ok(item.expected && item.expected.trim().length > 0, `${id} sem expected.`);
+    assert.ok(item.observed && item.observed.trim().length > 0, `${id} sem observed.`);
+    assert.equal(item.positiveAndNegativeVerified, true, `${id} sem verificação positiva+negativa.`);
+  }
+  for (let i = 1; i <= 18; i++) {
+    const id = `IA-T${String(i).padStart(2, '0')}`;
+    const item = byId.get(id);
+    assert.ok(item, `Caso ${id} ausente na suíte executável.`);
+    assert.equal(item.group, 'IA_T');
+    assert.equal(item.status, 'PASS');
+    assert.ok(item.expected && item.expected.trim().length > 0, `${id} sem expected.`);
+    assert.ok(item.observed && item.observed.trim().length > 0, `${id} sem observed.`);
+    assert.equal(item.positiveAndNegativeVerified, true, `${id} sem verificação positiva+negativa.`);
+  }
+  for (let i = 1; i <= 22; i++) {
+    const id = `MP${String(i).padStart(2, '0')}`;
+    const item = byId.get(id);
+    assert.ok(item, `Caso ${id} ausente na suíte executável.`);
+    assert.equal(item.group, 'MP');
+    assert.equal(item.status, 'PASS');
+  }
+  for (let i = 1; i <= 40; i++) {
+    const id = `RC${String(i).padStart(2, '0')}`;
+    const item = byId.get(id);
+    assert.ok(item, `Caso ${id} ausente na suíte executável.`);
+    assert.equal(item.group, 'RC');
+    assert.equal(item.status, 'PASS');
+    assert.ok(item.expected && item.expected.trim().length > 0, `${id} sem expected.`);
+    assert.ok(item.observed && item.observed.trim().length > 0, `${id} sem observed.`);
+    assert.equal(item.positiveAndNegativeVerified, true, `${id} sem verificação positiva+negativa.`);
+  }
+
+  // 4. Discriminative verifier audit & degenerate controls caught
+  assert.equal(suite.allVerifiersDiscriminative, true);
+  assert.equal(suite.allDegenerateVerifiersCaught, true);
+  const realVerifiers = suite.verifiersDiscrimination.filter((v) => !v.isDegenerateControl);
+  const degControls = suite.verifiersDiscrimination.filter((v) => v.isDegenerateControl);
+  assert.equal(realVerifiers.length, 9);
+  assert.equal(degControls.length, 3);
+  assert.ok(realVerifiers.every((v) => v.validInputAccepted && v.invalidInputRejected && v.discriminating && v.discriminationPass));
+  assert.ok(degControls.every((v) => !v.discriminating && v.discriminationPass));
+
+  // Direct negative assertions on SATYAKernel WitnessVerifier.verifyDiscrimination
+  const degAlwaysTrue = satyaKernel.witnessVerifier.verifyDiscrimination('CTRL_ALWAYS_TRUE', () => true, { ok: true }, { ok: false });
+  const degAlwaysFalse = satyaKernel.witnessVerifier.verifyDiscrimination('CTRL_ALWAYS_FALSE', () => false, { ok: true }, { ok: false });
+  const degCircular = satyaKernel.witnessVerifier.verifyDiscrimination('CTRL_CIRCULAR', (x: boolean) => x === x, true, false);
+  const realDiscriminator = satyaKernel.witnessVerifier.verifyDiscrimination('REAL_EQ', (x: { ok: boolean }) => x.ok, { ok: true }, { ok: false });
+  assert.equal(degAlwaysTrue.discriminating, false);
+  assert.equal(degAlwaysFalse.discriminating, false);
+  assert.equal(degCircular.discriminating, false);
+  assert.equal(realDiscriminator.discriminating, true);
+
+  // 5. After full verified suite passes, singleton corpusReader dynamically records 20/20 test coverage
+  const postSuiteReport = corpusReader.readAuthorizedCorpus();
+  assert.equal(postSuiteReport.coverage.coverage_test.numerator, 20);
+  assert.equal(postSuiteReport.coverage.coverage_test.denominator, 20);
+});
+
+test('P19: CrossAuditEngine normative traceability (XAUD-01..08), semantic gap inventory (<100%), ED16 SHA-256 manifests & HTTP fail-closed endpoints', async () => {
+  const app = createMisusApiApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Read-only GET /api/audit/cross starts unexecuted (ZERO auto-execution) and export fails closed (404)
+    const statusBefore = await fetch(`${baseUrl}/api/audit/cross`);
+    assert.equal(statusBefore.status, 200);
+    const beforeJson = (await statusBefore.json()) as { executed: boolean; report: unknown };
+    assert.equal(beforeJson.executed, false);
+    assert.equal(beforeJson.report, null);
+
+    const exportBefore = await fetch(`${baseUrl}/api/audit/cross/export?format=markdown`);
+    assert.equal(exportBefore.status, 404);
+
+    // 2. Explicit POST /api/audit/cross/run executes live XAUD-01..XAUD-08
+    const runRes = await fetch(`${baseUrl}/api/audit/cross/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(runRes.status, 200);
+    const dossier = (await runRes.json()) as Awaited<ReturnType<typeof crossAuditEngine.runCrossAudit>>;
+
+    assert.equal(dossier.stage, 'P19');
+    assert.equal(dossier.satyaActive, true);
+    assert.equal(dossier.releaseGlobal, false);
+    assert.equal(dossier.overallVerdict, 'INTEGRO_COM_LACUNAS_DECLARADAS');
+    assert.equal(dossier.totalChecks, 8);
+    assert.equal(dossier.checksPassed, 8);
+    assert.equal(dossier.checksFailed, 0);
+    assert.match(dossier.dossierSha256, /^[a-f0-9]{64}$/);
+    assert.equal(dossier.susDisclaimer, MANDATORY_SUS_DISCLAIMER);
+
+    for (let i = 1; i <= 8; i++) {
+      const id = `XAUD-0${i}`;
+      const chk = dossier.checks.find((c) => c.id === id);
+      assert.ok(chk, `${id} ausente no dossiê P19.`);
+      assert.equal(chk.status, 'PASS');
+      assert.ok(chk.observed.length > 0 && chk.expected.length > 0);
+    }
+
+    // Semantic honesty: semanticReviewComplete MUST remain false and coverage < 100%
+    assert.equal(dossier.semanticGapInventory.semanticReviewComplete, false);
+    assert.ok(dossier.semanticGapInventory.coverageSemanticPct > 0 && dossier.semanticGapInventory.coverageSemanticPct < 100);
+    assert.ok(dossier.semanticGapInventory.historicalTestsSeparated >= 10);
+    assert.ok(dossier.semanticGapInventory.preservedInstitutionalGaps.some((g) => g.gapId === 'GAP-SEM-CORPUS'));
+    assert.ok(dossier.semanticGapInventory.preservedInstitutionalGaps.some((g) => g.gapId === 'GAP-INST-PACT'));
+
+    // 3. Cached GET /api/audit/cross now reflects the executed dossier, and exports include SHA-256 + disclaimer
+    const statusAfter = await fetch(`${baseUrl}/api/audit/cross`);
+    const afterJson = (await statusAfter.json()) as { executed: boolean; report: { auditId: string } };
+    assert.equal(afterJson.executed, true);
+    assert.equal(afterJson.report.auditId, dossier.auditId);
+
+    const exportMdRes = await fetch(`${baseUrl}/api/audit/cross/export?format=markdown`);
+    assert.equal(exportMdRes.status, 200);
+    assert.equal(exportMdRes.headers.get('x-cross-audit-sha256'), dossier.dossierSha256);
+    const exportMd = await exportMdRes.text();
+    assert.ok(exportMd.includes(dossier.dossierSha256));
+    assert.ok(exportMd.includes('release_global=false'));
+    assert.ok(exportMd.includes(MANDATORY_SUS_DISCLAIMER));
+
+    const exportJsonRes = await fetch(`${baseUrl}/api/audit/cross/export?format=json`);
+    assert.equal(exportJsonRes.status, 200);
+    const exportJson = JSON.parse(await exportJsonRes.text()) as { governance: { releaseGlobal: boolean; dossierSha256: string } };
+    assert.equal(exportJson.governance.releaseGlobal, false);
+    assert.equal(exportJson.governance.dossierSha256, dossier.dossierSha256);
+
+    // 4. Adversarial overrides must trigger FAIL & BLOQUEADO_INCONSISTENCIA (never silent pass)
+    const blockedRelease = crossAuditEngine.runCrossAudit({ forceReleaseGlobalTrue: true });
+    assert.equal(blockedRelease.overallVerdict, 'BLOQUEADO_INCONSISTENCIA');
+    assert.equal(blockedRelease.checks.find((c) => c.id === 'XAUD-07')?.status, 'FAIL');
+
+    const blockedPact = crossAuditEngine.runCrossAudit({ simulateNonPactuatedViolation: true });
+    assert.equal(blockedPact.overallVerdict, 'BLOQUEADO_INCONSISTENCIA');
+    assert.equal(blockedPact.checks.find((c) => c.id === 'XAUD-08')?.status, 'FAIL');
+
+    const blockedVendor = crossAuditEngine.runCrossAudit({ simulateFabricatedVendorLimits: true });
+    assert.equal(blockedVendor.overallVerdict, 'BLOQUEADO_INCONSISTENCIA');
+    assert.equal(blockedVendor.checks.find((c) => c.id === 'XAUD-06')?.status, 'FAIL');
+
+    // 5. ED16 MetaMatrixOrchestrator.exportReport includes deterministic SHA-256 reportSha256 across all 4 formats
+    const taskRes = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Teste ED16 SHA-256 P19',
+        question: 'Avaliar carteira A–G com manifesto criptográfico ED16',
+        territory: 'Território Teste P19',
+        period: '2026-Q1',
+        profileId: 'MIS-12',
+        routeId: 'R-E',
+        mode: 'SINTÉTICO',
+        seed: 20260419,
+        forceDemoMode: true,
+      }),
+    });
+    assert.equal(taskRes.status, 200);
+    const createdTask = (await taskRes.json()) as { taskId: string };
+
+    const rJson = JSON.parse(await (await fetch(`${baseUrl}/api/reports/${createdTask.taskId}?format=json`)).text()) as {
+      governance: { manifestVersion: string; reportSha256: string; releaseGlobal: boolean };
+    };
+    assert.equal(rJson.governance.manifestVersion, 'ED16-1.0');
+    assert.equal(rJson.governance.releaseGlobal, false);
+    assert.match(rJson.governance.reportSha256, /^[a-f0-9]{64}$/);
+
+    const rMd = await (await fetch(`${baseUrl}/api/reports/${createdTask.taskId}?format=markdown`)).text();
+    const rCsv = await (await fetch(`${baseUrl}/api/reports/${createdTask.taskId}?format=csv`)).text();
+    const rHtml = await (await fetch(`${baseUrl}/api/reports/${createdTask.taskId}?format=html`)).text();
+    assert.ok(rMd.includes(rJson.governance.reportSha256));
+    assert.ok(rCsv.includes(`ED16_SHA256=${rJson.governance.reportSha256}`));
+    assert.ok(rHtml.includes(rJson.governance.reportSha256));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('P20: Final Acceptance Closure (P00–P20), permanent release_global=false lock, 21/21 stages, adversarial blocking & HTTP fail-closed', async () => {
+  const app = createMisusApiApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Read-only GET /api/audit/closure starts unexecuted and export fails closed (404)
+    const statusBefore = await fetch(`${baseUrl}/api/audit/closure`);
+    assert.equal(statusBefore.status, 200);
+    const beforeJson = (await statusBefore.json()) as { executed: boolean; report: unknown };
+    assert.equal(beforeJson.executed, false);
+    assert.equal(beforeJson.report, null);
+
+    const exportBefore = await fetch(`${baseUrl}/api/audit/closure/export?format=markdown`);
+    assert.equal(exportBefore.status, 404);
+
+    // 2. Explicit POST /api/audit/closure/run runs live acceptance over all 21 stages (P00–P20)
+    const runRes = await fetch(`${baseUrl}/api/audit/closure/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(runRes.status, 200);
+    const closure = (await runRes.json()) as Awaited<ReturnType<typeof acceptanceClosureEngine.runAcceptanceClosure>>;
+
+    assert.equal(closure.stage, 'P20');
+    assert.equal(closure.satyaActive, true);
+    assert.equal(closure.releaseGlobal, false);
+    assert.equal(closure.autoExecutionDisabled, true);
+    assert.equal(closure.finalVerdict, 'PROTOTIPO_VALIDADO_COM_RESTRICOES_EXPLICITAS');
+    assert.equal(closure.stagesTotal, 21);
+    assert.equal(closure.stagesVerifiedCount, 21);
+    assert.equal(closure.stages.length, 21);
+    assert.ok(closure.stages.every((s) => s.status === 'CONCLUIDA_VERIFICADA'));
+    assert.equal(closure.ncCoverage.total, 20);
+    assert.equal(closure.ncCoverage.implemented, 20);
+    assert.equal(closure.ncCoverage.tested, 20);
+    assert.equal(closure.suiteSummary.total, 126);
+    assert.equal(closure.suiteSummary.passed, 126);
+    assert.equal(closure.suiteSummary.failed, 0);
+    assert.equal(closure.crossAuditSummary.checksPassed, 8);
+    assert.equal(closure.crossAuditSummary.totalChecks, 8);
+    assert.equal(closure.semanticHonestyPreserved, true);
+    assert.equal(closure.allInstitutionsNonPactuated, true);
+    assert.ok(closure.declaredRestrictions.length >= 5);
+    assert.match(closure.closureSha256, /^[a-f0-9]{64}$/);
+    assert.equal(closure.susDisclaimer, MANDATORY_SUS_DISCLAIMER);
+
+    // Corpus semantic honesty remains preserved (< 100%, semanticReviewComplete: false)
+    const corpusAfter = corpusReader.readAuthorizedCorpus();
+    assert.equal(corpusAfter.reconciliationReceipt.semanticReviewComplete, false);
+    assert.ok(corpusAfter.coverage.coverage_semantic.pct > 0 && corpusAfter.coverage.coverage_semantic.pct < 100);
+
+    // 3. Cached GET /api/audit/closure and export endpoints with SHA-256 + SUS disclaimer
+    const statusAfter = await fetch(`${baseUrl}/api/audit/closure`);
+    const afterJson = (await statusAfter.json()) as { executed: boolean; report: { closureId: string } };
+    assert.equal(afterJson.executed, true);
+    assert.equal(afterJson.report.closureId, closure.closureId);
+
+    const exportMdRes = await fetch(`${baseUrl}/api/audit/closure/export?format=markdown`);
+    assert.equal(exportMdRes.status, 200);
+    assert.equal(exportMdRes.headers.get('x-closure-sha256'), closure.closureSha256);
+    const exportMd = await exportMdRes.text();
+    assert.ok(exportMd.includes(closure.closureSha256));
+    assert.ok(exportMd.includes('release_global=false'));
+    assert.ok(exportMd.includes(MANDATORY_SUS_DISCLAIMER));
+    assert.ok(exportMd.includes('| P20 |'));
+
+    const exportJsonRes = await fetch(`${baseUrl}/api/audit/closure/export?format=json`);
+    assert.equal(exportJsonRes.status, 200);
+    const exportJson = JSON.parse(await exportJsonRes.text()) as {
+      governance: { releaseGlobal: boolean; closureSha256: string; mandatoryDisclaimer: string };
+    };
+    assert.equal(exportJson.governance.releaseGlobal, false);
+    assert.equal(exportJson.governance.closureSha256, closure.closureSha256);
+    assert.equal(exportJson.governance.mandatoryDisclaimer, MANDATORY_SUS_DISCLAIMER);
+
+    // 4. Adversarial overrides must block acceptance immediately
+    const blockedRelease = await acceptanceClosureEngine.runAcceptanceClosure({ forceReleaseGlobalTrue: true });
+    assert.equal(blockedRelease.finalVerdict, 'BLOQUEADO_FALHA_ACEITACAO');
+    assert.equal(blockedRelease.releaseGlobal, false);
+
+    const blockedSuite = await acceptanceClosureEngine.runAcceptanceClosure({ simulateFailedTest: true });
+    assert.equal(blockedSuite.finalVerdict, 'BLOQUEADO_FALHA_ACEITACAO');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

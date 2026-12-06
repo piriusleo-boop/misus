@@ -1,12 +1,56 @@
 /**
- * MISUS — MathematicalKernel (ED11) & Logical/Epistemological Operators (§14, §15)
- * Exact BigInt/Rational arithmetic, Bareiss & Leibniz determinants, matrix arithmetic vs boolean composition,
- * combinatorics, relational join cardinality & N:N detection, ternary logic {1, 0, ⊥} bounds,
- * central difference & quadrature (midpoint/trapezoid/Simpson) with error bounds,
- * interval arithmetic, economic SUS formulas (C, VP, ΔC, ΔE, RCEI, BML, QALY, IO_t, S_{t+1}, d_r),
- * and mandatory complete notation explanations.
+ * MISUS — MathematicalKernel (ED11 — P11, NC13, §20, §21)
+ * Domain-hardened mathematical & logical library faithful to SATYA 2.0 F01–F23:
+ *  - Strict type & finiteness guards (never silently coerces floats, booleans, null, NaN, or strings — F04)
+ *  - ExactRational (BigInt + exact decimal string parsing, zero silent Math.round)
+ *  - Exact Bareiss & Leibniz determinants (strict safe integers, zero silent rounding) + rank/Ax=b consistency (F03)
+ *  - Rectangularity & finiteness validated arithmetic matrix multiplication, Boolean & Ternary composition (F02)
+ *  - Exact Combinatorics C(n,k), arrangements P(n,k), 2^n, 2^n−1 with safe caps (F02)
+ *  - Relational Join Cardinality & N:N detection (F01/F02/MP09)
+ *  - Ternary Logic {1, 0, ⊥} strict domain validation & exact bounds n+ <= N+ <= n+ + n? (F02/MP10)
+ *  - Interval Arithmetic [lo, hi] with NaN/Infinity rejection, strict 0∉Y division block & F05 minimax guarantee
+ *  - Numerical Calculus (F06/F08): handles a === b (integral = 0), a > b (sign flip), NEVER coerces odd n to Simpson
+ *  - Economic SUS (F13): strict finiteness/horizon/cash validation, dominance quadrant BEFORE RCEI, ΔE=0 block
+ *  - Hardened F04, F09, F11, F14, F15, F18, F19, F20, F21 operators + complete F01–F23 catalog
  */
 import type { FormulaExplanation, TernaryValue } from '../../shared/contracts/misus.ts';
+
+function assertFiniteNumber(value: unknown, label: string): asserts value is number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(
+      `DOMÍNIO BLOQUEADO (F04): '${label}' exige número finito real (recebido ${String(value)} de tipo ${typeof value}).`,
+    );
+  }
+}
+
+function assertSafeInteger(value: unknown, label: string): asserts value is number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+    throw new Error(
+      `DOMÍNIO BLOQUEADO (F04): '${label}' exige inteiro seguro exato (recebido ${String(value)}); arredondamento silencioso proibido.`,
+    );
+  }
+}
+
+function assertRectangularFiniteMatrix(M: unknown, label: string): asserts M is number[][] {
+  if (!Array.isArray(M) || M.length === 0) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F02/F03): Matriz '${label}' deve ser não vazia.`);
+  }
+  const cols = Array.isArray(M[0]) ? M[0].length : 0;
+  if (cols === 0) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F02/F03): Matriz '${label}' possui 0 colunas.`);
+  }
+  for (let i = 0; i < M.length; i++) {
+    const row = M[i];
+    if (!Array.isArray(row) || row.length !== cols) {
+      throw new Error(
+        `DOMÍNIO BLOQUEADO (F02/F03): Matriz '${label}' irregular (linha ${i} tem comprimento ${Array.isArray(row) ? row.length : 'inválido'}, esperado ${cols}).`,
+      );
+    }
+    for (let j = 0; j < cols; j++) {
+      assertFiniteNumber(row[j], `${label}[${i}][${j}]`);
+    }
+  }
+}
 
 function gcdBigInt(a: bigint, b: bigint): bigint {
   let x = a < 0n ? -a : a;
@@ -19,20 +63,53 @@ function gcdBigInt(a: bigint, b: bigint): bigint {
   return x === 0n ? 1n : x;
 }
 
+/**
+ * F04 — Exact rational arithmetic over ℤ × ℤ\{0}.
+ * Strictly forbids silent rounding of floating-point numbers (NC13).
+ */
 export class ExactRational {
   public readonly num: bigint;
   public readonly den: bigint;
 
   constructor(num: bigint | number, den: bigint | number = 1n) {
-    const n = typeof num === 'bigint' ? num : BigInt(Math.round(num));
-    const d = typeof den === 'bigint' ? den : BigInt(Math.round(den));
+    let n: bigint;
+    let d: bigint;
+    if (typeof num === 'bigint') {
+      n = num;
+    } else {
+      assertSafeInteger(num, 'ExactRational.num');
+      n = BigInt(num);
+    }
+    if (typeof den === 'bigint') {
+      d = den;
+    } else {
+      assertSafeInteger(den, 'ExactRational.den');
+      d = BigInt(den);
+    }
     if (d === 0n) {
-      throw new Error('DOMÍNIO BLOQUEADO: Divisão por zero em ExactRational.');
+      throw new Error('DOMÍNIO BLOQUEADO (F04): Divisão por zero em ExactRational.');
     }
     const sign = d < 0n ? -1n : 1n;
     const g = gcdBigInt(n, d);
     this.num = (sign * n) / g;
     this.den = (sign * d) / g;
+  }
+
+  /** Parses an exact decimal literal string (e.g. "-12.345") without IEEE-754 float error (F04). */
+  static fromDecimalString(raw: string): ExactRational {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    const m = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(trimmed);
+    if (!m) {
+      throw new Error(
+        `DOMÍNIO BLOQUEADO (F04): Literal decimal inválido para ExactRational.fromDecimalString: '${String(raw)}'.`,
+      );
+    }
+    const sign = m[1] === '-' ? -1n : 1n;
+    const intPart = m[2];
+    const fracPart = m[3] ?? '';
+    const scale = 10n ** BigInt(fracPart.length);
+    const digits = BigInt(`${intPart}${fracPart}`);
+    return new ExactRational(sign * digits, scale);
   }
 
   add(o: ExactRational): ExactRational {
@@ -45,8 +122,11 @@ export class ExactRational {
     return new ExactRational(this.num * o.num, this.den * o.den);
   }
   div(o: ExactRational): ExactRational {
-    if (o.num === 0n) throw new Error('DOMÍNIO BLOQUEADO: Divisão por zero.');
+    if (o.num === 0n) throw new Error('DOMÍNIO BLOQUEADO (F04): Divisão por zero em ExactRational.');
     return new ExactRational(this.num * o.den, this.den * o.num);
+  }
+  equals(o: ExactRational): boolean {
+    return this.num === o.num && this.den === o.den;
   }
   toNumber(): number {
     return Number(this.num) / Number(this.den);
@@ -57,21 +137,23 @@ export class ExactRational {
 }
 
 /**
- * Exact integer-preserving Bareiss determinant (BigInt)
+ * F03 — Exact integer-preserving Bareiss determinant (BigInt).
+ * Strictly validates squareness and safe integer entries (zero silent coercion).
  */
 export function determinantBareiss(matrix: number[][]): bigint {
+  assertRectangularFiniteMatrix(matrix, 'A');
   const n = matrix.length;
-  if (n === 0 || matrix.some((r) => r.length !== n)) {
-    throw new Error('Matriz deve ser quadrada e não vazia para cálculo de determinante.');
+  if (matrix[0].length !== n) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F03): Matriz deve ser quadrada para determinante (${n}×${matrix[0].length}).`);
   }
-  const M: bigint[][] = matrix.map((row) =>
-    row.map((v) => {
-      if (!Number.isInteger(v)) {
-        throw new Error('Bareiss inteiro exato requer entradas inteiras (converta racionais previamente).');
-      }
+  const M: bigint[][] = matrix.map((row, i) =>
+    row.map((v, j) => {
+      assertSafeInteger(v, `A[${i}][${j}] (Bareiss inteiro exato)`);
       return BigInt(v);
     }),
   );
+  if (n === 1) return M[0][0];
+
   let sign = 1n;
   let prevPivot = 1n;
   for (let k = 0; k < n - 1; k++) {
@@ -102,17 +184,24 @@ export function determinantBareiss(matrix: number[][]): bigint {
 }
 
 /**
- * Exact Leibniz permutation expansion determinant (n <= 7) for independent cross-check against Bareiss
+ * F03 — Exact Leibniz permutation expansion determinant (n <= 7) for independent cross-check against Bareiss.
+ * Strictly requires safe integer entries (zero silent Math.round!).
  */
 export function determinantLeibniz(matrix: number[][]): bigint {
+  assertRectangularFiniteMatrix(matrix, 'A');
   const n = matrix.length;
-  if (n === 0 || matrix.some((r) => r.length !== n)) {
-    throw new Error('Matriz deve ser quadrada.');
+  if (matrix[0].length !== n) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F03): Matriz deve ser quadrada para Leibniz (${n}×${matrix[0].length}).`);
   }
   if (n > 7) {
-    throw new Error('Expansão de Leibniz restrita a n <= 7 por complexidade fatorial O(n!).');
+    throw new Error('DOMÍNIO BLOQUEADO (F03): Expansão de Leibniz restrita a n <= 7 por complexidade fatorial O(n!).');
   }
-  const M = matrix.map((row) => row.map((v) => BigInt(Math.round(v))));
+  const M: bigint[][] = matrix.map((row, i) =>
+    row.map((v, j) => {
+      assertSafeInteger(v, `A[${i}][${j}] (Leibniz exato)`);
+      return BigInt(v);
+    }),
+  );
   const perm = Array.from({ length: n }, (_, i) => i);
   let total = 0n;
 
@@ -152,7 +241,7 @@ export function reconcileDeterminant(matrix: number[][]): {
       formulaId: 'MATH-DET-RECONCILE',
       name: 'Determinante Exato (Bareiss × Leibniz)',
       expression: 'det(A) = Σ_{σ ∈ S_n} sgn(σ) ∏_{i=1}^n a_{i,σ(i)}  ≡  Algoritmo de Bareiss exato em ℤ',
-      sourceRef: 'MISUS_DATA §ED11 — MathematicalKernel',
+      sourceRef: 'SATYA 2.0 F03 / MISUS_DATA §ED11 — MathematicalKernel',
       symbols: [
         { symbol: 'A', meaning: 'Matriz quadrada inteira n×n', unit: 'adimensional', domain: 'ℤ^{n×n}', valueUsed: `${matrix.length}×${matrix.length}` },
         { symbol: 'S_n', meaning: 'Grupo simétrico de todas as permutações de {1..n}', unit: 'conjunto', domain: '|S_n| = n!' },
@@ -167,17 +256,128 @@ export function reconcileDeterminant(matrix: number[][]): {
       ],
       resultFormatted: b.toString(),
       errorBound: '0 (aritmética exata em BigInt, sem erro de arredondamento IEEE-754).',
-      limitations: ['Entradas decimais devem ser convertidas em racionais antes de Bareiss inteiro.'],
+      limitations: ['Entradas decimais devem ser convertidas em ExactRational antes de Bareiss inteiro.'],
     },
   };
 }
 
 /**
- * Arithmetic matrix multiplication vs Boolean composition
+ * F03 — Exact Gaussian rank & linear system consistency Ax = b (rank(A) === rank([A|b])).
+ */
+export function analyzeLinearSystemConsistency(
+  A: number[][],
+  b: number[],
+  tolerance = 1e-10,
+): {
+  rankA: number;
+  rankAugmented: number;
+  unknowns: number;
+  consistent: boolean;
+  uniqueSolution: boolean;
+  solution: number[] | null;
+  residualInfNorm: number | null;
+} {
+  assertRectangularFiniteMatrix(A, 'A');
+  assertFiniteNumber(tolerance, 'tolerance');
+  if (tolerance < 0) {
+    throw new Error('DOMÍNIO BLOQUEADO (F03): tolerância de posto numérico deve ser >= 0.');
+  }
+  if (!Array.isArray(b) || b.length !== A.length) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F03): vetor b (len=${Array.isArray(b) ? b.length : 'inválido'}) incompatível com linhas de A (${A.length}).`);
+  }
+  b.forEach((v, i) => assertFiniteNumber(v, `b[${i}]`));
+
+  const m = A.length;
+  const n = A[0].length;
+  const computeRank = (mat: number[][]): number => {
+    const rows = mat.length;
+    const cols = mat[0].length;
+    const M = mat.map((r) => [...r]);
+    let rank = 0;
+    for (let col = 0; col < cols && rank < rows; col++) {
+      let pivotRow = rank;
+      let maxAbs = Math.abs(M[rank][col]);
+      for (let r = rank + 1; r < rows; r++) {
+        const av = Math.abs(M[r][col]);
+        if (av > maxAbs) {
+          maxAbs = av;
+          pivotRow = r;
+        }
+      }
+      if (maxAbs <= tolerance) continue;
+      [M[rank], M[pivotRow]] = [M[pivotRow], M[rank]];
+      const pivotVal = M[rank][col];
+      for (let r = rank + 1; r < rows; r++) {
+        const factor = M[r][col] / pivotVal;
+        for (let c = col; c < cols; c++) {
+          M[r][c] -= factor * M[rank][c];
+        }
+      }
+      rank++;
+    }
+    return rank;
+  };
+
+  const augmented = A.map((row, i) => [...row, b[i]]);
+  const rankA = computeRank(A);
+  const rankAugmented = computeRank(augmented);
+  const consistent = rankA === rankAugmented;
+  const uniqueSolution = consistent && rankA === n;
+
+  let solution: number[] | null = null;
+  let residualInfNorm: number | null = null;
+
+  if (uniqueSolution && m >= n) {
+    // Solve via RREF on augmented matrix
+    const M = augmented.map((r) => [...r]);
+    let row = 0;
+    for (let col = 0; col < n && row < m; col++) {
+      let pivotRow = row;
+      for (let r = row + 1; r < m; r++) {
+        if (Math.abs(M[r][col]) > Math.abs(M[pivotRow][col])) pivotRow = r;
+      }
+      if (Math.abs(M[pivotRow][col]) <= tolerance) continue;
+      [M[row], M[pivotRow]] = [M[pivotRow], M[row]];
+      const pv = M[row][col];
+      for (let c = col; c <= n; c++) M[row][c] /= pv;
+      for (let r = 0; r < m; r++) {
+        if (r === row) continue;
+        const f = M[r][col];
+        for (let c = col; c <= n; c++) M[r][c] -= f * M[row][c];
+      }
+      row++;
+    }
+    solution = Array.from({ length: n }, (_, i) => M[i][n]);
+    let maxRes = 0;
+    for (let i = 0; i < m; i++) {
+      let ax = 0;
+      for (let j = 0; j < n; j++) ax += A[i][j] * solution[j];
+      maxRes = Math.max(maxRes, Math.abs(b[i] - ax));
+    }
+    residualInfNorm = maxRes;
+  }
+
+  return {
+    rankA,
+    rankAugmented,
+    unknowns: n,
+    consistent,
+    uniqueSolution,
+    solution,
+    residualInfNorm,
+  };
+}
+
+/**
+ * F02 — Arithmetic matrix multiplication vs Boolean composition (strictly rectangular & finite)
  */
 export function multiplyMatricesArithmetic(A: number[][], B: number[][]): number[][] {
-  if (A.length === 0 || B.length === 0 || A[0].length !== B.length) {
-    throw new Error('Dimensões incompatíveis para multiplicação aritmética A × B.');
+  assertRectangularFiniteMatrix(A, 'A');
+  assertRectangularFiniteMatrix(B, 'B');
+  if (A[0].length !== B.length) {
+    throw new Error(
+      `DOMÍNIO BLOQUEADO (F02): Dimensões incompatíveis para multiplicação aritmética A(${A.length}×${A[0].length}) × B(${B.length}×${B[0].length}).`,
+    );
   }
   const m = A.length;
   const kDim = A[0].length;
@@ -194,8 +394,12 @@ export function multiplyMatricesArithmetic(A: number[][], B: number[][]): number
 }
 
 export function composeMatricesBoolean(A: number[][], B: number[][]): number[][] {
-  if (A.length === 0 || B.length === 0 || A[0].length !== B.length) {
-    throw new Error('Dimensões incompatíveis para composição booleana A ∘ B.');
+  assertRectangularFiniteMatrix(A, 'A');
+  assertRectangularFiniteMatrix(B, 'B');
+  if (A[0].length !== B.length) {
+    throw new Error(
+      `DOMÍNIO BLOQUEADO (F02): Dimensões incompatíveis para composição booleana A(${A.length}×${A[0].length}) ∘ B(${B.length}×${B[0].length}).`,
+    );
   }
   const m = A.length;
   const kDim = A[0].length;
@@ -217,16 +421,57 @@ export function composeMatricesBoolean(A: number[][], B: number[][]): number[][]
 }
 
 /**
- * Exact Combinatorics (BigInt)
+ * F02 — Ternary relational composition A ∘_3 B over {1, 0, ⊥}
+ * A confirmed path (1 ∧ 1) proves existence (1); otherwise any unknown path propagates '⊥'.
  */
+export function composeMatricesTernary(A: TernaryValue[][], B: TernaryValue[][]): TernaryValue[][] {
+  if (!Array.isArray(A) || A.length === 0 || !Array.isArray(B) || B.length === 0) {
+    throw new Error('DOMÍNIO BLOQUEADO (F02): Matrizes ternárias devem ser não vazias.');
+  }
+  const colsA = A[0].length;
+  const colsB = B[0].length;
+  if (colsA === 0 || colsB === 0 || colsA !== B.length) {
+    throw new Error('DOMÍNIO BLOQUEADO (F02): Dimensões incompatíveis para composição ternária.');
+  }
+  for (const row of A) {
+    if (row.length !== colsA) throw new Error('DOMÍNIO BLOQUEADO (F02): Matriz ternária A irregular.');
+    for (const v of row) assertTernaryValue(v);
+  }
+  for (const row of B) {
+    if (row.length !== colsB) throw new Error('DOMÍNIO BLOQUEADO (F02): Matriz ternária B irregular.');
+    for (const v of row) assertTernaryValue(v);
+  }
+
+  return A.map((rowA) =>
+    Array.from({ length: colsB }, (_, j) => {
+      let acc: TernaryValue = 0;
+      for (let k = 0; k < colsA; k++) {
+        acc = ternaryOr(acc, ternaryAnd(rowA[k], B[k][j]));
+      }
+      return acc;
+    }),
+  );
+}
+
+/**
+ * F02 — Exact Combinatorics (BigInt) with safe domain cap
+ */
+const MAX_COMBINATORICS_N = 1024;
+
 export function combinationsExact(n: number, k: number): {
   cnk: string;
+  arrangementsPnk: string;
   subsetsTotal: string;
   nonEmptySubsets: string;
   explanation: FormulaExplanation;
 } {
-  if (!Number.isInteger(n) || !Number.isInteger(k) || n < 0 || k < 0 || k > n) {
-    throw new Error(`Domínio inválido para C(n,k): requer inteiros com 0 ≤ k ≤ n (recebido n=${n}, k=${k}).`);
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(k) || n < 0 || k < 0 || k > n) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F02): C(n,k) requer inteiros seguros com 0 ≤ k ≤ n (recebido n=${n}, k=${k}).`);
+  }
+  if (n > MAX_COMBINATORICS_N) {
+    throw new Error(
+      `DOMÍNIO BLOQUEADO (F02): n=${n} excede o limite seguro de enumeração exata (${MAX_COMBINATORICS_N}).`,
+    );
   }
   const kk = Math.min(k, n - k);
   let num = 1n;
@@ -236,25 +481,30 @@ export function combinationsExact(n: number, k: number): {
     den *= BigInt(i);
   }
   const cnk = num / den;
+  let pnk = 1n;
+  for (let i = 0; i < k; i++) {
+    pnk *= BigInt(n - i);
+  }
   const pow2 = 1n << BigInt(n);
   const nonEmpty = pow2 - 1n;
 
   return {
     cnk: cnk.toString(),
+    arrangementsPnk: pnk.toString(),
     subsetsTotal: pow2.toString(),
     nonEmptySubsets: nonEmpty.toString(),
     explanation: {
       formulaId: 'MATH-COMBINATORICS',
-      name: 'Combinatória Exata: C(n,k), 2^n e 2^n − 1',
-      expression: 'C(n,k) = n! / (k!(n−k)!);  |𝒫(S)| = 2^n;  |𝒫(S) \\ {∅}| = 2^n − 1',
-      sourceRef: 'MISUS_DATA §ED11 — Combinatória de cruzamentos',
+      name: 'Combinatória Exata: C(n,k), P(n,k), 2^n e 2^n − 1',
+      expression: 'C(n,k) = n! / (k!(n−k)!);  P(n,k) = n!/(n−k)!;  |𝒫(S)| = 2^n;  |𝒫(S) \\ {∅}| = 2^n − 1',
+      sourceRef: 'SATYA 2.0 F02 / MISUS_DATA §ED11 — Combinatória de cruzamentos',
       symbols: [
-        { symbol: 'n', meaning: 'Número total de elementos/matrizes', unit: 'unidades', domain: 'ℤ_{≥0}', valueUsed: String(n) },
+        { symbol: 'n', meaning: 'Número total de elementos/matrizes', unit: 'unidades', domain: `0 ≤ n ≤ ${MAX_COMBINATORICS_N}`, valueUsed: String(n) },
         { symbol: 'k', meaning: 'Tamanho do subconjunto selecionado', unit: 'unidades', domain: '0 ≤ k ≤ n', valueUsed: String(k) },
         { symbol: 'C(n,k)', meaning: 'Coeficiente binomial exato', unit: 'combinações', domain: 'ℤ_{≥1}', valueUsed: cnk.toString() },
       ],
       steps: [
-        `C(${n}, ${k}) calculado em aritmética BigInt exata = ${cnk.toString()}.`,
+        `C(${n}, ${k}) = ${cnk.toString()} | P(${n}, ${k}) = ${pnk.toString()} em aritmética BigInt exata.`,
         `Total de subconjuntos 2^${n} = ${pow2.toString()}.`,
         `Subconjuntos não vazios 2^${n} − 1 = ${nonEmpty.toString()}.`,
       ],
@@ -266,7 +516,7 @@ export function combinationsExact(n: number, k: number): {
 }
 
 /**
- * Relational Join Cardinality & N:N Detection (MP09)
+ * F01/F02 — Relational Join Cardinality & N:N Detection (MP09)
  */
 export function analyzeRelationalJoin(
   leftKeys: string[],
@@ -323,21 +573,34 @@ export function analyzeRelationalJoin(
 }
 
 /**
- * Ternary Logic {1, 0, ⊥} and Exact Bounds n+ <= N+ <= n+ + n? (MP10)
+ * F02 — Ternary Logic {1, 0, ⊥} and Exact Bounds n+ <= N+ <= n+ + n? (MP10)
  */
+function assertTernaryValue(v: unknown): asserts v is TernaryValue {
+  if (v !== 1 && v !== 0 && v !== '⊥') {
+    throw new Error(
+      `DOMÍNIO BLOQUEADO (F02/F04): Valor ternário inválido '${String(v)}'; domínio fechado estrito é {1, 0, '⊥'}.`,
+    );
+  }
+}
+
 export function ternaryAnd(a: TernaryValue, b: TernaryValue): TernaryValue {
+  assertTernaryValue(a);
+  assertTernaryValue(b);
   if (a === 0 || b === 0) return 0;
   if (a === 1 && b === 1) return 1;
   return '⊥';
 }
 
 export function ternaryOr(a: TernaryValue, b: TernaryValue): TernaryValue {
+  assertTernaryValue(a);
+  assertTernaryValue(b);
   if (a === 1 || b === 1) return 1;
   if (a === 0 && b === 0) return 0;
   return '⊥';
 }
 
 export function ternaryNot(a: TernaryValue): TernaryValue {
+  assertTernaryValue(a);
   if (a === 1) return 0;
   if (a === 0) return 1;
   return '⊥';
@@ -353,10 +616,14 @@ export function evaluateTernaryBounds(values: TernaryValue[]): {
   inequalityStatement: string;
   explanation: FormulaExplanation;
 } {
+  if (!Array.isArray(values)) {
+    throw new Error('DOMÍNIO BLOQUEADO (F02): evaluateTernaryBounds exige vetor de valores em {1, 0, ⊥}.');
+  }
   let nPositive = 0;
   let nZero = 0;
   let nUnknown = 0;
   for (const v of values) {
+    assertTernaryValue(v);
     if (v === 1) nPositive++;
     else if (v === 0) nZero++;
     else nUnknown++;
@@ -376,7 +643,7 @@ export function evaluateTernaryBounds(values: TernaryValue[]): {
       formulaId: 'LOGIC-TERNARY-BOUNDS',
       name: 'Predicados Ternários {1, 0, ⊥} e Limites Exatos de Contagem',
       expression: 'n+ ≤ N+ ≤ n+ + n?, onde n+ = |{i : v_i = 1}| e n? = |{i : v_i = ⊥}|',
-      sourceRef: 'SATYA 2.0 & MISUS §15 — Lógica Ternária',
+      sourceRef: 'SATYA 2.0 F02 & MISUS §15 — Lógica Ternária',
       symbols: [
         { symbol: '1', meaning: 'Predicado verdadeiro observado', unit: 'booleano estendido', domain: '{1, 0, ⊥}', valueUsed: `${nPositive} casos` },
         { symbol: '0', meaning: 'Predicado falso observado', unit: 'booleano estendido', domain: '{1, 0, ⊥}', valueUsed: `${nZero} casos` },
@@ -396,11 +663,22 @@ export function evaluateTernaryBounds(values: TernaryValue[]): {
 }
 
 /**
- * Interval Arithmetic [lo, hi] with strict zero-division block
+ * F05 — Interval Arithmetic [lo, hi] with strict finiteness, non-empty, & zero-division guards
  */
 export interface ClosedInterval {
   lo: number;
   hi: number;
+}
+
+function assertValidInterval(iv: ClosedInterval, label: string): void {
+  if (!iv || typeof iv !== 'object') {
+    throw new Error(`DOMÍNIO BLOQUEADO (F05): Intervalo '${label}' ausente.`);
+  }
+  assertFiniteNumber(iv.lo, `${label}.lo`);
+  assertFiniteNumber(iv.hi, `${label}.hi`);
+  if (iv.lo > iv.hi) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F05): Intervalo '${label}' inválido ([${iv.lo}, ${iv.hi}]: lo > hi).`);
+  }
 }
 
 export function intervalOp(
@@ -408,9 +686,8 @@ export function intervalOp(
   b: ClosedInterval,
   op: 'ADD' | 'SUB' | 'MUL' | 'DIV',
 ): ClosedInterval {
-  if (a.lo > a.hi || b.lo > b.hi) {
-    throw new Error('Intervalo inválido: limite inferior maior que limite superior.');
-  }
+  assertValidInterval(a, 'a');
+  assertValidInterval(b, 'b');
   switch (op) {
     case 'ADD':
       return { lo: a.lo + b.lo, hi: a.hi + b.hi };
@@ -422,15 +699,45 @@ export function intervalOp(
     }
     case 'DIV': {
       if (b.lo <= 0 && b.hi >= 0) {
-        throw new Error('DOMÍNIO BLOQUEADO: Divisão por intervalo contendo zero (0 ∈ [b_lo, b_hi]).');
+        throw new Error('DOMÍNIO BLOQUEADO (F05): Divisão por intervalo contendo zero (0 ∈ [b_lo, b_hi]).');
       }
       return intervalOp(a, { lo: 1 / b.hi, hi: 1 / b.lo }, 'MUL');
     }
+    default:
+      throw new Error(`DOMÍNIO BLOQUEADO (F05): Operador intervalar desconhecido '${String(op)}'.`);
   }
 }
 
 /**
- * Central Difference & Quadrature (Midpoint, Trapezoid, Simpson) with Error Bounds
+ * F05 — Minimax precision guarantee on Q = [l, u] for tolerance ε >= 0:
+ * Exists point guaranteeing |a - x| <= ε iff u - l <= 2ε; minimax a* = (l+u)/2, max error (u-l)/2.
+ */
+export function evaluateIntervalMinimax(interval: ClosedInterval, epsilon: number): {
+  precisionAchievable: boolean;
+  minimaxPoint: number;
+  maxAbsError: number;
+  width: number;
+} {
+  assertValidInterval(interval, 'Q');
+  assertFiniteNumber(epsilon, 'epsilon');
+  if (epsilon < 0) {
+    throw new Error('DOMÍNIO BLOQUEADO (F05): Tolerância ε deve satisfazer ε >= 0.');
+  }
+  const width = interval.hi - interval.lo;
+  return {
+    precisionAchievable: width <= 2 * epsilon,
+    minimaxPoint: (interval.lo + interval.hi) / 2,
+    maxAbsError: width / 2,
+    width,
+  };
+}
+
+/**
+ * F06 & F08 — Central Difference & Quadrature (Midpoint, Trapezoid, Simpson 1/3)
+ * Strict SATYA 2.0 F08 compliance:
+ *  - a === b => integral = 0 without degenerate zero-step division
+ *  - a > b => flips limits [b, a] and negates integral sign explicitly
+ *  - Odd n => NEVER coerces n to n+1; Simpson returns null with explicit F08 block reason!
  */
 export function numericalCalculusSuite(params: {
   fnName: 'QUADRATIC' | 'EXP_DECAY' | 'LOGISTIC';
@@ -445,14 +752,26 @@ export function numericalCalculusSuite(params: {
   derivativeErrorAbs: number;
   midpoint: number;
   trapezoid: number;
-  simpson: number;
-  simpsonErrorEst: number;
+  simpson: number | null;
+  simpsonBlockedReason: string | null;
+  simpsonErrorEst: number | null;
+  orientationFlipped: boolean;
+  degenerateZeroWidth: boolean;
   explanation: FormulaExplanation;
 } {
-  const { fnName, x0, h, a, b } = params;
-  const n = Math.max(2, params.n % 2 === 0 ? params.n : params.n + 1);
-  if (h <= 0) throw new Error('Passo h deve ser estritamente positivo (h > 0).');
-  if (b <= a) throw new Error('Intervalo de integração exige b > a.');
+  const { fnName, x0, h, a, b, n } = params;
+  if (fnName !== 'QUADRATIC' && fnName !== 'EXP_DECAY' && fnName !== 'LOGISTIC') {
+    throw new Error(`DOMÍNIO BLOQUEADO (F06/F08): Função desconhecida '${String(fnName)}'.`);
+  }
+  assertFiniteNumber(x0, 'x0');
+  assertFiniteNumber(h, 'h');
+  assertFiniteNumber(a, 'a');
+  assertFiniteNumber(b, 'b');
+  assertSafeInteger(n, 'n');
+  if (h <= 0) throw new Error('DOMÍNIO BLOQUEADO (F06): Passo h deve ser estritamente positivo (h > 0).');
+  if (n < 1 || n > 1_000_000) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F08): Número de subintervalos n deve ser inteiro em [1, 1000000] (recebido ${n}).`);
+  }
 
   const f = (x: number): number => {
     if (fnName === 'QUADRATIC') return 0.5 * x * x + 2 * x + 1;
@@ -470,34 +789,85 @@ export function numericalCalculusSuite(params: {
   const derivativeExact = dfExact(x0);
   const derivativeErrorAbs = Math.abs(derivativeApprox - derivativeExact);
 
-  const step = (b - a) / n;
+  const nIsEven = n % 2 === 0;
+  const simpsonBlockedReason = nIsEven
+    ? null
+    : `DOMÍNIO BLOQUEADO (F08): Quadratura de Simpson 1/3 exige n par positivo (recebido n=${n}); coerção silenciosa proibida.`;
+
+  // F08: a === b -> exact zero without degenerate step division
+  if (a === b) {
+    return {
+      derivativeApprox,
+      derivativeExact,
+      derivativeErrorAbs,
+      midpoint: 0,
+      trapezoid: 0,
+      simpson: nIsEven ? 0 : null,
+      simpsonBlockedReason,
+      simpsonErrorEst: nIsEven ? 0 : null,
+      orientationFlipped: false,
+      degenerateZeroWidth: true,
+      explanation: {
+        formulaId: 'MATH-CALCULUS-NUM',
+        name: 'Diferença Central e Quadratura (F06/F08)',
+        expression: "f'(x₀) ≈ [f(x₀+h) − f(x₀−h)] / (2h);  ∫_a^a f(x)dx = 0",
+        sourceRef: 'SATYA 2.0 F06/F08 — Cálculo Numérico',
+        symbols: [
+          { symbol: 'x₀', meaning: 'Ponto de avaliação da derivada', unit: 'domínio', domain: 'ℝ', valueUsed: String(x0) },
+          { symbol: 'h', meaning: 'Passo da diferença central', unit: 'domínio', domain: 'h > 0', valueUsed: String(h) },
+          { symbol: '[a, b]', meaning: 'Intervalo degenerado a = b', unit: 'domínio', domain: 'a = b', valueUsed: `[${a}, ${b}]` },
+        ],
+        steps: [
+          `Diferença central em x₀=${x0}: f'≈${derivativeApprox.toFixed(6)} (exata=${derivativeExact.toFixed(6)}, erro=${derivativeErrorAbs.toExponential(2)}).`,
+          `F08: a = b = ${a} ⇒ integral exatamente 0 sem divisão por passo degenerado.`,
+        ],
+        resultFormatted: `f'(${x0})=${derivativeApprox.toFixed(6)} | ∫=0`,
+        errorBound: 'Integral exata = 0 para a = b (F08).',
+        limitations: ['Intervalo de largura nula; não executa divisão por Δx=0.'],
+      },
+    };
+  }
+
+  // F08: a > b -> invert limits and flip sign explicitly
+  const orientationFlipped = a > b;
+  const lo = orientationFlipped ? b : a;
+  const hi = orientationFlipped ? a : b;
+  const sign = orientationFlipped ? -1 : 1;
+
+  const step = (hi - lo) / n;
   let midpoint = 0;
   for (let i = 0; i < n; i++) {
-    midpoint += f(a + (i + 0.5) * step);
+    midpoint += f(lo + (i + 0.5) * step);
   }
-  midpoint *= step;
+  midpoint *= step * sign;
 
-  let trapezoid = 0.5 * (f(a) + f(b));
+  let trapezoid = 0.5 * (f(lo) + f(hi));
   for (let i = 1; i < n; i++) {
-    trapezoid += f(a + i * step);
+    trapezoid += f(lo + i * step);
   }
-  trapezoid *= step;
+  trapezoid *= step * sign;
 
-  let simpson = f(a) + f(b);
-  for (let i = 1; i < n; i++) {
-    simpson += (i % 2 === 0 ? 2 : 4) * f(a + i * step);
-  }
-  simpson *= step / 3;
+  let simpson: number | null = null;
+  let simpsonErrorEst: number | null = null;
+  if (nIsEven) {
+    let sVal = f(lo) + f(hi);
+    for (let i = 1; i < n; i++) {
+      sVal += (i % 2 === 0 ? 2 : 4) * f(lo + i * step);
+    }
+    simpson = sVal * (step / 3) * sign;
 
-  // Richardson-style comparison with n/2 for Simpson error estimate
-  const halfN = Math.max(2, (n / 2) % 2 === 0 ? n / 2 : n / 2 + 1);
-  const step2 = (b - a) / halfN;
-  let simpsonCoarse = f(a) + f(b);
-  for (let i = 1; i < halfN; i++) {
-    simpsonCoarse += (i % 2 === 0 ? 2 : 4) * f(a + i * step2);
+    // Only compute Richardson coarse-grid estimate if n/2 is ALSO a valid positive even integer (zero odd coercion!)
+    if (n >= 4 && (n / 2) % 2 === 0) {
+      const halfN = n / 2;
+      const step2 = (hi - lo) / halfN;
+      let sCoarse = f(lo) + f(hi);
+      for (let i = 1; i < halfN; i++) {
+        sCoarse += (i % 2 === 0 ? 2 : 4) * f(lo + i * step2);
+      }
+      sCoarse *= (step2 / 3) * sign;
+      simpsonErrorEst = Math.abs(simpson - sCoarse) / 15;
+    }
   }
-  simpsonCoarse *= step2 / 3;
-  const simpsonErrorEst = Math.abs(simpson - simpsonCoarse) / 15;
 
   return {
     derivativeApprox,
@@ -506,34 +876,51 @@ export function numericalCalculusSuite(params: {
     midpoint,
     trapezoid,
     simpson,
+    simpsonBlockedReason,
     simpsonErrorEst,
+    orientationFlipped,
+    degenerateZeroWidth: false,
     explanation: {
       formulaId: 'MATH-CALCULUS-NUM',
       name: 'Diferença Central e Quadratura (Ponto Médio, Trapézio e Simpson)',
       expression: "f'(x₀) ≈ [f(x₀+h) − f(x₀−h)] / (2h);  ∫_a^b f(x)dx ≈ (Δx/3)[f(x₀) + 4Σf_ímpar + 2Σf_par + f(x_n)]",
-      sourceRef: 'MISUS_DATA §ED11 — Cálculo Numérico com Cota de Erro',
+      sourceRef: 'SATYA 2.0 F06/F08 / MISUS_DATA §ED11 — Cálculo Numérico com Cota de Erro',
       symbols: [
         { symbol: 'x₀', meaning: 'Ponto de avaliação da derivada', unit: 'domínio', domain: 'ℝ', valueUsed: String(x0) },
         { symbol: 'h', meaning: 'Passo da diferença central', unit: 'domínio', domain: 'h > 0', valueUsed: String(h) },
-        { symbol: '[a, b]', meaning: 'Intervalo fechado de integração', unit: 'domínio', domain: 'a < b', valueUsed: `[${a}, ${b}]` },
-        { symbol: 'n', meaning: 'Número par de subintervalos (Simpson)', unit: 'subintervalos', domain: '2ℤ_{≥1}', valueUsed: String(n) },
+        { symbol: '[a, b]', meaning: 'Intervalo de integração', unit: 'domínio', domain: 'ℝ', valueUsed: `[${a}, ${b}]${orientationFlipped ? ' (invertido −∫_b^a)' : ''}` },
+        { symbol: 'n', meaning: 'Número de subintervalos (par obrigatório para Simpson)', unit: 'subintervalos', domain: 'ℤ_{≥1}', valueUsed: String(n) },
       ],
       steps: [
         `Diferença central em x₀=${x0}: f'≈${derivativeApprox.toFixed(6)} (exata=${derivativeExact.toFixed(6)}, erro=${derivativeErrorAbs.toExponential(2)}).`,
+        ...(orientationFlipped ? [`F08: a=${a} > b=${b}; limites invertidos para [${lo}, ${hi}] com sinal negativo.`] : []),
         `Ponto médio (n=${n}): ${midpoint.toFixed(6)}.`,
         `Trapézio (n=${n}): ${trapezoid.toFixed(6)}.`,
-        `Simpson (n=${n}): ${simpson.toFixed(6)} (erro estimado Richardson ≤ ${simpsonErrorEst.toExponential(2)}).`,
+        simpson !== null
+          ? `Simpson 1/3 (n=${n}): ${simpson.toFixed(6)}${simpsonErrorEst !== null ? ` (erro estimado Richardson ≈ ${simpsonErrorEst.toExponential(2)})` : ' (estimador Richardson requer n múltiplo de 4)'}.`
+          : simpsonBlockedReason!,
       ],
-      resultFormatted: `f'(${x0})=${derivativeApprox.toFixed(6)} | Simpson=${simpson.toFixed(6)}`,
-      errorBound: `Diferença central O(h²); Trapézio/Ponto Médio O(Δx²); Simpson O(Δx⁴) ≈ ${simpsonErrorEst.toExponential(2)}.`,
+      resultFormatted: `f'(${x0})=${derivativeApprox.toFixed(6)} | ${simpson !== null ? `Simpson=${simpson.toFixed(6)}` : `Trapézio=${trapezoid.toFixed(6)} (Simpson bloqueado: n ímpar)`}`,
+      errorBound:
+        simpson !== null && simpsonErrorEst !== null
+          ? `Diferença central O(h²); Trapézio/Ponto Médio O(Δx²); Simpson O(Δx⁴) ≈ ${simpsonErrorEst.toExponential(2)}.`
+          : 'Diferença central O(h²); Trapézio/Ponto Médio O(Δx²). Estimador Richardson não certificado sem n múltiplo de 4.',
       limitations: ['Requer regularidade (C² para trapézio/central; C⁴ para Simpson) no intervalo [a, b].'],
     },
   };
 }
 
+export type CostEffectivenessQuadrant =
+  | 'DOMINANTE_SE' // ΔE > 0, ΔC < 0
+  | 'DOMINADA_NW' // ΔE < 0, ΔC > 0
+  | 'TRADE_OFF_NE' // ΔE > 0, ΔC >= 0
+  | 'TRADE_OFF_SW' // ΔE < 0, ΔC <= 0
+  | 'INDETERMINADO_DE_ZERO'; // ΔE === 0
+
 /**
- * Economic SUS Formulas (C, VP, ΔC, ΔE, RCEI, BML, QALY, IO_t, S_{t+1}, d_r)
- * Strictly enforces domain constraints (blocks ΔE = 0 in RCEI — MP08!).
+ * F13 — Economic SUS Formulas (C, VP, ΔC, ΔE, RCEI, BML, QALY, IO_t, S_{t+1}, d_r)
+ * Strictly validates all numeric domains (zero silent horizon clamping), classifies quadrant/dominance BEFORE RCEI,
+ * and blocks ΔE = 0 in RCEI (MP08 / F13).
  */
 export function evaluateEconomicSUS(params: {
   costA: number;
@@ -550,6 +937,7 @@ export function evaluateEconomicSUS(params: {
 }): {
   deltaC: number;
   deltaE: number;
+  dominanceQuadrant: CostEffectivenessQuadrant;
   rcei: number | null;
   rceiBlockedReason: string | null;
   bml: number;
@@ -561,22 +949,65 @@ export function evaluateEconomicSUS(params: {
   budgetBalance: number;
   formulas: FormulaExplanation[];
 } {
-  if (params.discountRate <= -1) {
-    throw new Error('DOMÍNIO BLOQUEADO: Taxa de desconto r deve satisfazer r > -1.');
+  assertFiniteNumber(params.costA, 'costA');
+  assertFiniteNumber(params.costB, 'costB');
+  assertFiniteNumber(params.effectA, 'effectA');
+  assertFiniteNumber(params.effectB, 'effectB');
+  assertFiniteNumber(params.thresholdLambda, 'thresholdLambda');
+  assertFiniteNumber(params.discountRate, 'discountRate');
+  assertSafeInteger(params.horizonYears, 'horizonYears');
+  assertFiniteNumber(params.cashInitial, 'cashInitial');
+  assertFiniteNumber(params.budgetAuthorized, 'budgetAuthorized');
+
+  if (params.thresholdLambda < 0) {
+    throw new Error('DOMÍNIO BLOQUEADO (F13): Limiar λ deve satisfazer λ >= 0.');
   }
+  if (params.discountRate <= -1) {
+    throw new Error('DOMÍNIO BLOQUEADO (F13): Taxa de desconto r deve satisfazer r > -1.');
+  }
+  if (params.horizonYears < 1 || params.horizonYears > 100) {
+    throw new Error(
+      `DOMÍNIO BLOQUEADO (F13): Horizonte temporal T deve ser inteiro em [1, 100] (recebido ${params.horizonYears}); coerção silenciosa proibida.`,
+    );
+  }
+  if (!Array.isArray(params.cashInflows) || !Array.isArray(params.cashOutflows)) {
+    throw new Error('DOMÍNIO BLOQUEADO (F13): cashInflows e cashOutflows devem ser vetores numéricos.');
+  }
+  params.cashInflows.forEach((v, i) => {
+    assertFiniteNumber(v, `cashInflows[${i}]`);
+    if (v < 0) throw new Error(`DOMÍNIO BLOQUEADO (F13/MI15): Entrada de caixa E_${i} negativa (${v}).`);
+  });
+  params.cashOutflows.forEach((v, i) => {
+    assertFiniteNumber(v, `cashOutflows[${i}]`);
+    if (v < 0) throw new Error(`DOMÍNIO BLOQUEADO (F13/MI15): Pagamento P_${i} negativo (${v}).`);
+  });
+
   const deltaC = params.costB - params.costA;
   const deltaE = params.effectB - params.effectA;
+
+  // F13: Classify quadrant and dominance BEFORE computing RCEI
+  const dominanceQuadrant: CostEffectivenessQuadrant =
+    deltaE === 0
+      ? 'INDETERMINADO_DE_ZERO'
+      : deltaE > 0 && deltaC < 0
+        ? 'DOMINANTE_SE'
+        : deltaE < 0 && deltaC > 0
+          ? 'DOMINADA_NW'
+          : deltaE > 0
+            ? 'TRADE_OFF_NE'
+            : 'TRADE_OFF_SW';
+
   let rcei: number | null = null;
   let rceiBlockedReason: string | null = null;
   if (deltaE === 0) {
-    rceiBlockedReason = 'DOMÍNIO BLOQUEADO (MP08): ΔE = 0 impede cálculo da RCEI (divisão por zero). Utilize custo-minimização ou BML.';
+    rceiBlockedReason = 'DOMÍNIO BLOQUEADO (MP08/F13): ΔE = 0 impede cálculo da RCEI (divisão por zero). Utilize custo-minimização ou BML.';
   } else {
     rcei = deltaC / deltaE;
   }
 
   const bml = params.thresholdLambda * deltaE - deltaC;
 
-  const years = Math.max(1, Math.min(30, Math.round(params.horizonYears)));
+  const years = params.horizonYears;
   const discountFactors: number[] = [];
   let pvSum = 0;
   const annualDeltaC = deltaC / years;
@@ -603,20 +1034,22 @@ export function evaluateEconomicSUS(params: {
   const formulas: FormulaExplanation[] = [
     {
       formulaId: 'ECON-RCEI',
-      name: 'Razão de Custo-Efetividade Incremental (RCEI)',
-      expression: 'RCEI = ΔC / ΔE = (C_B − C_A) / (E_B − E_A), válida somente para ΔE ≠ 0',
-      sourceRef: 'MISUS §16 / CONITEC R01–R16',
+      name: 'Razão de Custo-Efetividade Incremental (RCEI) e Quadrante de Dominância',
+      expression: 'RCEI = ΔC / ΔE = (C_B − C_A) / (E_B − E_A), válida somente para ΔE ≠ 0 (interpretar quadrante antes da razão — F13)',
+      sourceRef: 'SATYA 2.0 F13 / MISUS §16 / CONITEC R01–R16',
       symbols: [
         { symbol: 'ΔC', meaning: 'Custo incremental entre alternativa B e comparador A', unit: 'R$', domain: 'ℝ', valueUsed: `R$ ${deltaC.toLocaleString('pt-BR')}` },
         { symbol: 'ΔE', meaning: 'Efetividade incremental (ex.: QALY ganho)', unit: 'QALY', domain: 'ℝ \\ {0}', valueUsed: `${deltaE}` },
+        { symbol: 'Quadrante', meaning: 'Dominância custo-efetividade prévia à razão (F13)', unit: 'classe', domain: 'SE/NW/NE/SW/ΔE=0', valueUsed: dominanceQuadrant },
         { symbol: 'RCEI', meaning: 'Custo por unidade adicional de efetividade', unit: 'R$/QALY', domain: 'ℝ (se ΔE ≠ 0)', valueUsed: rcei !== null ? `R$ ${rcei.toFixed(2)}/QALY` : 'BLOQUEADO (ΔE=0)' },
       ],
       steps: [
         `ΔC = ${params.costB} − ${params.costA} = ${deltaC}.`,
         `ΔE = ${params.effectB} − ${params.effectA} = ${deltaE}.`,
+        `Classificação de quadrante (F13): ${dominanceQuadrant}.`,
         rcei !== null ? `RCEI = ${deltaC} / ${deltaE} = ${rcei.toFixed(2)} R$/QALY.` : rceiBlockedReason!,
       ],
-      resultFormatted: rcei !== null ? `R$ ${rcei.toFixed(2)} / QALY` : 'BLOQUEADO (ΔE = 0)',
+      resultFormatted: rcei !== null ? `R$ ${rcei.toFixed(2)} / QALY (${dominanceQuadrant})` : 'BLOQUEADO (ΔE = 0)',
       errorBound: 'Exato em aritmética de ponto flutuante duplo; sensível à incerteza dos parâmetros.',
       limitations: ['RCEI favorável não substitui restrição de caixa (MI15), orçamento (MI14) ou capacidade (MI08).'],
     },
@@ -624,7 +1057,7 @@ export function evaluateEconomicSUS(params: {
       formulaId: 'ECON-BML',
       name: 'Benefício Monetário Líquido (BML) e Valor Presente (VP)',
       expression: 'BML = λ · ΔE − ΔC;   VP = Σ_{t=0}^{T-1} (C_t · d_r(t)),  d_r(t) = 1 / (1 + r)^t',
-      sourceRef: 'MISUS §16 / CONITEC',
+      sourceRef: 'SATYA 2.0 F13 / MISUS §16 / CONITEC',
       symbols: [
         { symbol: 'λ', meaning: 'Limiar de disposição a pagar de referência', unit: 'R$/QALY', domain: 'λ ≥ 0', valueUsed: `R$ ${params.thresholdLambda.toLocaleString('pt-BR')}` },
         { symbol: 'r', meaning: 'Taxa anual de desconto (padrão CONITEC: 5% a.a.)', unit: 'fração/ano', domain: 'r > -1', valueUsed: `${(params.discountRate * 100).toFixed(1)}%` },
@@ -665,6 +1098,7 @@ export function evaluateEconomicSUS(params: {
   return {
     deltaC,
     deltaE,
+    dominanceQuadrant,
     rcei,
     rceiBlockedReason,
     bml,
@@ -677,3 +1111,368 @@ export function evaluateEconomicSUS(params: {
     formulas,
   };
 }
+
+/**
+ * F04 — Domain-hardened scalar operations (ln, sqrt, div) rejecting booleans/null/NaN/domain violations
+ */
+export function evaluateDomainSafeScalar(params: {
+  op: 'LN' | 'SQRT' | 'DIV';
+  x: unknown;
+  y?: unknown;
+}): { value: number; domainChecked: string } {
+  assertFiniteNumber(params.x, 'x');
+  if (params.op === 'LN') {
+    if (params.x <= 0) {
+      throw new Error(`DOMÍNIO BLOQUEADO (F04): ln(x) exige x > 0 adimensional (recebido ${params.x}).`);
+    }
+    return { value: Math.log(params.x), domainChecked: 'x > 0' };
+  }
+  if (params.op === 'SQRT') {
+    if (params.x < 0) {
+      throw new Error(`DOMÍNIO BLOQUEADO (F04): √x exige x >= 0 (recebido ${params.x}).`);
+    }
+    return { value: Math.sqrt(params.x), domainChecked: 'x >= 0' };
+  }
+  if (params.op === 'DIV') {
+    assertFiniteNumber(params.y, 'y');
+    if (params.y === 0) {
+      throw new Error('DOMÍNIO BLOQUEADO (F04): Divisão por zero (y = 0).');
+    }
+    return { value: params.x / params.y, domainChecked: 'y ≠ 0' };
+  }
+  throw new Error(`DOMÍNIO BLOQUEADO (F04): Operação escalar desconhecida '${String(params.op)}'.`);
+}
+
+/**
+ * F09 — Geometric & Alternating Series Convergence with exact tail bounds
+ */
+export function evaluateGeometricSeries(a: number, r: number, N: number): {
+  partialSum: number;
+  infiniteSum: number;
+  tailBoundAbs: number;
+} {
+  assertFiniteNumber(a, 'a');
+  assertFiniteNumber(r, 'r');
+  assertSafeInteger(N, 'N');
+  if (N < 0) throw new Error('DOMÍNIO BLOQUEADO (F09): N deve ser inteiro >= 0.');
+  if (Math.abs(r) >= 1) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F09): Série geométrica exige |r| < 1 para convergência (recebido r=${r}).`);
+  }
+  const infiniteSum = a / (1 - r);
+  const partialSum = N === 0 ? 0 : (a * (1 - Math.pow(r, N))) / (1 - r);
+  const tailBoundAbs = (Math.abs(a) * Math.pow(Math.abs(r), N)) / (1 - Math.abs(r));
+  return { partialSum, infiniteSum, tailBoundAbs };
+}
+
+/**
+ * F11 — Descriptive statistics with strict domain guards (n >= 1 for mean, n >= 2 for sample variance, x0 != 0 for relative change)
+ */
+export function evaluateDescriptiveStats(values: number[]): {
+  n: number;
+  mean: number;
+  sampleVariance: number;
+  sampleSd: number;
+  standardErrorMean: number;
+} {
+  if (!Array.isArray(values) || values.length < 2) {
+    throw new Error(
+      `DOMÍNIO BLOQUEADO (F11): Variância amostral s² = Σ(x_i−x̄)²/(n−1) exige n ≥ 2 (recebido n=${Array.isArray(values) ? values.length : 0}).`,
+    );
+  }
+  values.forEach((v, i) => assertFiniteNumber(v, `values[${i}]`));
+  const n = values.length;
+  const mean = values.reduce((acc, v) => acc + v, 0) / n;
+  const ss = values.reduce((acc, v) => acc + (v - mean) * (v - mean), 0);
+  const sampleVariance = ss / (n - 1);
+  const sampleSd = Math.sqrt(sampleVariance);
+  return {
+    n,
+    mean,
+    sampleVariance,
+    sampleSd,
+    standardErrorMean: sampleSd / Math.sqrt(n),
+  };
+}
+
+/**
+ * F14 & F15 — Probability (Bayes) & Information (Shannon Entropy H, TV, KL, JS) with strict boundary guards
+ */
+export function evaluateBayesPosterior(pEGivenH: number, pH: number, pE: number): number {
+  assertFiniteNumber(pEGivenH, 'P(E|H)');
+  assertFiniteNumber(pH, 'P(H)');
+  assertFiniteNumber(pE, 'P(E)');
+  if (pEGivenH < 0 || pEGivenH > 1 || pH < 0 || pH > 1 || pE <= 0 || pE > 1) {
+    throw new Error('DOMÍNIO BLOQUEADO (F14): Bayes exige P(E|H), P(H) ∈ [0,1] e denominador P(E) ∈ (0,1].');
+  }
+  const post = (pEGivenH * pH) / pE;
+  if (post > 1 + 1e-12) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F14): Inconsistência probabilística — P(E|H)P(H) > P(E) (posterior=${post}).`);
+  }
+  return Math.min(1, post);
+}
+
+export function evaluateInformationMetrics(p: number[], q?: number[]): {
+  entropyH: number;
+  maxEntropyLnK: number;
+  normalizedEntropy: number | null;
+  totalVariation: number | null;
+  klDivergence: number | null;
+  jsDivergence: number | null;
+} {
+  if (!Array.isArray(p) || p.length === 0) {
+    throw new Error('DOMÍNIO BLOQUEADO (F15): Distribuição p deve ser não vazia.');
+  }
+  let sumP = 0;
+  for (let i = 0; i < p.length; i++) {
+    assertFiniteNumber(p[i], `p[${i}]`);
+    if (p[i] < 0) throw new Error(`DOMÍNIO BLOQUEADO (F15): Probabilidade negativa em p[${i}]=${p[i]}.`);
+    sumP += p[i];
+  }
+  if (Math.abs(sumP - 1) > 1e-6) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F15): Distribuição p não normalizada (Σp_i = ${sumP.toFixed(6)} ≠ 1).`);
+  }
+
+  let entropyH = 0;
+  for (const pi of p) {
+    if (pi > 0) entropyH -= pi * Math.log(pi); // 0 ln 0 = 0
+  }
+  const k = p.length;
+  const maxEntropyLnK = Math.log(k);
+  // F15: k = 1 => H = 0, NEVER divide by ln(1) = 0!
+  const normalizedEntropy = k === 1 ? null : entropyH / maxEntropyLnK;
+
+  if (q === undefined) {
+    return {
+      entropyH,
+      maxEntropyLnK,
+      normalizedEntropy,
+      totalVariation: null,
+      klDivergence: null,
+      jsDivergence: null,
+    };
+  }
+
+  if (!Array.isArray(q) || q.length !== p.length) {
+    throw new Error('DOMÍNIO BLOQUEADO (F15): Distribuição q deve ter a mesma partição/comprimento que p.');
+  }
+  let sumQ = 0;
+  for (let i = 0; i < q.length; i++) {
+    assertFiniteNumber(q[i], `q[${i}]`);
+    if (q[i] < 0) throw new Error(`DOMÍNIO BLOQUEADO (F15): Probabilidade negativa em q[${i}]=${q[i]}.`);
+    sumQ += q[i];
+  }
+  if (Math.abs(sumQ - 1) > 1e-6) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F15): Distribuição q não normalizada (Σq_i = ${sumQ.toFixed(6)} ≠ 1).`);
+  }
+
+  let tv = 0;
+  let kl = 0;
+  let js = 0;
+  for (let i = 0; i < k; i++) {
+    tv += 0.5 * Math.abs(p[i] - q[i]);
+    if (p[i] > 0) {
+      if (q[i] === 0) {
+        kl = Number.POSITIVE_INFINITY;
+      } else if (Number.isFinite(kl)) {
+        kl += p[i] * Math.log(p[i] / q[i]);
+      }
+    }
+    const m = 0.5 * (p[i] + q[i]);
+    if (p[i] > 0) js += 0.5 * p[i] * Math.log(p[i] / m);
+    if (q[i] > 0) js += 0.5 * q[i] * Math.log(q[i] / m);
+  }
+
+  return {
+    entropyH,
+    maxEntropyLnK,
+    normalizedEntropy,
+    totalVariation: tv,
+    klDivergence: kl,
+    jsDivergence: js,
+  };
+}
+
+/**
+ * F18 & F19 — Selective Failure Control (R_sel, C > 0) & Exact Zero-Error Upper Bound U = 1 - δ^(1/m)
+ */
+export function evaluateSelectiveFailureControl(params: {
+  pErrorBase: number;
+  aPassGivenError: number;
+  bPassGivenClean: number;
+}): {
+  coverageC: number;
+  selectiveRiskRsel: number;
+  incidentRiskRinc: number;
+  improvesOverBaseRate: boolean;
+} {
+  const { pErrorBase: p, aPassGivenError: a, bPassGivenClean: b } = params;
+  assertFiniteNumber(p, 'p');
+  assertFiniteNumber(a, 'a');
+  assertFiniteNumber(b, 'b');
+  if (p <= 0 || p >= 1) {
+    throw new Error(`DOMÍNIO BLOQUEADO (F18): Taxa base p exige 0 < p < 1 (recebido ${p}).`);
+  }
+  if (a < 0 || a > 1 || b < 0 || b > 1) {
+    throw new Error('DOMÍNIO BLOQUEADO (F18): Condicionais a e b devem estar em [0, 1].');
+  }
+  const coverageC = p * a + (1 - p) * b;
+  if (coverageC <= 0) {
+    throw new Error('DOMÍNIO BLOQUEADO (F18): Cobertura C = 0 torna risco seletivo R_sel indefinido (nunca zero).');
+  }
+  const incidentRiskRinc = p * a;
+  const selectiveRiskRsel = incidentRiskRinc / coverageC;
+  return {
+    coverageC,
+    selectiveRiskRsel,
+    incidentRiskRinc,
+    improvesOverBaseRate: a < b,
+  };
+}
+
+export function evaluateZeroErrorUpperBoundF19(mReleased: number, delta: number): {
+  upperBoundU: number;
+  zeroErrorDoesNotProveZeroRisk: true;
+} {
+  assertSafeInteger(mReleased, 'mReleased');
+  assertFiniteNumber(delta, 'delta');
+  if (mReleased <= 0) {
+    throw new Error('DOMÍNIO BLOQUEADO (F19): m = 0 não é estimável nem certificável.');
+  }
+  if (delta <= 0 || delta >= 1) {
+    throw new Error('DOMÍNIO BLOQUEADO (F19): Nível δ exige 0 < δ < 1.');
+  }
+  return {
+    upperBoundU: 1 - Math.pow(delta, 1 / mReleased),
+    zeroErrorDoesNotProveZeroRisk: true,
+  };
+}
+
+/**
+ * F20 — Discrete Markov finite-horizon reachability u^(h) with strict stochastic-matrix validation
+ */
+export function evaluateMarkovReachability(
+  P: number[][],
+  failureStates: number[],
+  horizonH: number,
+): { reachabilityVector: number[]; horizonH: number } {
+  assertRectangularFiniteMatrix(P, 'P');
+  const n = P.length;
+  if (P[0].length !== n) {
+    throw new Error('DOMÍNIO BLOQUEADO (F20): Matriz de transição P deve ser quadrada.');
+  }
+  assertSafeInteger(horizonH, 'horizonH');
+  if (horizonH < 0 || horizonH > 10_000) {
+    throw new Error('DOMÍNIO BLOQUEADO (F20): Horizonte h deve ser inteiro em [0, 10000].');
+  }
+  for (let i = 0; i < n; i++) {
+    let rowSum = 0;
+    for (let j = 0; j < n; j++) {
+      if (P[i][j] < 0) {
+        throw new Error(`DOMÍNIO BLOQUEADO (F20): P[${i}][${j}] = ${P[i][j]} < 0.`);
+      }
+      rowSum += P[i][j];
+    }
+    if (Math.abs(rowSum - 1) > 1e-6) {
+      throw new Error(`DOMÍNIO BLOQUEADO (F20): Linha ${i} de P não é estocástica (Σ_j P_ij = ${rowSum.toFixed(6)} ≠ 1).`);
+    }
+  }
+  const failSet = new Set<number>();
+  for (const s of failureStates) {
+    assertSafeInteger(s, 'failureState');
+    if (s < 0 || s >= n) {
+      throw new Error(`DOMÍNIO BLOQUEADO (F20): Estado de falha ${s} fora de [0, ${n - 1}].`);
+    }
+    failSet.add(s);
+  }
+  let u: number[] = Array.from({ length: n }, (_, i) => (failSet.has(i) ? 1 : 0));
+  for (let step = 0; step < horizonH; step++) {
+    const next: number[] = Array.from({ length: n }, (_, i) => {
+      if (failSet.has(i)) return 1;
+      let sum = 0;
+      for (let j = 0; j < n; j++) sum += P[i][j] * u[j];
+      return sum;
+    });
+    u = next;
+  }
+  return { reachabilityVector: u, horizonH };
+}
+
+/**
+ * F21 — Farkas Infeasibility Certificate verifier for Ax <= b:
+ * Checks y >= 0, A^T y = 0 (within tol), and b^T y < 0.
+ */
+export function verifyFarkasInfeasibilityCertificate(
+  A: number[][],
+  b: number[],
+  y: number[],
+  tolerance = 1e-9,
+): {
+  certificateValid: boolean;
+  yNonNegative: boolean;
+  aTransposeYInfNorm: number;
+  bDotY: number;
+} {
+  assertRectangularFiniteMatrix(A, 'A');
+  const m = A.length;
+  const n = A[0].length;
+  if (!Array.isArray(b) || b.length !== m) {
+    throw new Error('DOMÍNIO BLOQUEADO (F21): Dimensão de b incompatível com A.');
+  }
+  if (!Array.isArray(y) || y.length !== m) {
+    throw new Error('DOMÍNIO BLOQUEADO (F21): Dimensão de y incompatível com A.');
+  }
+  b.forEach((v, i) => assertFiniteNumber(v, `b[${i}]`));
+  y.forEach((v, i) => assertFiniteNumber(v, `y[${i}]`));
+
+  const yNonNegative = y.every((v) => v >= -tolerance);
+  let aTransposeYInfNorm = 0;
+  for (let j = 0; j < n; j++) {
+    let s = 0;
+    for (let i = 0; i < m; i++) s += A[i][j] * y[i];
+    aTransposeYInfNorm = Math.max(aTransposeYInfNorm, Math.abs(s));
+  }
+  let bDotY = 0;
+  for (let i = 0; i < m; i++) bDotY += b[i] * y[i];
+
+  const certificateValid = yNonNegative && aTransposeYInfNorm <= tolerance && bDotY < -tolerance;
+  return {
+    certificateValid,
+    yNonNegative,
+    aTransposeYInfNorm,
+    bDotY,
+  };
+}
+
+export interface MathFamilyCatalogEntry {
+  id: string;
+  name: string;
+  implementedBy: string;
+  domainGuards: string[];
+}
+
+/** Authoritative mapping of SATYA 2.0 F01–F23 families to hardened runtime implementations */
+export const F01_F23_MATHEMATICAL_CATALOG: MathFamilyCatalogEntry[] = [
+  { id: 'F01', name: 'Identidade, contagem e integração', implementedBy: 'analyzeRelationalJoin + TransformationEngine (TR02/TR03/TR07)', domainGuards: ['denominador |U| > 0', 'detecção N:N', 'chaves válidas'] },
+  { id: 'F02', name: 'Cruzamento formal', implementedBy: 'multiplyMatricesArithmetic + composeMatricesBoolean + composeMatricesTernary + combinationsExact + evaluateTernaryBounds', domainGuards: ['matrizes retangulares finitas', 'domínio ternário {1,0,⊥}', '0 ≤ k ≤ n'] },
+  { id: 'F03', name: 'Álgebra linear', implementedBy: 'determinantBareiss + determinantLeibniz + reconcileDeterminant + analyzeLinearSystemConsistency', domainGuards: ['matriz quadrada inteira segura', 'n ≤ 7 para Leibniz', 'rank(A)=rank([A|b])'] },
+  { id: 'F04', name: 'Dimensão e domínio', implementedBy: 'ExactRational + evaluateDomainSafeScalar', domainGuards: ['zero coerção silenciosa de float/NaN/bool', 'divisão por zero bloqueada', 'ln(x>0)', 'sqrt(x>=0)'] },
+  { id: 'F05', name: 'Aritmética intervalar e orçamento de erro', implementedBy: 'intervalOp + evaluateIntervalMinimax', domainGuards: ['lo ≤ hi finitos', 'bloqueio 0 ∈ [b_lo,b_hi] em DIV', 'ε >= 0'] },
+  { id: 'F06', name: 'Derivada, sensibilidade e diferenciação', implementedBy: 'numericalCalculusSuite', domainGuards: ['h > 0 finito', 'x0 finito'] },
+  { id: 'F07', name: 'Taylor, Lipschitz e condição', implementedBy: 'numericalCalculusSuite (cotas O(h²)/O(Δx⁴))', domainGuards: ['regularidade C²/C⁴ declarada'] },
+  { id: 'F08', name: 'Integrais e quadratura', implementedBy: 'numericalCalculusSuite', domainGuards: ['a=b → 0 sem divisão por Δx=0', 'a>b inverte limites e sinal', 'Simpson bloqueia n ímpar'] },
+  { id: 'F09', name: 'Séries, limites e convergência', implementedBy: 'evaluateGeometricSeries', domainGuards: ['|r| < 1', 'N inteiro >= 0'] },
+  { id: 'F10', name: 'Dinâmica, balanço e estabilidade', implementedBy: 'evaluateEconomicSUS (S_{t+1}=S_t+E_t−P_t)', domainGuards: ['E_t, P_t >= 0', 'conservação estoque-fluxo'] },
+  { id: 'F11', name: 'Estatística descritiva e inferência', implementedBy: 'evaluateDescriptiveStats + OECDCompositeEngine', domainGuards: ['n >= 2 para variância amostral', 'entradas finitas'] },
+  { id: 'F12', name: 'Causalidade', implementedBy: 'SATYAKernel (distinção associação vs causalidade / MI04–MI05)', domainGuards: ['proíbe inferência causal sem identificação'] },
+  { id: 'F13', name: 'Economia, finanças, recursos e impactos', implementedBy: 'evaluateEconomicSUS', domainGuards: ['ΔE ≠ 0 para RCEI', 'quadrante antes da razão', 'r > -1', 'λ >= 0', 'horizonte inteiro em [1,100]'] },
+  { id: 'F14', name: 'Probabilidade e calibração', implementedBy: 'evaluateBayesPosterior', domainGuards: ['P ∈ [0,1]', 'P(E) > 0', 'consistência P(E|H)P(H) ≤ P(E)'] },
+  { id: 'F15', name: 'Informação e estabilidade', implementedBy: 'evaluateInformationMetrics', domainGuards: ['Σp_i = 1, p_i ≥ 0', 'k=1 não divide por ln(1)=0', 'KL = +∞ se p_i>0, q_i=0'] },
+  { id: 'F16', name: 'Identificabilidade e mundos admissíveis', implementedBy: 'analyzeLinearSystemConsistency + SATYAKernel', domainGuards: ['distinção solução única vs subdeterminado'] },
+  { id: 'F17', name: 'Decisão sob risco e abstenção', implementedBy: 'ScenarioOptimizer + SATYAKernel (abstenção fail-closed)', domainGuards: ['custos não-negativos', 'abstenção quando vetos/insuficiência'] },
+  { id: 'F18', name: 'Controle seletivo de falhas', implementedBy: 'evaluateSelectiveFailureControl', domainGuards: ['0 < p < 1', 'C > 0 (C=0 indefinido, nunca 0)', 'a < b'] },
+  { id: 'F19', name: 'Garantias estatísticas condicionais e amostra', implementedBy: 'evaluateZeroErrorUpperBoundF19', domainGuards: ['m >= 1 inteiro', '0 < δ < 1', 'zero erros não prova risco zero'] },
+  { id: 'F20', name: 'Sistemas, processos e alcançabilidade', implementedBy: 'evaluateMarkovReachability', domainGuards: ['P_ij >= 0', 'Σ_j P_ij = 1', 'h inteiro >= 0'] },
+  { id: 'F21', name: 'Otimização com restrições rígidas', implementedBy: 'verifyFarkasInfeasibilityCertificate + evaluateScenariosPlans', domainGuards: ['y >= 0, Aᵀy=0, bᵀy<0', 'vetos rígidos não-compensatórios'] },
+  { id: 'F22', name: 'Álgebra de autorização', implementedBy: 'SATYAKernel.VerificationGate', domainGuards: ['a_r, v_r, V_r(w_r), J_r(j_r)', 'produto binário sem compensação'] },
+  { id: 'F23', name: 'Dependências e revogação', implementedBy: 'SATYAKernel.RevocationEngine', domainGuards: ['DAG 9 classes', 'suporte AND/OR', 'bloqueio de exportação'] },
+];

@@ -32,11 +32,10 @@ import {
   validateMISUSDataCell,
 } from '../../shared/contracts/misus.ts';
 import {
-  HYPEREDGES_H,
-  INTERFACE_CONTRACTS_K,
   MATRICES_MI,
   ROUTES_METAMATRIX,
 } from '../../shared/registry/catalogs.ts';
+import { extractGroundTruthSnapshot } from '../ai/SynthesisAuditor.ts';
 import { tokenBudgetManager, type AllowedGeminiModel } from '../ai/TokenBudgetManager.ts';
 import { corpusReader } from '../corpus/CorpusReader.ts';
 import {
@@ -46,20 +45,29 @@ import {
   sourceResolver,
   syntheticDataEngine,
 } from '../data/MISUSDataEngine.ts';
+import { sha256Canonical } from '../data/TransformationEngine.ts';
 import { computeOECDComposite } from '../indicators/OECDCompositeEngine.ts';
 import {
-  analyzeRelationalJoin,
   evaluateEconomicSUS,
   evaluateTernaryBounds,
   reconcileDeterminant,
 } from '../methods/MathematicalKernel.ts';
 import { satyaKernel } from '../satya/SATYAKernel.ts';
 import {
+  escapeHtmlStrict,
+  sanitizeCsvValue,
+  sanitizeMarkdownText,
+} from '../security/SecurityHardening.ts';
+import {
   buildTypedMatrixInstance,
   getMatrixContract,
   isValidMatrixId,
   validateProfileContract,
 } from './MatrixContractEngine.ts';
+import {
+  executeDirectedCrossing,
+  type DirectedCrossingInput,
+} from './MetaMatrixEngine.ts';
 import { evaluateModeIsolation, planSelectiveExecution } from './SelectiveExecutionPlanner.ts';
 
 export class ExportBlockedError extends Error {
@@ -353,43 +361,11 @@ export class MetaMatrixOrchestrator {
   }
 
   /**
-   * Executes a directed crossing K(from -> to) or Hyperedge H explicitly requested by the user.
+   * Executes a directed crossing K(from -> to) via ED10 MetaMatrixEngine with full Compat_r evaluation.
+   * NC07 (§19): ZERO default demo keys are ever fabricated when leftKeys/rightKeys are omitted.
    */
-  public executeMetamatrixCrossing(params: {
-    fromMatrix: string;
-    toMatrix: string;
-    leftKeys?: string[];
-    rightKeys?: string[];
-  }) {
-    const contract = INTERFACE_CONTRACTS_K.find(
-      (c) => c.from === params.fromMatrix && c.to === params.toMatrix,
-    );
-    const reverseContract = INTERFACE_CONTRACTS_K.find(
-      (c) => c.from === params.toMatrix && c.to === params.fromMatrix,
-    );
-    const matchingHyperedges = HYPEREDGES_H.filter(
-      (h) => h.matrices.includes(params.fromMatrix) && h.matrices.includes(params.toMatrix),
-    );
-
-    const left = params.leftKeys ?? ['MUN-001', 'MUN-002', 'MUN-003'];
-    const right = params.rightKeys ?? ['MUN-001', 'MUN-002', 'MUN-003'];
-    const joinCheck = analyzeRelationalJoin(left, right);
-
-    return {
-      fromMatrix: params.fromMatrix,
-      toMatrix: params.toMatrix,
-      contractFound: Boolean(contract),
-      contract: contract ?? null,
-      symmetryCheck: {
-        isDiagonal: params.fromMatrix === params.toMatrix,
-        diagonalIsIdentity: false,
-        reverseContractExists: Boolean(reverseContract),
-        nonSymmetricConfirmed: !reverseContract || params.fromMatrix === params.toMatrix,
-      },
-      hyperedges: matchingHyperedges,
-      compatResult: contract && joinCheck.status === 'PASS' ? 'COMPATÍVEL (Compat_r = 1)' : 'BLOQUEADO OU SEM CONTRATO DIRIGIDO',
-      joinAnalysis: joinCheck,
-    };
+  public executeMetamatrixCrossing(params: DirectedCrossingInput) {
+    return executeDirectedCrossing(params);
   }
 
   /**
@@ -435,6 +411,10 @@ export class MetaMatrixOrchestrator {
     mathMatrixInput?: number[][];
     ternaryInput?: TernaryValue[];
     hybridAuthorizationReason?: string;
+    bufferedGeneratorOverride?: (
+      safePrompt: string,
+      model: AllowedGeminiModel,
+    ) => Promise<{ text: string; inputTokens?: number; outputTokens?: number }>;
   }): Promise<AnalysisTaskRecord> {
     const validation = satyaKernel.taskController.validateTaskInput(params);
     if (!validation.valid) {
@@ -697,13 +677,20 @@ export class MetaMatrixOrchestrator {
     const allCellProvenances = allCells.map((c) => c.provenance);
 
     if (shouldRun('SCENARIO_OPTIMIZER')) {
-      scenarios = evaluateScenariosPlans({
-        plans: params.scenarioPlans,
-        omega0Only: Boolean(params.omega0Only),
-        dataNature,
-        seed,
-        parentProvenances: allCellProvenances.length > 0 ? allCellProvenances : undefined,
-      });
+      const hasUserPlans = Array.isArray(params.scenarioPlans) && params.scenarioPlans.length > 0;
+      if (dataNature === 'REAL' && !hasUserPlans) {
+        // NC06: NEVER inject demo Plans A–G fixture into REAL mode!
+        scenarios = [];
+      } else {
+        scenarios = evaluateScenariosPlans({
+          plans: params.scenarioPlans,
+          omega0Only: Boolean(params.omega0Only),
+          dataNature,
+          seed,
+          useIsolatedDemoFixture: !hasUserPlans,
+          parentProvenances: allCellProvenances.length > 0 ? allCellProvenances : undefined,
+        });
+      }
     }
 
     if (shouldRun('ECONOMIC_SUS')) {
@@ -972,8 +959,8 @@ export class MetaMatrixOrchestrator {
       ? ternaryCheck.lowerBoundNPlus <= ternaryCheck.upperBoundNPlus
       : true;
 
-    // 6. SATYA Kernel verification (non-disableable, enforcing OBL-07 isolation & fail-closed REAL)
-    const satyaReport = satyaKernel.verifyTask({
+    // 6a. Pre-synthesis SATYA Kernel verification (non-disableable, enforcing OBL-07 isolation & fail-closed REAL)
+    const preSatyaReport = satyaKernel.verifyTask({
       taskId,
       cells: allCells,
       evidences,
@@ -1006,19 +993,60 @@ export class MetaMatrixOrchestrator {
       );
     }
     summaryLines.push(
-      `Gate F22 = ${satyaReport.gateProduct} (${satyaReport.overallStatus}) | Status operacional SATYA = ${satyaReport.satyaOperationalStatus} | release_global = false (revisão humana obrigatória).`,
+      `Gate F22 = ${preSatyaReport.gateProduct} (${preSatyaReport.overallStatus}) | Status operacional SATYA = ${preSatyaReport.satyaOperationalStatus} | release_global = false (revisão humana obrigatória).`,
       MANDATORY_SUS_DISCLAIMER,
     );
     const deterministicSummary = summaryLines.join('\n');
 
+    const groundTruth = extractGroundTruthSnapshot({
+      taskId,
+      territory: params.territory,
+      period: params.period,
+      dataNature,
+      mode: params.mode,
+      satyaReport: preSatyaReport,
+      cells: allCells,
+      scenarios,
+      oecdResult,
+      isolationReport,
+      executionPlan,
+      formulas,
+      targetMatrices,
+      evidencesCount: evidences.length,
+      claimsCount: claims.length,
+    });
+
     const aiSynthesis = await tokenBudgetManager.generateGovernedSynthesis({
       taskId,
       operation: `TASK_SYNTHESIS_${route.id}`,
-      prompt: `Resuma com rigor técnico SATYA (em até 6 frases) a análise seletiva MISUS para "${params.question}" no recorte ${params.territory} (${params.period}). Natureza efetiva: ${getOriginDisplayLabel(dataNature)} (modo=${params.mode}). Módulos executados: ${executionPlan.executedModuleIds.join(', ')}. Reafirme release_global=false e o aviso de dado não oficial do SUS.`,
+      prompt: `Resuma com rigor técnico SATYA (em até 6 frases) a análise seletiva MISUS para "${params.question}" no recorte ${params.territory} (${params.period}). Natureza efetiva: ${getOriginDisplayLabel(dataNature)} (modo=${params.mode}). Módulos executados: ${executionPlan.executedModuleIds.join(', ')}. Use apenas números do contexto, reafirme release_global=false e inclua o aviso DADOS NÃO OFICIAIS DO SUS.`,
       model: params.model,
       highThinking: params.highThinking,
       forceDemoMode: params.forceDemoMode,
       deterministicFallbackText: deterministicSummary,
+      groundTruth,
+      bufferedGeneratorOverride: params.bufferedGeneratorOverride,
+    });
+
+    // 6b. Finalize SATYA Kernel verification with REAL post-generation synthesis audit & MP22 flags (NC08)
+    const satyaReport = satyaKernel.verifyTask({
+      taskId,
+      cells: allCells,
+      evidences,
+      claims,
+      accessRecords,
+      mathChecksPassed,
+      logicChecksPassed,
+      vetoViolations: [],
+      dataNature,
+      corpusReceipts,
+      taskContract,
+      isolationReport,
+      synthesisCandidate: {
+        publishedSummary: aiSynthesis.summary,
+        groundTruth,
+        llmAuditReport: aiSynthesis.auditReport,
+      },
     });
 
     const taskEpistemicState: EpistemicState =
@@ -1133,6 +1161,10 @@ export class MetaMatrixOrchestrator {
           ...aiSynthesis.limitations,
           ...(realDataObtained ? [] : ['Nenhum dado primário oficial do SUS foi ingerido nesta tarefa.']),
         ],
+        fallbackTriggered: aiSynthesis.fallbackTriggered,
+        rawCandidateRejected: aiSynthesis.rawCandidateRejected,
+        publishedSummarySha256: aiSynthesis.publishedSummarySha256,
+        auditReport: aiSynthesis.auditReport,
       },
       provenance: taskProvenance,
     };
@@ -1319,6 +1351,20 @@ export class MetaMatrixOrchestrator {
     }
 
     const originTag = getOriginDisplayLabel(task.dataNature);
+    const corpusSnapshotHash = task.satyaReport.corpusReceipts?.corpusSnapshotHash ?? null;
+    const reportPayloadDigest = sha256Canonical({
+      manifestVersion: 'ED16-1.0',
+      taskId: task.taskId,
+      dataNature: task.dataNature,
+      gateProduct: task.satyaReport.gateProduct,
+      overallStatus: task.satyaReport.overallStatus,
+      releaseGlobal: false,
+      corpusSnapshotHash,
+      publishedSummarySha256: task.aiSynthesis?.publishedSummarySha256 ?? null,
+      cellsCount: task.cells.length,
+      scenariosCount: task.scenarios.length,
+      cellsDigest: task.cells.map((c) => `${c.cell_id}:${String(c.value ?? '⊥')}:${c.epistemic_state}:${c.data_nature}`),
+    });
 
     if (format === 'json') {
       return {
@@ -1327,11 +1373,14 @@ export class MetaMatrixOrchestrator {
         body: JSON.stringify(
           {
             governance: {
+              manifestVersion: 'ED16-1.0',
               kernel: task.satyaReport.kernelVersion,
               satyaActive: true,
               releaseGlobal: false,
               dataNature: task.dataNature,
               originLabel: originTag,
+              corpusSnapshotHash,
+              reportSha256: reportPayloadDigest,
               mandatoryDisclaimer: MANDATORY_SUS_DISCLAIMER,
             },
             task,
@@ -1343,7 +1392,7 @@ export class MetaMatrixOrchestrator {
     }
 
     if (format === 'csv') {
-      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const esc = (v: unknown) => sanitizeCsvValue(v);
       const header = [
         'cell_id',
         'matrix_id',
@@ -1380,24 +1429,24 @@ export class MetaMatrixOrchestrator {
           .map(esc)
           .join(','),
       );
-      const commentHeader = `# MISUS REPORT ${task.taskId} | NATUREZA: ${originTag} | SATYA ATIVO | release_global=false\n# AVISO OBRIGATÓRIO: ${MANDATORY_SUS_DISCLAIMER}\n`;
+      const safeTaskId = task.taskId.replace(/[\r\n]/g, ' ');
+      const commentHeader = `# MISUS REPORT ${safeTaskId} | NATUREZA: ${originTag} | SATYA ATIVO | release_global=false | ED16_SHA256=${reportPayloadDigest}\n# AVISO OBRIGATÓRIO: ${MANDATORY_SUS_DISCLAIMER}\n`;
       return {
         contentType: 'text/csv; charset=utf-8',
-        fileName: `${taskId}_misus_cells.csv`,
+        fileName: `${safeTaskId}_misus_cells.csv`,
         body: commentHeader + header.join(',') + '\n' + rows.join('\n'),
       };
     }
 
     if (format === 'html') {
-      const escHtml = (s: string) =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const escHtml = (s: unknown) => escapeHtmlStrict(s);
       const rowsHtml = task.cells
         .map(
           (c) =>
             `<tr><td>${escHtml(c.matrix_id)}</td><td>${escHtml(c.variable_name)}</td><td>${escHtml(String(c.value ?? '⊥'))} ${escHtml(c.unit)}</td><td>${escHtml(c.epistemic_state)}</td><td><strong>${escHtml(c.provenance.originLabel)}</strong></td></tr>`,
         )
         .join('');
-      const body = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Dossiê MISUS ${escHtml(task.taskId)}</title><style>body{font-family:sans-serif;color:#25364A;max-width:960px;margin:24px auto;padding:16px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #D3DEE8;padding:8px;text-align:left;font-size:13px}th{background:#DCEBFA}.banner{background:#FFF0D3;border:1px solid #D3DEE8;padding:12px;margin:16px 0}</style></head><body><h1>Dossiê Institucional MISUS — ${escHtml(task.title)}</h1><p><strong>ID:</strong> ${escHtml(task.taskId)} | <strong>SATYA:</strong> ATIVO | <strong>release_global:</strong> false | <strong>Gate F22:</strong> ${task.satyaReport.gateProduct}</p><div class="banner"><strong>NATUREZA DOS DADOS: ${escHtml(originTag)}</strong><br/>${escHtml(MANDATORY_SUS_DISCLAIMER)}</div><h2>Síntese</h2><p>${escHtml(task.aiSynthesis?.summary ?? '')}</p><h2>Células e Proveniência</h2><table><thead><tr><th>Matriz</th><th>Variável</th><th>Valor</th><th>Estado Epistêmico</th><th>Origem</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
+      const body = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>Dossiê MISUS ${escHtml(task.taskId)}</title><style>body{font-family:sans-serif;color:#25364A;max-width:960px;margin:24px auto;padding:16px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #D3DEE8;padding:8px;text-align:left;font-size:13px}th{background:#DCEBFA}.banner{background:#FFF0D3;border:1px solid #D3DEE8;padding:12px;margin:16px 0}</style></head><body><h1>Dossiê Institucional MISUS — ${escHtml(task.title)}</h1><p><strong>ID:</strong> ${escHtml(task.taskId)} | <strong>SATYA:</strong> ATIVO | <strong>release_global:</strong> false | <strong>Gate F22:</strong> ${escHtml(task.satyaReport.gateProduct)} | <strong>ED16 SHA-256:</strong> <code>${escHtml(reportPayloadDigest)}</code></p><div class="banner"><strong>NATUREZA DOS DADOS: ${escHtml(originTag)}</strong><br/>${escHtml(MANDATORY_SUS_DISCLAIMER)}</div><h2>Síntese</h2><p>${escHtml(task.aiSynthesis?.summary ?? '')}</p><h2>Células e Proveniência</h2><table><thead><tr><th>Matriz</th><th>Variável</th><th>Valor</th><th>Estado Epistêmico</th><th>Origem</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
       return {
         contentType: 'text/html; charset=utf-8',
         fileName: `${taskId}_misus_report.html`,
@@ -1405,20 +1454,20 @@ export class MetaMatrixOrchestrator {
       };
     }
 
-    // Markdown default
+    // Markdown default (sanitized against embedded HTML/script/event vectors)
     const mdLines = [
-      `# Dossiê Institucional MISUS — ${task.title}`,
+      `# Dossiê Institucional MISUS — ${sanitizeMarkdownText(task.title)}`,
       '',
       `> **NATUREZA DOS DADOS:** ${originTag}`,
-      `> **GOVERNANÇA:** Kernel ${task.satyaReport.kernelVersion} | SATYA ATIVO | \`release_global=false\` | Gate F22 = \`${task.satyaReport.gateProduct}\` (${task.satyaReport.overallStatus})`,
+      `> **GOVERNANÇA:** Kernel ${task.satyaReport.kernelVersion} | SATYA ATIVO | \`release_global=false\` | Gate F22 = \`${task.satyaReport.gateProduct}\` (${task.satyaReport.overallStatus}) | \`reportSha256=${reportPayloadDigest}\``,
       `> **AVISO OBRIGATÓRIO:** ${MANDATORY_SUS_DISCLAIMER}`,
       '',
       `## 1. Identificação da Tarefa`,
-      `- **ID:** ${task.taskId}`,
-      `- **Pergunta:** ${task.question}`,
-      `- **Território / Período:** ${task.territory} / ${task.period}`,
+      `- **ID:** ${sanitizeMarkdownText(task.taskId)}`,
+      `- **Pergunta:** ${sanitizeMarkdownText(task.question)}`,
+      `- **Território / Período:** ${sanitizeMarkdownText(task.territory)} / ${sanitizeMarkdownText(task.period)}`,
       `- **Rota Metamatricial:** ${task.routeId} (${task.targetMatrices.join(', ')})`,
-      `- **Modo de Execução:** ${task.mode} | **Modelo:** ${task.modelUsed}`,
+      `- **Modo de Execução:** ${task.mode} | **Modelo:** ${sanitizeMarkdownText(task.modelUsed)}`,
       ...(task.executionPlan
         ? [
             `- **Execução Seletiva (NC20):** Executados = \`${task.executionPlan.executedModuleIds.join(', ')}\` | Dispensados = \`${task.executionPlan.skippedModuleIds.join(', ') || 'nenhum'}\` | Bloqueados = \`${task.executionPlan.blockedModuleIds.join(', ') || 'nenhum'}\``,
@@ -1436,7 +1485,7 @@ export class MetaMatrixOrchestrator {
         : []),
       '',
       `## 2. Síntese Analítica`,
-      task.aiSynthesis?.summary ?? '',
+      sanitizeMarkdownText(task.aiSynthesis?.summary ?? ''),
       '',
       `## 3. Avaliação de Cenários e Carteira (Planos A–G)`,
       ...(task.scenarios.length > 0
@@ -1445,7 +1494,7 @@ export class MetaMatrixOrchestrator {
             `|---|---|---|---|---|---|---|`,
             ...task.scenarios.map(
               (s) =>
-                `| ${s.planId} — ${s.name} | ${s.admissible ? 'SIM' : 'NÃO (VETADO)'} | ${s.paretoEfficient ? 'SIM' : 'NÃO'} | ${s.metrics.budgetBalance} | ${s.metrics.cashFlowMin} | ${s.metrics.careFloorDelta}% | ${s.vetos.join('; ') || 'Nenhum'} |`,
+                `| ${s.planId} — ${sanitizeMarkdownText(s.name)} | ${s.admissible ? 'SIM' : 'NÃO (VETADO)'} | ${s.paretoEfficient ? 'SIM' : 'NÃO'} | ${s.metrics.budgetBalance} | ${s.metrics.cashFlowMin} | ${s.metrics.careFloorDelta}% | ${sanitizeMarkdownText(s.vetos.join('; ') || 'Nenhum')} |`,
             ),
           ]
         : ['*Módulo de avaliação de carteira não executado nesta tarefa (fora do escopo seletivo ou bloqueado por ausência de planos reais).*']),
@@ -1455,14 +1504,14 @@ export class MetaMatrixOrchestrator {
       `|---|---|---|---|---|---|`,
       ...task.cells.map(
         (c) =>
-          `| ${c.matrix_id} | ${c.variable_name} | ${c.value ?? '⊥'} ${c.unit} | ${c.epistemic_state} | ${c.provenance.originLabel} | ${c.provenance.methodReference} |`,
+          `| ${c.matrix_id} | ${sanitizeMarkdownText(c.variable_name)} | ${c.value ?? '⊥'} ${sanitizeMarkdownText(c.unit)} | ${c.epistemic_state} | ${c.provenance.originLabel} | ${sanitizeMarkdownText(c.provenance.methodReference)} |`,
       ),
       '',
       `## 5. Auditoria SATYA (Eixos A–L)`,
       ...task.satyaReport.auditAxes.map((ax) => `- **Eixo ${ax.axis} (${ax.name}):** ${ax.status} — ${ax.details}`),
       '',
       `---`,
-      `*Exportado por MISUS ReportAssembler (ED16) em ${new Date().toISOString()}. ${MANDATORY_SUS_DISCLAIMER}*`,
+      `*Exportado por MISUS ReportAssembler (ED16) em ${new Date().toISOString()} · SHA-256: \`${reportPayloadDigest}\`. ${MANDATORY_SUS_DISCLAIMER}*`,
     ];
 
     return {

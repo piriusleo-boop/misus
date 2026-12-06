@@ -22,6 +22,7 @@ import {
   Menu,
   Play,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Table2,
   X,
@@ -31,6 +32,7 @@ import type {
   CorpusReadReport,
   TokenBudgetState,
 } from '../shared/contracts/misus.ts';
+import { MANDATORY_SUS_DISCLAIMER } from '../shared/contracts/misus.ts';
 import { misusApi, type HealthResponse } from './lib/api.ts';
 import {
   BaseDadosPage,
@@ -253,7 +255,22 @@ export default function App() {
           </div>
         </aside>
 
-        <main className="min-w-0 flex-1 p-4 lg:p-6">
+        <main className="min-w-0 w-full flex-1 overflow-x-clip p-4 lg:p-6">
+          <div
+            role="note"
+            aria-label="Aviso institucional permanente do SUS"
+            data-testid="permanent-sus-disclaimer"
+            className="mb-4 flex items-start gap-2.5 border border-[#D3DEE8] bg-[#FFF0D3] px-3.5 py-2.5 text-xs text-[#25364A]"
+          >
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#25364A]" aria-hidden="true" />
+            <div className="min-w-0 flex-1 leading-snug">
+              <strong className="font-semibold">Aviso institucional permanente (SUS):</strong>{' '}
+              <span>{MANDATORY_SUS_DISCLAIMER}</span>{' '}
+              <span className="font-mono text-[11px] text-[#52657A]">
+                · SATYA ativo · release_global=false · origem atual: {latestTask ? latestTask.dataNature : 'SEM ANÁLISE ATIVA'}
+              </span>
+            </div>
+          </div>
           {activeNav === 'inicio' && (
             <InicioPage
               health={health}
@@ -293,7 +310,9 @@ export default function App() {
             <EvidenciasPage latestTask={latestTask} onTaskUpdated={() => void refreshReadOnlyState()} />
           )}
           {activeNav === 'instituicoes' && <InstituicoesPage />}
-          {activeNav === 'auditoria' && <AuditoriaPage latestTask={latestTask} />}
+          {activeNav === 'auditoria' && (
+            <AuditoriaPage latestTask={latestTask} onSuiteCompleted={() => void refreshReadOnlyState()} />
+          )}
           {activeNav === 'relatorios' && <RelatoriosPage tasks={tasks} />}
           {activeNav === 'configuracoes' && (
             <ConfiguracoesPage usage={usage} onUsageUpdated={setUsage} />

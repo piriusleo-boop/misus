@@ -12,24 +12,24 @@ interface FormulaExplainerProps {
 
 export const FormulaExplainer: React.FC<FormulaExplainerProps> = ({ formula }) => {
   return (
-    <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-4">
+    <div className="min-w-0 border border-[#D3DEE8] bg-[#FFFFFF] p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#E7EDF2] pb-2">
-        <div>
+        <div className="min-w-0">
           <span className="font-mono text-xs text-[#245784]">{formula.formulaId}</span>
           <h4 className="font-display text-sm font-semibold text-[#25364A]">{formula.name}</h4>
         </div>
         <span className="font-mono text-xs text-[#52657A]">{formula.sourceRef}</span>
       </div>
 
-      <div className="my-3 overflow-x-auto border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs text-[#25364A]">
+      <div className="my-3 max-w-full overflow-x-auto border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 font-mono text-xs text-[#25364A]">
         {formula.expression}
       </div>
 
-      <div className="mb-3">
+      <div className="mb-3 min-w-0">
         <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-[#52657A]">
           Notação, símbolos, unidades e domínios
         </div>
-        <div className="overflow-x-auto">
+        <div className="max-w-full overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">

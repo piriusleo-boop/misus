@@ -6,11 +6,10 @@
  * 4. Fontes (Candidate SUS connectors with on-demand SSRF-guarded resolution & AccessRecord ledger)
  * 5. Base de dados (6 layers RAW→RESULT, quarantine, ED01–ED16, TR01–TR13, bitemporal cell table)
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  CheckCircle2,
   Database,
   FileText,
   Globe,
@@ -28,7 +27,7 @@ import type {
   MISUSDataCell,
   RuleEntry,
 } from '../../shared/contracts/misus.ts';
-import { DATA_LAYERS, MANDATORY_SUS_DISCLAIMER } from '../../shared/contracts/misus.ts';
+import { DATA_LAYERS } from '../../shared/contracts/misus.ts';
 import {
   AXIOMS_AX,
   CANDIDATE_SUS_SOURCES,
@@ -37,7 +36,7 @@ import {
   ROUTES_METAMATRIX,
   TRANSFORMATION_ROUTINES_TR,
 } from '../../shared/registry/catalogs.ts';
-import { ContextualGuide, InstitutionalBarChart } from '../components/ContextualGuide.tsx';
+import { ContextualGuide, HonestEmptyState, InstitutionalBarChart } from '../components/ContextualGuide.tsx';
 import { FormulaExplainer } from '../components/FormulaExplainer.tsx';
 import { ProvenanceTooltip } from '../components/ProvenanceTooltip.tsx';
 import { misusApi, type HealthResponse } from '../lib/api.ts';
@@ -86,7 +85,7 @@ export const InicioPage: React.FC<{
         <div className="mb-1 font-mono text-xs uppercase tracking-wider text-[#245784]">
           Protótipo Computacional Científico · Kernel Soberano SATYA IA / SATYA 2.0
         </div>
-        <h1 className="font-display text-2xl font-bold text-[#25364A]">
+        <h1 className="font-display text-2xl font-bold text-[#25364A] [text-wrap:balance]">
           MISUS — Matriz Institucional do Sistema Único de Saúde
         </h1>
         <p className="mt-2 max-w-4xl text-sm leading-relaxed text-[#52657A]">
@@ -95,10 +94,6 @@ export const InicioPage: React.FC<{
           Separa estritamente dados reais, sintéticos e imputados, preserva <span className="font-mono text-[#25364A]">release_global=false</span> e
           aplica vetos não-compensatórios sobre desassistência, capacidade e caixa.
         </p>
-
-        <div className="mt-4 border border-[#D3DEE8] bg-[#FFF0D3] px-4 py-2.5 text-xs text-[#25364A]">
-          <strong>Aviso institucional permanente:</strong> {MANDATORY_SUS_DISCLAIMER}
-        </div>
 
         <div className="mt-5 flex flex-wrap gap-2.5">
           <button
@@ -123,7 +118,7 @@ export const InicioPage: React.FC<{
             className="inline-flex items-center gap-2 border border-[#D3DEE8] bg-[#FFFFFF] px-4 py-2 text-xs font-semibold text-[#25364A] transition-colors hover:bg-[#F7FAFC]"
           >
             <ShieldCheck className="h-4 w-4 text-[#245784]" />
-            Auditoria SATYA e testes MP01–MP22
+            Auditoria SATYA e suíte (126 testes)
           </button>
         </div>
       </section>
@@ -465,6 +460,14 @@ export const NovaAnalisePage: React.FC<{
         </div>
       </form>
 
+      {!latestTask ? (
+        <HonestEmptyState
+          title="Nenhuma análise executada nesta sessão"
+          description="Preencha os parâmetros acima e clique em 'Executar análise MISUS'. Nenhum cálculo, consulta externa ou síntese é disparado automaticamente antes da sua confirmação."
+          reason="AUTOEXECUÇÃO DESATIVADA · Estado inicial aguardando comando explícito"
+        />
+      ) : null}
+
       {latestTask && (
         <section className="space-y-4 border border-[#D3DEE8] bg-[#FFFFFF] p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7EDF2] pb-3">
@@ -729,7 +732,7 @@ export const ProtocolosPage: React.FC<{
                 <div className="text-[11px] text-[#52657A]">Recibo Fase 2 (Reconciliação)</div>
                 <div className="font-mono text-[11px] font-semibold text-[#25364A]">{corpusReport.reconciliationReceipt.receiptId}</div>
                 <div className="font-mono text-[10px] text-[#52657A]">
-                  Revisão semântica integral: {corpusReport.reconciliationReceipt.semanticReviewComplete ? 'SIM' : 'PARCIAL (em andamento P02–P20)'}
+                  Revisão semântica integral: {corpusReport.reconciliationReceipt.semanticReviewComplete ? 'SIM' : 'PARCIAL (ancoragem Fase 2; revisão humana < 100%)'}
                 </div>
               </div>
               <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-2.5">
@@ -914,14 +917,25 @@ export const ProtocolosPage: React.FC<{
 export const FontesPage: React.FC = () => {
   const [records, setRecords] = useState<AccessRecord[]>([]);
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastPayload, setLastPayload] = useState<{ sourceId: string; payload: unknown } | null>(null);
+
+  useEffect(() => {
+    void misusApi
+      .getSourceRecords()
+      .then((res) => setRecords(res.records))
+      .catch(() => {});
+  }, []);
 
   const handleResolve = async (sourceId: string) => {
     setLoadingId(sourceId);
+    setErrorMsg(null);
     try {
       const res = await misusApi.resolveSource(sourceId);
       setRecords((prev) => [res.record, ...prev]);
       setLastPayload({ sourceId, payload: res.samplePayload });
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao consultar fonte.');
     } finally {
       setLoadingId(null);
     }
@@ -936,8 +950,15 @@ export const FontesPage: React.FC = () => {
           'Clique em Consultar agora em uma fonte pública com API oficial para registrar um ACCESS_RECORD real com SHA-256.',
           'Fontes restritas (RNDS, HÓRUS, Conecta gov.br) retornam política de não pactuação sem jamais simular acesso real.',
         ]}
+        expectedOutput="Registro ACCESS_RECORD auditável com código HTTP, SHA-256 do payload e estado de acesso real."
         caution="Proteção SSRF ativa no backend: apenas domínios HTTPS oficiais da allowlist são consultáveis. Nenhuma consulta ocorre automaticamente."
       />
+
+      {errorMsg && (
+        <div className="border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+          {errorMsg}
+        </div>
+      )}
 
       <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
         <h2 className="mb-3 font-display text-base font-semibold text-[#25364A]">
@@ -971,7 +992,7 @@ export const FontesPage: React.FC = () => {
                       type="button"
                       disabled={loadingId === s.id}
                       onClick={() => handleResolve(s.id)}
-                      className="inline-flex items-center gap-1 border border-[#D3DEE8] bg-[#DCEBFA] px-2.5 py-1 text-xs font-semibold text-[#25364A] hover:bg-[#cbe0f7] disabled:opacity-60"
+                      className="inline-flex items-center gap-1 whitespace-nowrap border border-[#D3DEE8] bg-[#DCEBFA] px-2.5 py-1.5 text-xs font-semibold text-[#25364A] hover:bg-[#cbe0f7] disabled:opacity-60"
                     >
                       <Globe className="h-3.5 w-3.5" />
                       {loadingId === s.id ? 'Consultando...' : s.liveConnectorSupported ? 'Consultar API' : 'Registrar status'}
@@ -984,10 +1005,16 @@ export const FontesPage: React.FC = () => {
         </div>
       </section>
 
-      {records.length > 0 && (
+      {records.length === 0 ? (
+        <HonestEmptyState
+          title="Nenhum ACCESS_RECORD registrado nesta sessão"
+          description="O protótipo nunca dispara requisições externas automaticamente ao carregar a página. Selecione uma fonte na tabela acima para registrar uma tentativa real ou política de não pactuação."
+          reason="0 consultas externas realizadas · ZERO autoexecução"
+        />
+      ) : (
         <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
           <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
-            Livro de Acessos (ACCESS_RECORD — Sessão Atual)
+            Livro de Acessos (ACCESS_RECORD — Sessão Atual: {records.length})
           </h3>
           <div className="space-y-2">
             {records.map((rec) => (
@@ -1023,15 +1050,25 @@ export const BaseDadosPage: React.FC = () => {
   const [quarantine, setQuarantine] = useState<Array<{ cell: Partial<MISUSDataCell>; reason: string; timestamp: string }>>([]);
   const [seed, setSeed] = useState(20260401);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadStore = async () => {
-    const res = await misusApi.getDataCells();
-    setLayers(res.layers);
-    setQuarantine(res.quarantine);
+    try {
+      const res = await misusApi.getDataCells();
+      setLayers(res.layers);
+      setQuarantine(res.quarantine);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao ler repositório bitemporal.');
+    }
   };
+
+  useEffect(() => {
+    void loadStore();
+  }, []);
 
   const handleGenerateSynthetic = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       await misusApi.generateSynthetic({
         territory: 'Região Piloto MISUS',
@@ -1041,6 +1078,8 @@ export const BaseDadosPage: React.FC = () => {
       });
       await loadStore();
       setSelectedLayer('ANALYSIS_READY');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao gerar lote sintético.');
     } finally {
       setLoading(false);
     }
@@ -1052,11 +1091,12 @@ export const BaseDadosPage: React.FC = () => {
     <div className="space-y-5">
       <ContextualGuide
         title="Engenharia MISUS–DATA (ED01–ED16, 6 Camadas e Rotinas TR01–TR13)"
-        purpose="Gerencia o ciclo bitemporal RAW → CLEANED → HARMONIZED → TRANSFORMED → ANALYSIS_READY → RESULT com quarentena de validação e ProvenanceTooltip em toda célula."
+        purpose="Gerencia o ciclo bitemporal RAW → CLEANED → HARMONIZED → TRANSFORMED → ANALYSIS_READY → RESULT com quarentena de validação e ProvenanceTooltip de 24 campos em toda célula."
         howToUse={[
-          'Clique em Carregar estado do repositório ou Gerar lote sintético controlado (UNECE/ONS) com semente fixa.',
+          'Clique em Gerar lote sintético controlado (UNECE/ONS) ou execute uma análise para popular as camadas.',
           'Alterne entre as 6 camadas para auditar valid_from, system_from, estado epistêmico e proveniência.',
         ]}
+        expectedOutput="Células estratificadas por camada com histórico bitemporal e ProvenanceTooltip completo de 24 campos."
         caution="A camada RAW nunca é sobrescrita por imputação ou transformação (TR10). Células inválidas são retidas em Quarentena."
       />
 
@@ -1076,13 +1116,13 @@ export const BaseDadosPage: React.FC = () => {
               value={seed}
               onChange={(e) => setSeed(Number(e.target.value) || 20260401)}
               aria-label="Semente do gerador sintético"
-              className="w-28 border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1.5 font-mono text-xs"
+              className="w-28 border border-[#D3DEE8] bg-[#F7FAFC] px-2.5 py-1.5 font-mono text-xs tabular-nums"
             />
             <button
               type="button"
               onClick={handleGenerateSynthetic}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 border border-[#245784] bg-[#245784] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1c466b]"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap border border-[#245784] bg-[#245784] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1c466b]"
             >
               <Database className="h-3.5 w-3.5" />
               {loading ? 'Gerando...' : 'Gerar lote sintético (UNECE/ONS)'}
@@ -1090,12 +1130,17 @@ export const BaseDadosPage: React.FC = () => {
             <button
               type="button"
               onClick={loadStore}
-              className="border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-1.5 text-xs font-semibold text-[#25364A] hover:bg-[#E7EDF2]"
+              className="whitespace-nowrap border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-1.5 text-xs font-semibold text-[#25364A] hover:bg-[#E7EDF2]"
             >
               Atualizar camadas
             </button>
           </div>
         </div>
+        {errorMsg && (
+          <div className="mt-3 border border-[#D97706] bg-[#FFF0D3] p-2.5 text-xs font-medium text-[#9A3412]">
+            {errorMsg}
+          </div>
+        )}
 
         <div className="mt-4 flex flex-wrap gap-1.5 border-b border-[#E7EDF2] pb-3">
           {DATA_LAYERS.map((layer) => (
@@ -1115,8 +1160,14 @@ export const BaseDadosPage: React.FC = () => {
         </div>
 
         {currentCells.length === 0 ? (
-          <div className="py-6 text-center text-xs text-[#52657A]">
-            Nenhuma célula na camada <span className="font-mono">{selectedLayer}</span>. Execute uma análise ou gere um lote sintético controlado acima.
+          <div className="mt-4">
+            <HonestEmptyState
+              title={`Camada ${selectedLayer} vazia no momento`}
+              description="Nenhuma célula foi ingerida ou promovida para esta camada nesta sessão. Gere um lote sintético controlado (UNECE/ONS) ou execute uma análise guiada."
+              reason={`Camada=${selectedLayer} · 0 células armazenadas`}
+              actionLabel="Gerar lote sintético (UNECE/ONS)"
+              onAction={handleGenerateSynthetic}
+            />
           </div>
         ) : (
           <div className="mt-3 overflow-x-auto">

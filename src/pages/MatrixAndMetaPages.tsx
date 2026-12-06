@@ -6,8 +6,8 @@
  * 9. Cruzamentos (Relational join N:N check + directed contract executor)
  * 10. Cenários (Plans A–G, Ω0 stress test, non-compensatory vetos, Pareto frontier)
  */
-import React, { useState } from 'react';
-import { ArrowRight, CheckCircle2, GitMerge, Grid3X3, Play, ShieldAlert } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, GitMerge, Grid3X3, Play, ShieldAlert } from 'lucide-react';
 import type { AnalysisTaskRecord, ScenarioEvaluationResult } from '../../shared/contracts/misus.ts';
 import {
   HYPEREDGES_H,
@@ -16,7 +16,7 @@ import {
   PROFILES_MIS,
   ROUTES_METAMATRIX,
 } from '../../shared/registry/catalogs.ts';
-import { ContextualGuide, InstitutionalBarChart } from '../components/ContextualGuide.tsx';
+import { ContextualGuide, HonestEmptyState, InstitutionalBarChart } from '../components/ContextualGuide.tsx';
 import { ProvenanceTooltip } from '../components/ProvenanceTooltip.tsx';
 import { misusApi } from '../lib/api.ts';
 
@@ -27,6 +27,10 @@ export const MatrizesPage: React.FC<{
 }> = ({ latestTask, initialMatrixId = 'MI01' }) => {
   const [selectedId, setSelectedId] = useState(initialMatrixId);
   const [filterText, setFilterText] = useState('');
+
+  useEffect(() => {
+    setSelectedId(initialMatrixId);
+  }, [initialMatrixId]);
 
   const spec = MATRICES_MI.find((m) => m.id === selectedId) ?? MATRICES_MI[0];
   const cellsForMatrix = (latestTask?.cells ?? []).filter(
@@ -141,9 +145,21 @@ export const MatrizesPage: React.FC<{
             />
           </div>
           {cellsForMatrix.length === 0 ? (
-            <div className="border border-[#E7EDF2] bg-[#F7FAFC] p-4 text-xs text-[#52657A]">
-              Nenhuma célula instanciada para {spec.id} ainda. Execute uma tarefa em <strong>Nova análise</strong> ou gere dados na <strong>Base de dados</strong> para popular esta matriz.
-            </div>
+            <HonestEmptyState
+              title={`Nenhuma célula instanciada em ${spec.id}`}
+              description={
+                latestTask
+                  ? latestTask.mode === 'REAL' && latestTask.cells.length === 0
+                    ? `A última análise (${latestTask.taskId}) rodou em modo REAL estrito e bloqueou fallback sintético por ausência de dados primários (NC05).`
+                    : `A última análise (${latestTask.taskId}) não populou ${spec.id} por estar fora do escopo seletivo (NC20) ou do filtro atual.`
+                  : 'Nenhuma análise foi executada ainda nesta sessão. Os metadados estruturais e bloqueadores acima permanecem disponíveis para inspeção.'
+              }
+              reason={
+                latestTask
+                  ? `Tarefa=${latestTask.taskId} · Modo=${latestTask.mode} · 0 células correspondentes`
+                  : '0 análises executadas · Aguardando comando explícito em Nova análise'
+              }
+            />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
@@ -428,12 +444,22 @@ export const CruzamentosPage: React.FC = () => {
   const [leftKeysStr, setLeftKeysStr] = useState('MUN-001, MUN-002, MUN-003');
   const [rightKeysStr, setRightKeysStr] = useState('MUN-001, MUN-002, MUN-003');
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleExecute = async () => {
-    const leftKeys = leftKeysStr.split(',').map((s) => s.trim()).filter(Boolean);
-    const rightKeys = rightKeysStr.split(',').map((s) => s.trim()).filter(Boolean);
-    const res = await misusApi.executeMetamatrix({ fromMatrix, toMatrix, leftKeys, rightKeys });
-    setResult(res);
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const leftKeys = leftKeysStr.split(',').map((s) => s.trim()).filter(Boolean);
+      const rightKeys = rightKeysStr.split(',').map((s) => s.trim()).filter(Boolean);
+      const res = await misusApi.executeMetamatrix({ fromMatrix, toMatrix, leftKeys, rightKeys });
+      setResult(res);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao executar cruzamento dirigido.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -446,6 +472,7 @@ export const CruzamentosPage: React.FC = () => {
           'Informe as chaves da esquerda e da direita (teste chaves repetidas em ambos os lados para acionar o bloqueio N:N).',
           'Clique em Executar cruzamento dirigido.',
         ]}
+        expectedOutput="Resultado de compatibilidade Compat_r, verificação de não-simetria K(i→j) e detecção de cardinalidade N:N."
       />
 
       <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
@@ -497,10 +524,11 @@ export const CruzamentosPage: React.FC = () => {
         <div className="mt-4 flex flex-wrap gap-2">
           <button
             type="button"
+            disabled={loading}
             onClick={handleExecute}
-            className="inline-flex items-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b]"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b]"
           >
-            <GitMerge className="h-4 w-4" /> Executar cruzamento dirigido
+            <GitMerge className="h-4 w-4" /> {loading ? 'Validando...' : 'Executar cruzamento dirigido'}
           </button>
           <button
             type="button"
@@ -508,13 +536,29 @@ export const CruzamentosPage: React.FC = () => {
               setLeftKeysStr('MUN-001, MUN-001, MUN-002');
               setRightKeysStr('MUN-001, MUN-001, MUN-002');
             }}
-            className="border border-[#D3DEE8] bg-[#FFF0D3] px-3 py-2 text-xs font-semibold text-[#25364A]"
+            className="whitespace-nowrap border border-[#D3DEE8] bg-[#FFF0D3] px-3 py-2 text-xs font-semibold text-[#25364A]"
           >
             Carregar caso N:N (teste MP09)
           </button>
         </div>
 
-        {result && (
+        {errorMsg && (
+          <div className="mt-3 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+            {errorMsg}
+          </div>
+        )}
+
+        {!result ? (
+          <div className="mt-4">
+            <HonestEmptyState
+              title="Nenhum cruzamento executado ainda"
+              description="Nenhum par (origem → destino) foi avaliado nesta tela. Clique em 'Executar cruzamento dirigido' ou carregue o caso N:N para testar a função Compat_r e o bloqueio cartesiano."
+              reason="Compat_r aguardando execução explícita · Zero chaves padrão injetadas (NC07)"
+              actionLabel="Executar cruzamento dirigido"
+              onAction={handleExecute}
+            />
+          </div>
+        ) : (
           <pre className="mt-4 overflow-x-auto border border-[#D3DEE8] bg-[#F7FAFC] p-3.5 font-mono text-xs text-[#25364A]">
             {JSON.stringify(result, null, 2)}
           </pre>
@@ -530,17 +574,22 @@ export const CenariosPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> =
   const [omega0Only, setOmega0Only] = useState(false);
   const [plans, setPlans] = useState<ScenarioEvaluationResult[]>(latestTask?.scenarios ?? []);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleEvaluate = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const res = await misusApi.evaluateScenarios({
         lambdaThreshold,
         omega0Only,
         dataNature: 'SINTÉTICO',
         seed: 20260401,
+        useIsolatedDemoFixture: true,
       });
       setPlans(res.plans);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro na avaliação da carteira de cenários.');
     } finally {
       setLoading(false);
     }
@@ -550,12 +599,13 @@ export const CenariosPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> =
     <div className="space-y-5">
       <ContextualGuide
         title="Cenários, Carteira de Planos A–G, Ω0 e Vetos Não-Compensatórios"
-        purpose="Testa os Planos A–G contra restrições rígidas independentes: piso assistencial (AX03), equidade (AX08), capacidade física (AX02/MI08), orçamento (MI14) e fluxo de caixa (MI15)."
+        purpose="Testa os Planos A–G contra restrições rígidas independentes (AX01–AX12): piso assistencial (AX03), equidade (AX08), capacidade física (AX02/MI08), orçamento (MI14) e fluxo de caixa (MI15)."
         howToUse={[
           'Ajuste o limiar λ (R$/QALY) ou ative o cenário prudencial Ω0 (sem novos recursos).',
-          'Clique em Avaliar Carteira A–G e observe que o Plano C é vetado pelo caixa (-14) apesar do orçamento positivo (+6).',
+          'Clique em Avaliar Carteira A–G (fixture demonstrativa SINTÉTICO isolada) e verifique os vetos AX01–AX12 e a fronteira de Pareto.',
         ]}
-        caution="Regra AX06 (Não compensação): nenhuma economia fiscal, BML positivo ou RCEI favorável pode compensar ruptura de caixa ou desassistência."
+        expectedOutput="Tabela de admissibilidade não-compensatória por plano com marcadores de proveniência de 24 campos."
+        caution="Regra AX06 (Não compensação): nenhuma economia fiscal, BML positivo ou RCEI favorável pode compensar ruptura de caixa ou desassistência. Fixtures A–G nunca são injetados em modo REAL (NC06)."
       />
 
       <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
@@ -584,15 +634,27 @@ export const CenariosPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> =
             type="button"
             onClick={handleEvaluate}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b]"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b]"
           >
-            <Play className="h-4 w-4" /> {loading ? 'Avaliando...' : 'Avaliar Carteira A–G'}
+            <Play className="h-4 w-4" /> {loading ? 'Avaliando...' : 'Avaliar Carteira A–G (Simulação)'}
           </button>
         </div>
 
+        {errorMsg && (
+          <div className="mt-3 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+            {errorMsg}
+          </div>
+        )}
+
         {plans.length === 0 ? (
-          <div className="mt-4 border border-[#E7EDF2] bg-[#F7FAFC] p-6 text-center text-xs text-[#52657A]">
-            Clique em <strong>Avaliar Carteira A–G</strong> para executar a filtragem não-compensatória e a fronteira de Pareto.
+          <div className="mt-4">
+            <HonestEmptyState
+              title="Nenhuma carteira de cenários avaliada"
+              description="Os Planos demonstrativos A–G permanecem isolados (NC06) e nunca são carregados silenciosamente em análises reais. Clique acima para executar explicitamente a simulação SINTÉTICO da carteira A–G."
+              reason="Fixture demonstrativo isolado · 0 planos avaliados automaticamente"
+              actionLabel="Avaliar Carteira A–G (Simulação)"
+              onAction={handleEvaluate}
+            />
           </div>
         ) : (
           <div className="mt-5 space-y-4">

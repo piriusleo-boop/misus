@@ -2,13 +2,14 @@
  * MISUS — Self-Instructional ContextualGuide & Clean Accessible SVG Bar Chart
  */
 import React, { useState } from 'react';
-import { BookOpen, ChevronDown, ChevronRight } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronRight, Info } from 'lucide-react';
 
 interface ContextualGuideProps {
   title: string;
   purpose: string;
   howToUse: string[];
   caution?: string;
+  expectedOutput?: string;
 }
 
 export const ContextualGuide: React.FC<ContextualGuideProps> = ({
@@ -16,6 +17,7 @@ export const ContextualGuide: React.FC<ContextualGuideProps> = ({
   purpose,
   howToUse,
   caution,
+  expectedOutput,
 }) => {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -24,12 +26,14 @@ export const ContextualGuide: React.FC<ContextualGuideProps> = ({
         type="button"
         onClick={() => setExpanded((e) => !e)}
         aria-expanded={expanded}
-        className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[#F7FAFC]"
+        className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[#F7FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245784]"
       >
-        <div className="flex items-center gap-2 text-xs font-medium text-[#245784]">
-          <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span className="font-semibold">Guia autoinstrucional — {title}</span>
-          <span className="hidden text-[#52657A] sm:inline">· {purpose}</span>
+        <div className="flex min-w-0 flex-1 items-start gap-2 text-xs font-medium text-[#245784]">
+          <BookOpen className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <div className="min-w-0 flex-1 leading-snug">
+            <span className="font-semibold">Guia autoinstrucional — {title}</span>
+            <span className="hidden text-[#52657A] md:inline"> · {purpose}</span>
+          </div>
         </div>
         {expanded ? (
           <ChevronDown className="h-4 w-4 shrink-0 text-[#52657A]" />
@@ -45,6 +49,11 @@ export const ContextualGuide: React.FC<ContextualGuideProps> = ({
               <li key={i}>{step}</li>
             ))}
           </ol>
+          {expectedOutput && (
+            <p className="mt-2 text-[#52657A]">
+              <strong className="text-[#25364A]">Resultado esperado:</strong> {expectedOutput}
+            </p>
+          )}
           {caution && (
             <div className="mt-2.5 border border-[#D3DEE8] bg-[#FFF0D3] px-3 py-1.5 font-medium text-[#25364A]">
               Regra SATYA: {caution}
@@ -55,6 +64,51 @@ export const ContextualGuide: React.FC<ContextualGuideProps> = ({
     </section>
   );
 };
+
+interface HonestEmptyStateProps {
+  title: string;
+  description: string;
+  reason?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+export const HonestEmptyState: React.FC<HonestEmptyStateProps> = ({
+  title,
+  description,
+  reason,
+  actionLabel,
+  onAction,
+}) => (
+  <div
+    data-testid="honest-empty-state"
+    className="border border-[#D3DEE8] bg-[#F7FAFC] p-5 text-xs text-[#25364A]"
+  >
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="max-w-3xl space-y-1">
+        <div className="flex items-center gap-2 font-display text-sm font-semibold text-[#25364A]">
+          <Info className="h-4 w-4 shrink-0 text-[#245784]" aria-hidden="true" />
+          <span>{title}</span>
+        </div>
+        <p className="leading-relaxed text-[#52657A]">{description}</p>
+        {reason && (
+          <p className="font-mono text-[11px] text-[#245784]">
+            Estado declarado: {reason}
+          </p>
+        )}
+      </div>
+      {actionLabel && onAction && (
+        <button
+          type="button"
+          onClick={onAction}
+          className="shrink-0 whitespace-nowrap border border-[#245784] bg-[#FFFFFF] px-3.5 py-2 text-xs font-semibold text-[#245784] transition-colors hover:bg-[#DCEBFA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245784]"
+        >
+          {actionLabel}
+        </button>
+      )}
+    </div>
+  </div>
+);
 
 interface BarDatum {
   label: string;

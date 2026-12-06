@@ -31,10 +31,7 @@ import {
   MANDATORY_SUS_DISCLAIMER,
   validateMISUSDataCell,
 } from '../../shared/contracts/misus.ts';
-import {
-  CANDIDATE_SUS_SOURCES,
-  DEFAULT_SCENARIO_PLANS,
-} from '../../shared/registry/catalogs.ts';
+import { CANDIDATE_SUS_SOURCES } from '../../shared/registry/catalogs.ts';
 import {
   buildSyntheticSpec,
   computeCellNatureAncestry,
@@ -50,56 +47,35 @@ import {
   sha256Canonical,
   transformationEngine,
 } from './TransformationEngine.ts';
+import {
+  evaluateScenarioPortfolio,
+  evaluateScenariosPlans,
+  getIsolatedDemoScenarioFixture,
+  ScenarioFixtureIsolationError,
+} from '../scenarios/ScenarioOptimizerEngine.ts';
 
 export {
   buildSyntheticSpec,
   computeCellNatureAncestry,
   computeProvenanceAncestryStats,
   ED_ARCHITECTURE_BINDINGS,
+  evaluateScenarioPortfolio,
+  evaluateScenariosPlans,
   executeSyntheticRun,
+  getIsolatedDemoScenarioFixture,
+  ScenarioFixtureIsolationError,
   transformationEngine,
   validateSyntheticSpec,
 };
 
-const ALLOWED_PUBLIC_HOSTS = new Set([
-  'servicodados.ibge.gov.br',
-  'apisidra.ibge.gov.br',
-  'apidatalake.tesouro.gov.br',
-  'apidadosabertos.saude.gov.br',
-]);
+import { hardenOfficialSourceUrl } from '../security/SecurityHardening.ts';
 
 /**
- * SSRF Guard: validates URL strictly against official public HTTPS allowlist
- * and rejects loopback, private, and link-local hosts.
+ * SSRF Guard: delegates to hardened URL validation (§33, NC18) strictly enforcing
+ * official public HTTPS allowlist, port 443, zero credentials, and zero IP literals/private hosts.
  */
 export function validateOfficialSourceUrl(urlString: string): { allowed: boolean; reason: string } {
-  try {
-    const parsed = new URL(urlString);
-    if (parsed.protocol !== 'https:') {
-      return { allowed: false, reason: 'Somente conexões HTTPS oficiais são permitidas.' };
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    ) {
-      return { allowed: false, reason: 'Acesso a endereços locais/privados bloqueado (proteção SSRF).' };
-    }
-    if (!ALLOWED_PUBLIC_HOSTS.has(host)) {
-      return {
-        allowed: false,
-        reason: `Host '${host}' não está habilitado para consulta direta automática neste protótipo (somente APIs públicas oficiais IBGE/SICONFI/DEMAS).`,
-      };
-    }
-    return { allowed: true, reason: 'URL oficial permitida.' };
-  } catch {
-    return { allowed: false, reason: 'URL malformada.' };
-  }
+  return hardenOfficialSourceUrl(urlString);
 }
 
 export class ProvenancePropagator {
@@ -319,6 +295,7 @@ export class SourceResolver {
       const resp = await fetch(source.url, {
         method: 'GET',
         headers: { Accept: 'application/json' },
+        redirect: 'error',
         signal: controller.signal,
       });
       clearTimeout(timeout);
@@ -719,148 +696,6 @@ export class MISUSDataStore {
     this.quarantine = [];
     this.snapshots = [];
   }
-}
-
-/**
- * ScenarioOptimizer (ED13): Evaluates Plans A–G enforcing AX01/AX02/AX03/AX06/AX08/AX09
- * non-compensatory vetoes and computing the Pareto-efficient admissible frontier.
- */
-export function evaluateScenariosPlans(params: {
-  plans?: ScenarioPlanSpec[];
-  lambdaThreshold?: number;
-  omega0Only?: boolean;
-  dataNature: DataNature;
-  seed?: number;
-  parentProvenances?: ProvenanceRecord[];
-}): ScenarioEvaluationResult[] {
-  const usingDefaultFixture = !params.plans || params.plans.length === 0;
-  const plans = usingDefaultFixture ? DEFAULT_SCENARIO_PLANS : params.plans!;
-  const lambda = params.lambdaThreshold ?? 40000;
-  const seed = params.seed ?? 20260401;
-  const now = new Date().toISOString();
-
-  const ancestry =
-    params.parentProvenances && params.parentProvenances.length > 0
-      ? computeProvenanceAncestryStats(params.parentProvenances)
-      : null;
-
-  const derivedImputationRatioPct = ancestry ? ancestry.imputationRatioPct : 0;
-  const derivedSyntheticRatioPct = ancestry
-    ? ancestry.syntheticRatioPct
-    : params.dataNature === 'REAL' && !usingDefaultFixture
-      ? 0
-      : 100;
-
-  const evaluated = plans.map((p): ScenarioEvaluationResult => {
-    const vetos: string[] = [];
-    if (params.omega0Only && p.requiresNewResources) {
-      vetos.push('VETO AX01 (Ω0): Plano exige novos recursos em cenário prudencial sem novos recursos.');
-    }
-    if (p.careFloorDelta < 0) {
-      vetos.push(`VETO AX03 (Não desassistência): Queda de ${p.careFloorDelta}% abaixo do piso assistencial de referência.`);
-    }
-    if (p.equityLossWorstGroup < 0) {
-      vetos.push(`VETO AX08 (Equidade): Perda distributiva de ${p.equityLossWorstGroup}% em estrato vulnerável.`);
-    }
-    if (p.capacityHoursMargin < 0) {
-      vetos.push(`VETO AX02/MI08 (Capacidade): Margem física/humana negativa (${p.capacityHoursMargin} h).`);
-    }
-    if (p.budgetBalance < 0) {
-      vetos.push(`VETO MI14 (Orçamento): Saldo de dotação negativo (${p.budgetBalance}).`);
-    }
-    if (p.cashFlowMin < 0) {
-      vetos.push(
-        `VETO AX09/AX06/MI15 (Caixa): Saldo mínimo de caixa negativo (${p.cashFlowMin}), não compensável por saldo orçamentário (${p.budgetBalance >= 0 ? '+' : ''}${p.budgetBalance}).`,
-      );
-    }
-
-    const admissible = vetos.length === 0;
-    const icer = p.incrementalQaly !== 0 ? Number((p.incrementalCost / p.incrementalQaly).toFixed(2)) : null;
-    const nmb = Number((lambda * p.incrementalQaly - p.incrementalCost).toFixed(2));
-
-    const prov: ProvenanceRecord = {
-      id: `PROV-SCEN-${p.planId}-${seed}`,
-      origin: params.dataNature,
-      originLabel: getOriginDisplayLabel(params.dataNature),
-      whyNotReal:
-        params.dataNature === 'REAL' && !usingDefaultFixture
-          ? 'Avaliado sobre parâmetros oficiais informados pelo usuário.'
-          : ancestry
-            ? `Avaliação de carteira sob ancestralidade medida (${ancestry.realRatioPct}% real / ${ancestry.syntheticRatioPct}% sintético / ${ancestry.imputationRatioPct}% imputado).`
-            : 'Fixture/simulação de carteira de planos A–G para teste de vetos não-compensatórios MISUS.',
-      realSourceAttempted: 'SICONFI / SIOPS / CNES (candidatas não pactuadas)',
-      realAccessStatus: params.dataNature === 'REAL' && !usingDefaultFixture ? 'ACCESS_DIRECT_STRUCTURED' : 'INDIRECT',
-      realAccessTimestamp: now,
-      generationOrImputationMethod: 'ScenarioOptimizer ED13 — Filtragem Lexicográfica + Fronteira de Pareto',
-      methodReference: 'MISUS AX01–AX12 & UNECE/ONS Synthetic Scenarios',
-      parametersAndSeed: `λ=${lambda} R$/QALY; Ω0=${String(Boolean(params.omega0Only))}; seed=${seed}`,
-      modelAssumptions: 'Restrições rígidas de piso assistencial, equidade, capacidade, orçamento e caixa são independentes e não compensatórias.',
-      missingnessMechanism: 'UNASSESSED',
-      uncertaintyAndInterval: 'Avaliação determinística sobre cenários delimitados',
-      imputationRatioPct: derivedImputationRatioPct,
-      syntheticRatioPct: derivedSyntheticRatioPct,
-      sensitivitySummary: 'Planos C, D e F falham sob regras rígidas AX06/AX03/AX02 independentemente do RCEI.',
-      epistemicState: params.dataNature === 'REAL' && !usingDefaultFixture ? 'CALCULADO' : 'ESTIMADO',
-      operationalStatus: admissible ? 'PASS' : 'FAIL',
-      versionAndTimestamp: `SCEN-OPT-2.0 @ ${now}`,
-      lineagePath: ['MI12_ALTERNATIVES', 'MI17_SCENARIOS', 'MI18_DECISION_VETO'],
-      allowedUses: ['Análise de admissibilidade de carteira', 'Demonstração de não-compensação AX06'],
-      prohibitedUses: ['Execução orçamentária oficial sem aprovação humana e dados primários'],
-      susDisclaimer: MANDATORY_SUS_DISCLAIMER,
-      ancestryStats: ancestry ?? {
-        totalAncestors: 1,
-        realCount: derivedSyntheticRatioPct === 0 ? 1 : 0,
-        syntheticCount: derivedSyntheticRatioPct > 0 ? 1 : 0,
-        imputedCount: 0,
-        hybridCount: 0,
-        realRatioPct: 100 - derivedSyntheticRatioPct,
-        syntheticRatioPct: derivedSyntheticRatioPct,
-        imputationRatioPct: 0,
-        originBreakdownMethod: 'DIRECT_CELL_ANCESTRY',
-      },
-    };
-
-    return {
-      planId: p.planId,
-      name: p.name,
-      description: p.description,
-      admissible,
-      paretoEfficient: false,
-      vetos,
-      metrics: {
-        careFloorDelta: p.careFloorDelta,
-        capacityHoursMargin: p.capacityHoursMargin,
-        budgetBalance: p.budgetBalance,
-        cashFlowMin: p.cashFlowMin,
-        equityLossWorstGroup: p.equityLossWorstGroup,
-        incrementalCost: p.incrementalCost,
-        incrementalQaly: p.incrementalQaly,
-        icer,
-        nmb,
-      },
-      epistemicState: params.dataNature === 'REAL' ? 'CALCULADO' : 'ESTIMADO',
-      operationalStatus: admissible ? 'PASS' : 'FAIL',
-      provenance: prov,
-    };
-  });
-
-  // Pareto frontier among strictly admissible plans (maximize careFloorDelta, maximize incrementalQaly, minimize incrementalCost)
-  const admissibleList = evaluated.filter((e) => e.admissible);
-  for (const cand of admissibleList) {
-    const dominated = admissibleList.some(
-      (other) =>
-        other.planId !== cand.planId &&
-        other.metrics.careFloorDelta >= cand.metrics.careFloorDelta &&
-        other.metrics.incrementalQaly >= cand.metrics.incrementalQaly &&
-        other.metrics.incrementalCost <= cand.metrics.incrementalCost &&
-        (other.metrics.careFloorDelta > cand.metrics.careFloorDelta ||
-          other.metrics.incrementalQaly > cand.metrics.incrementalQaly ||
-          other.metrics.incrementalCost < cand.metrics.incrementalCost),
-    );
-    cand.paretoEfficient = !dominated;
-  }
-
-  return evaluated;
 }
 
 export const provenancePropagator = new ProvenancePropagator();

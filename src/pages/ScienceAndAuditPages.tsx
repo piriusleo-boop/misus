@@ -9,7 +9,7 @@
  * 17. Configurações (Token budget bounds, freshness, Gemini model routing — no API key UI, SATYA locked)
  * 18. Guia de utilização (Complete manual, glossary, counterexamples, implementation manifesto)
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -26,11 +26,16 @@ import {
 } from 'lucide-react';
 import type {
   AnalysisTaskRecord,
+  CrossAuditDossierReport,
+  FinalAcceptanceReport,
   FormulaExplanation,
+  FullVerificationSuiteReport,
   OECDCompositeInput,
   OECDCompositeResult,
+  ScientificMethodCatalogSummary,
+  TestSuiteGroup,
   TokenBudgetState,
-  UnitTestResult,
+  TokenCheckpoint,
 } from '../../shared/contracts/misus.ts';
 import { MANDATORY_SUS_DISCLAIMER } from '../../shared/contracts/misus.ts';
 import {
@@ -48,7 +53,11 @@ import {
   SECTOR_METHODS_SUMMARY,
   SELF_INSTRUCTIONAL_GLOSSARY,
 } from '../../shared/registry/catalogs.ts';
-import { ContextualGuide, InstitutionalBarChart } from '../components/ContextualGuide.tsx';
+import {
+  ContextualGuide,
+  HonestEmptyState,
+  InstitutionalBarChart,
+} from '../components/ContextualGuide.tsx';
 import { FormulaExplainer } from '../components/FormulaExplainer.tsx';
 import { ProvenanceTooltip } from '../components/ProvenanceTooltip.tsx';
 import { misusApi } from '../lib/api.ts';
@@ -61,9 +70,11 @@ export const IndicadoresPage: React.FC = () => {
   const [imputation, setImputation] = useState<OECDCompositeInput['imputation']>('MULTIPLE_IMPUTATION');
   const [result, setResult] = useState<OECDCompositeResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleCompute = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const res = await misusApi.computeOECD({
         units: ['Macrorregião Norte', 'Macrorregião Sul', 'Macrorregião Leste', 'Macrorregião Oeste', 'Macrorregião Centro'],
@@ -89,6 +100,8 @@ export const IndicadoresPage: React.FC = () => {
         sourceNote: 'Fixture delimitada OCDE/JRC com 2 células ausentes para demonstração de imputação e sensibilidade',
       });
       setResult(res);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao calcular indicador composto OCDE/JRC.');
     } finally {
       setLoading(false);
     }
@@ -102,8 +115,10 @@ export const IndicadoresPage: React.FC = () => {
         howToUse={[
           'Configure método de imputação (S03), normalização (S05), ponderação (S06) e agregação (A03, A04 ou A05).',
           'Teste Agregação Geométrica com Min-Max para verificar o acionamento automático da ressalva D05 (domínio x > 0).',
-          'Clique em Calcular Indicador Composto OCDE/JRC e inspecione o ProvenanceTooltip e as fórmulas detalhadas.',
+          'Clique em Calcular Indicador Composto OCDE/JRC e inspecione o ProvenanceTooltip (24 campos) e as fórmulas detalhadas.',
         ]}
+        expectedOutput="Tabela comparativa Linear × Geométrica × Condorcet com desvio de posto (S07), resumo Rubin MI (M=5) e ProvenanceTooltip."
+        caution="Matriz de demonstração marcada explicitamente como SINTÉTICO; colunas com variância ou amplitude nula bloqueiam Z-Score/Min-Max sem divisão por zero."
       />
 
       <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
@@ -167,6 +182,24 @@ export const IndicadoresPage: React.FC = () => {
             <Play className="h-4 w-4" /> {loading ? 'Calculando...' : 'Calcular Indicador Composto OCDE/JRC'}
           </button>
         </div>
+
+        {errorMsg && (
+          <div className="mt-4 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+            {errorMsg}
+          </div>
+        )}
+
+        {!result && (
+          <div className="mt-5 border-t border-[#E7EDF2] pt-4">
+            <HonestEmptyState
+              title="Nenhum indicador composto OCDE/JRC calculado nesta sessão"
+              description="Os escores S01–S10 (Rubin MI, Cronbach α, PCA, Linear/Geométrica/MCA Condorcet e sensibilidade de postos) permanecem não avaliados até você clicar em Calcular Indicador Composto OCDE/JRC."
+              reason="UNASSESSED · ZERO_AUTOEXECUTION"
+              actionLabel={loading ? 'Calculando...' : 'Calcular Indicador Composto agora'}
+              onAction={handleCompute}
+            />
+          </div>
+        )}
 
         {result && (
           <div className="mt-5 space-y-4 border-t border-[#E7EDF2] pt-4">
@@ -282,6 +315,16 @@ export const MetodosPage: React.FC = () => {
   const [combK, setCombK] = useState(3);
   const [formulasOut, setFormulasOut] = useState<FormulaExplanation[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [catalogInfo, setCatalogInfo] = useState<ScientificMethodCatalogSummary | null>(null);
+
+  useEffect(() => {
+    misusApi
+      .getMethodCatalog()
+      .then((res) => setCatalogInfo(res))
+      .catch(() => {
+        /* Read-only catalog failure stays isolated from interactive workbench */
+      });
+  }, []);
 
   const runMathTool = async (kind: 'ECONOMIC' | 'DET' | 'COMB' | 'TERNARY' | 'CALCULUS') => {
     setErrorMsg(null);
@@ -413,10 +456,83 @@ export const MetodosPage: React.FC = () => {
         {errorMsg && <div className="mt-3 border border-[#D3DEE8] bg-[#FFF0D3] p-2.5 text-xs">{errorMsg}</div>}
 
         <div className="mt-4 space-y-3">
-          {formulasOut.map((f) => (
-            <FormulaExplainer key={f.formulaId} formula={f} />
-          ))}
+          {formulasOut.length === 0 ? (
+            <HonestEmptyState
+              title="Nenhuma fórmula executada ainda na bancada ED11"
+              description="Escolha uma das cinco operações matemáticas acima (Economia SUS, Bareiss × Leibniz, Combinatória Exata C(n,k), Lógica Ternária {1,0,⊥} ou Cálculo Numérico) para visualizar passos exatos e bloqueios de domínio."
+              reason="AWAITING_USER_EXECUTION"
+            />
+          ) : (
+            formulasOut.map((f) => <FormulaExplainer key={f.formulaId} formula={f} />)
+          )}
         </div>
+      </section>
+
+      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5 text-xs">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-sm font-semibold text-[#25364A]">
+              Catálogo Científico e Institucional (NC19 — Separação Estrita TESTADO vs CATALOGADO)
+            </h3>
+            <p className="text-[#52657A]">
+              Classificação auditável separando estritamente métodos com implementador executável e teste verificado daqueles apenas catalogados ou bloqueados por lacuna no corpus.
+            </p>
+          </div>
+          {catalogInfo && (
+            <div className="flex flex-wrap gap-2 font-mono text-[11px]">
+              <span className="border border-[#D3DEE8] bg-[#E2F1E7] px-2.5 py-1 text-[#166534]">
+                TESTADO: {catalogInfo.executableCount}/{catalogInfo.totalMethods} ({catalogInfo.executableRatioPct}%)
+              </span>
+              <span className="border border-[#D3DEE8] bg-[#DCEBFA] px-2.5 py-1 text-[#245784]">
+                CATALOGADO: {catalogInfo.catalogOnlyCount}
+              </span>
+              <span className="border border-[#D3DEE8] bg-[#FFF0D3] px-2.5 py-1 text-[#92400E]">
+                BLOQUEADO LACUNA: {catalogInfo.blockedByCorpusGapCount}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {!catalogInfo ? (
+          <HonestEmptyState
+            title="Catálogo científico aguardando consulta somente-leitura"
+            description="Quando conectado ao servidor local, exibe todos os métodos classificados entre IMPLEMENTADO_E_TESTADO, CATALOGADO e BLOQUEADO_LACUNA_CORPUS."
+            reason="READ_ONLY_STATUS"
+          />
+        ) : (
+          <div className="max-h-64 overflow-y-auto border border-[#E7EDF2]">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
+                  <th className="px-2.5 py-1.5">ID</th>
+                  <th className="px-2.5 py-1.5">Nome / Família</th>
+                  <th className="px-2.5 py-1.5">Status NC19</th>
+                  <th className="px-2.5 py-1.5">Implementação / Ressalva</th>
+                </tr>
+              </thead>
+              <tbody>
+                {catalogInfo.methods.map((m) => (
+                  <tr key={m.methodId} className="border-b border-[#E7EDF2]">
+                    <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold text-[#245784]">{m.methodId}</td>
+                    <td className="px-2.5 py-1.5 font-medium text-[#25364A]">
+                      {m.name} <span className="font-mono text-[10px] text-[#52657A]">({m.namespace} · {m.domain})</span>
+                    </td>
+                    <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] font-semibold">
+                      {m.maturity === 'TESTADO' ? (
+                        <span className="text-[#166534]">● TESTADO</span>
+                      ) : m.maturity === 'BLOQUEADO_LACUNA_CORPUS' ? (
+                        <span className="text-[#9A3412]">■ BLOQUEADO_LACUNA_CORPUS</span>
+                      ) : (
+                        <span className="text-[#245784]">◆ {m.maturity}</span>
+                      )}
+                    </td>
+                    <td className="px-2.5 py-1.5 text-[#52657A]">{m.blockingNote || m.corpusReference}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -473,11 +589,13 @@ export const EvidenciasPage: React.FC<{
   onTaskUpdated: (taskId: string) => void;
 }> = ({ latestTask, onTaskUpdated }) => {
   const [revocationMsg, setRevocationMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const handleRevoke = async (rootId: string) => {
     if (!latestTask) return;
     setLoading(true);
+    setErrorMsg(null);
     try {
       const res = await misusApi.revokeInTask(
         latestTask.taskId,
@@ -488,6 +606,8 @@ export const EvidenciasPage: React.FC<{
         `Revogação F23 (${res.revocationId}) sobre ${rootId}: ${res.revokedNodeIds.length} nó(s) no DAG invalidados [evidências=${res.revokedEvidenceIds.length}, células=${res.revokedCellIds.length}, operações=${res.revokedOperationIds.length}, matrizes=${res.revokedMatrixIds.length}, claims=${res.revokedClaimIds.length}, indicadores=${res.revokedIndicatorIds.length}, sínteses=${res.revokedSynthesisIds.length}, relatórios=${res.revokedReportIds.length}]. Exportação bloqueada=${res.exportBlocked ? 'SIM' : 'NÃO'}. Gate F22 = ${res.updatedSatyaReport.gateProduct} (${res.updatedSatyaReport.overallStatus}).`,
       );
       onTaskUpdated(latestTask.taskId);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao executar revogação F23.');
     } finally {
       setLoading(false);
     }
@@ -502,14 +622,22 @@ export const EvidenciasPage: React.FC<{
           'Execute uma tarefa em Nova análise para popular os registros de evidência e claims.',
           'Clique em Revogar evidência (F23) para verificar a invalidação imediata de todos os descendentes dependentes.',
         ]}
+        expectedOutput="Lista de evidências e claims vinculados com cálculo Adm(e,c) de 8 fatores e impacto transitivo F23."
       />
 
       {!latestTask ? (
-        <div className="border border-[#D3DEE8] bg-[#FFFFFF] p-6 text-center text-xs text-[#52657A]">
-          Nenhuma análise executada ainda. Crie uma análise em <strong>Nova análise</strong> para inspecionar o grafo de evidências e testar a revogação F23.
-        </div>
+        <HonestEmptyState
+          title="Nenhuma evidência ou claim registrado nesta sessão"
+          description="Crie uma análise em Nova análise para popular ACCESS_RECORD, EVIDENCE_LEDGER, CLAIM_LEDGER e habilitar testes interativos de revogação transitiva no grafo DAG (F23)."
+          reason="NO_TASK_EXECUTED_IN_SESSION"
+        />
       ) : (
         <div className="space-y-4">
+          {errorMsg && (
+            <div className="border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+              {errorMsg}
+            </div>
+          )}
           {revocationMsg && (
             <div className="border border-[#D3DEE8] bg-[#FFF0D3] p-3 text-xs font-medium text-[#25364A]">
               {revocationMsg}
@@ -631,84 +759,270 @@ export const InstituicoesPage: React.FC = () => {
   );
 };
 
-/* ========================= 15. AUDITORIA SATYA & TESTES MP01–MP22 ========================= */
-export const AuditoriaPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> = ({ latestTask }) => {
-  const [suite, setSuite] = useState<{
-    total: number;
-    passed: number;
-    failed: number;
-    executedAt: string;
-    results: UnitTestResult[];
-  } | null>(null);
+/* ========================= 15. AUDITORIA SATYA & SUÍTES EXECUTÁVEIS (NC15) ========================= */
+export const AuditoriaPage: React.FC<{
+  latestTask: AnalysisTaskRecord | null;
+  onSuiteCompleted?: () => void;
+}> = ({ latestTask, onSuiteCompleted }) => {
+  const [suite, setSuite] = useState<FullVerificationSuiteReport | null>(null);
+  const [selectedGroup, setSelectedGroup] = useState<'ALL' | TestSuiteGroup>('ALL');
   const [running, setRunning] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [crossAudit, setCrossAudit] = useState<CrossAuditDossierReport | null>(null);
+  const [crossRunning, setCrossRunning] = useState(false);
+  const [crossErrorMsg, setCrossErrorMsg] = useState<string | null>(null);
+  const [crossExportPreview, setCrossExportPreview] = useState('');
+  const [crossExportFmt, setCrossExportFmt] = useState<'markdown' | 'json'>('markdown');
+
+  const [closure, setClosure] = useState<FinalAcceptanceReport | null>(null);
+  const [closureRunning, setClosureRunning] = useState(false);
+  const [closureErrorMsg, setClosureErrorMsg] = useState<string | null>(null);
+  const [closureExportPreview, setClosureExportPreview] = useState('');
+  const [closureExportFmt, setClosureExportFmt] = useState<'markdown' | 'json'>('markdown');
+
+  useEffect(() => {
+    misusApi
+      .getCrossAuditStatus()
+      .then((res) => {
+        if (res.executed && res.report) {
+          setCrossAudit(res.report);
+        }
+      })
+      .catch(() => {
+        /* Read-only poll keeps honest empty state when server restarts */
+      });
+
+    misusApi
+      .getClosureStatus()
+      .then((res) => {
+        if (res.executed && res.report) {
+          setClosure(res.report);
+        }
+      })
+      .catch(() => {
+        /* Read-only poll keeps honest empty state when server restarts */
+      });
+  }, []);
 
   const handleRunTests = async () => {
     setRunning(true);
+    setErrorMsg(null);
     try {
       const res = await misusApi.runTests();
       setSuite(res);
+      setSelectedGroup('ALL');
+      onSuiteCompleted?.();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao executar suíte verificável.');
     } finally {
       setRunning(false);
     }
   };
 
+  const handleRunCrossAudit = async () => {
+    setCrossRunning(true);
+    setCrossErrorMsg(null);
+    setCrossExportPreview('');
+    try {
+      const res = await misusApi.runCrossAudit();
+      setCrossAudit(res);
+      onSuiteCompleted?.();
+    } catch (err: unknown) {
+      setCrossErrorMsg(err instanceof Error ? err.message : 'Falha ao executar auditoria cruzada P19.');
+    } finally {
+      setCrossRunning(false);
+    }
+  };
+
+  const handleExportCrossAudit = async (fmt: 'markdown' | 'json', download = false) => {
+    setCrossErrorMsg(null);
+    setCrossExportFmt(fmt);
+    try {
+      const text = await misusApi.fetchCrossAuditExport(fmt);
+      setCrossExportPreview(text);
+      if (download && crossAudit) {
+        const ext = fmt === 'markdown' ? 'md' : 'json';
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${crossAudit.auditId}_cross_audit.${ext}`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+    } catch (err: unknown) {
+      setCrossErrorMsg(err instanceof Error ? err.message : 'Falha ao exportar auditoria cruzada.');
+    }
+  };
+
+  const handleRunClosure = async () => {
+    setClosureRunning(true);
+    setClosureErrorMsg(null);
+    setClosureExportPreview('');
+    try {
+      const res = await misusApi.runAcceptanceClosure();
+      setClosure(res);
+      onSuiteCompleted?.();
+    } catch (err: unknown) {
+      setClosureErrorMsg(err instanceof Error ? err.message : 'Falha ao executar aceitação final P20.');
+    } finally {
+      setClosureRunning(false);
+    }
+  };
+
+  const handleExportClosure = async (fmt: 'markdown' | 'json', download = false) => {
+    setClosureErrorMsg(null);
+    setClosureExportFmt(fmt);
+    try {
+      const text = await misusApi.fetchClosureExport(fmt);
+      setClosureExportPreview(text);
+      if (download && closure) {
+        const ext = fmt === 'markdown' ? 'md' : 'json';
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${closure.closureId}_acceptance_closure.${ext}`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+    } catch (err: unknown) {
+      setClosureErrorMsg(err instanceof Error ? err.message : 'Falha ao exportar termo de aceitação P20.');
+    }
+  };
+
+  const visibleResults =
+    suite?.results.filter((r) => selectedGroup === 'ALL' || r.group === selectedGroup) ?? [];
+
   return (
     <div className="space-y-5">
       <ContextualGuide
-        title="Auditoria SATYA (Eixos A–L, Gate F22) e Suíte Executável MP01–MP22"
-        purpose="Exibe a auditoria dos 12 eixos A–L sobre a última análise e executa ao vivo, no servidor, os testes verificáveis MP01–MP22 e invariantes SATYA."
+        title="Auditoria SATYA (Eixos A–L, Gate F22) e Suítes Executáveis T01–T34 / IA-T01–IA-T18 / MP01–MP22 / RC01–RC40"
+        purpose="Exibe a auditoria dos 12 eixos A–L sobre a última análise e executa ao vivo, no servidor, os 126 testes individualizados e verificadores discriminativos (NC15, §28–§30)."
         howToUse={[
-          'Clique em Executar Bateria MP01–MP22 + SATYA agora para rodar asserções reais no backend.',
-          'Consulte os 12 eixos da Auditoria A–L gerados para a análise mais recente.',
+          'Clique em Executar Suíte Completa (126 testes) para rodar asserções positivas e adversariais no backend.',
+          'Filtre pelos blocos T01–T34, IA-T01–IA-T18, MP01–MP22, RC01–RC40 ou Verificadores Discriminativos.',
+          'Confira o painel de discriminação que comprova a rejeição de verificadores degenerados (sempre verdadeiro, sempre falso e circular).',
         ]}
-        caution="Nenhum resultado de teste é simulado ou importado de registros históricos dos documentos."
+        expectedOutput="Tabela individualizada com código, grupo, esperado vs observado, veredito PASS/FAIL e auditoria dos verificadores."
+        caution="Nenhum resultado de teste é simulado na inicialização e nenhum registro histórico de documento é contado como teste executado."
       />
 
-      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+      <section className="min-w-0 border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 flex-1">
             <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
-              <ShieldCheck className="h-4 w-4 text-[#245784]" /> Bateria Executável MP01–MP22 e Invariantes SATYA
+              <ShieldCheck className="h-4 w-4 shrink-0 text-[#245784]" /> Suíte Executável Completa (T01–T34, IA-T01–IA-T18, MP01–MP22, RC01–RC40 & Verificadores)
             </h2>
-            <p className="text-xs text-[#52657A]">
-              Executa asserções reais sobre CorpusReader, TokenBudgetManager, MathematicalKernel, OCDE/JRC, Gate F22, DAG F23, MP21 e MP22.
+            <p className="mt-0.5 text-xs text-[#52657A]">
+              Executa asserções reais positivas e negativas sobre SATYA 2.0 (§20), SATYA IA (§IA-14), MP01–MP22 (§25), Contratos RC01–RC40 (§28) e Discriminação de Verificadores (§29–§30).
             </p>
           </div>
           <button
             type="button"
             onClick={handleRunTests}
             disabled={running}
-            className="inline-flex items-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b]"
+            className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b] sm:w-auto"
           >
-            <Play className="h-4 w-4" /> {running ? 'Executando testes...' : 'Executar Bateria MP01–MP22 agora'}
+            <Play className="h-4 w-4 shrink-0" /> {running ? 'Executando suíte...' : 'Executar Suíte Completa (126 testes)'}
           </button>
         </div>
 
+        {errorMsg && (
+          <div className="mt-4 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+            {errorMsg}
+          </div>
+        )}
+
+        {!suite && (
+          <div className="mt-4">
+            <HonestEmptyState
+              title="Suíte verificável T01–T34 / IA-T01–IA-T18 / MP01–MP22 / RC01–RC40 ainda não executada"
+              description="Nenhum teste é disparado automaticamente na inicialização e nenhum registro histórico de documento é contado como teste executado. Acione o botão acima para rodar os 126 testes ao vivo no servidor."
+              reason="NOT_YET_RUN · ZERO_HISTORICAL_PROXY"
+              actionLabel={running ? 'Executando...' : 'Executar Suíte Completa (126 testes)'}
+              onAction={handleRunTests}
+            />
+          </div>
+        )}
+
         {suite && (
-          <div className="mt-4 space-y-3">
+          <div className="mt-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border border-[#D3DEE8] bg-[#E2F1E7] px-3.5 py-2 font-mono text-xs text-[#25364A]">
               <span>
-                Resultado ao vivo: <strong>{suite.passed}/{suite.total} PASS</strong> · Falhas: <strong>{suite.failed}</strong>
+                Resultado ao vivo ({suite.version}): <strong>{suite.passed}/{suite.total} PASS</strong> · Falhas: <strong>{suite.failed}</strong> · Discriminação:{' '}
+                <strong>{suite.allVerifiersDiscriminative && suite.allDegenerateVerifiersCaught ? 'ÍNTEGRA' : 'FALHA'}</strong>
               </span>
               <span>Executado em: {suite.executedAt}</span>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              {suite.groups.map((grp) => (
+                <button
+                  key={grp.group}
+                  type="button"
+                  onClick={() => setSelectedGroup((prev) => (prev === grp.group ? 'ALL' : grp.group))}
+                  className={`border p-2.5 text-left text-xs transition-colors ${
+                    selectedGroup === grp.group
+                      ? 'border-[#245784] bg-[#DCEBFA]'
+                      : 'border-[#E7EDF2] bg-[#F7FAFC] hover:bg-[#EDF3F8]'
+                  }`}
+                >
+                  <div className="font-mono text-[11px] font-semibold text-[#245784]">{grp.label}</div>
+                  <div className="mt-1 font-mono text-xs font-semibold text-[#25364A]">
+                    {grp.passed}/{grp.total} PASS {grp.failed > 0 ? `(${grp.failed} FAIL)` : ''}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setSelectedGroup('ALL')}
+                className={`border px-2.5 py-1 font-mono font-semibold ${
+                  selectedGroup === 'ALL'
+                    ? 'border-[#245784] bg-[#245784] text-white'
+                    : 'border-[#D3DEE8] bg-[#F7FAFC] text-[#25364A]'
+                }`}
+              >
+                Todos ({suite.total})
+              </button>
+              {suite.groups.map((grp) => (
+                <button
+                  key={grp.group}
+                  type="button"
+                  onClick={() => setSelectedGroup(grp.group)}
+                  className={`border px-2.5 py-1 font-mono font-semibold ${
+                    selectedGroup === grp.group
+                      ? 'border-[#245784] bg-[#245784] text-white'
+                      : 'border-[#D3DEE8] bg-[#F7FAFC] text-[#25364A]'
+                  }`}
+                >
+                  {grp.group} ({grp.total})
+                </button>
+              ))}
+            </div>
+
+            <div className="max-w-full overflow-x-auto border border-[#E7EDF2]">
+              <table className="w-full min-w-[680px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
                     <th className="px-2.5 py-2">Código</th>
+                    <th className="px-2.5 py-2">Grupo</th>
                     <th className="px-2.5 py-2">Verificação</th>
                     <th className="px-2.5 py-2">Status</th>
                     <th className="px-2.5 py-2 text-right">Tempo</th>
-                    <th className="px-2.5 py-2">Evidência de Execução</th>
+                    <th className="px-2.5 py-2">Esperado vs Observado</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {suite.results.map((r) => (
-                    <tr key={r.id} className="border-b border-[#E7EDF2]">
+                  {visibleResults.map((r) => (
+                    <tr key={r.id} className="border-b border-[#E7EDF2] align-top">
                       <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold text-[#245784]">{r.id}</td>
-                      <td className="px-2.5 py-1.5 font-medium text-[#25364A]">{r.name}</td>
+                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-[#52657A]">{r.group}</td>
+                      <td className="min-w-[180px] px-2.5 py-1.5 font-medium text-[#25364A]">{r.name}</td>
                       <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold">
                         {r.status === 'PASS' ? (
                           <span className="text-[#166534]">● PASS</span>
@@ -716,18 +1030,368 @@ export const AuditoriaPage: React.FC<{ latestTask: AnalysisTaskRecord | null }> 
                           <span className="text-[#9A3412]">✖ FAIL</span>
                         )}
                       </td>
-                      <td className="px-2.5 py-1.5 text-right font-mono tabular-nums text-[#52657A]">{r.durationMs} ms</td>
-                      <td className="px-2.5 py-1.5 text-[#52657A]">{r.assertionSummary}</td>
+                      <td className="whitespace-nowrap px-2.5 py-1.5 text-right font-mono tabular-nums text-[#52657A]">{r.durationMs} ms</td>
+                      <td className="max-w-[340px] px-2.5 py-1.5 text-[#52657A] [overflow-wrap:anywhere]">
+                        <div>{r.assertionSummary}</div>
+                        {r.expected && (
+                          <div className="mt-0.5 font-mono text-[10px] text-[#25364A]">
+                            Esp: {r.expected} · Obs: {r.observed ?? '—'}
+                          </div>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+
+            <div className="border border-[#D3DEE8] bg-[#F7FAFC] p-4">
+              <h3 className="mb-2 font-display text-sm font-semibold text-[#25364A]">
+                Painel de Verificadores Discriminativos (§29–§30 · Auditoria de Controles Degenerados)
+              </h3>
+              <p className="mb-3 text-xs text-[#52657A]">
+                Todo verificador real deve aceitar entradas válidas e rejeitar entradas inválidas; controles degenerados (sempre verdadeiro, sempre falso ou circular) devem falhar na discriminação e serem capturados pelo harness.
+              </p>
+              <div className="max-w-full overflow-x-auto border border-[#E7EDF2] bg-[#FFFFFF]">
+                <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
+                      <th className="px-2.5 py-2">Verificador</th>
+                      <th className="px-2.5 py-2">Tipo</th>
+                      <th className="px-2.5 py-2">Aceita Válido</th>
+                      <th className="px-2.5 py-2">Rejeita Inválido</th>
+                      <th className="px-2.5 py-2">Discriminativo</th>
+                      <th className="px-2.5 py-2">Auditoria</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {suite.verifiersDiscrimination.map((v) => (
+                      <tr key={v.verifierId} className="border-b border-[#E7EDF2]">
+                        <td className="px-2.5 py-1.5">
+                          <div className="font-mono font-semibold text-[#245784]">{v.verifierId}</div>
+                          <div className="text-[11px] text-[#25364A]">{v.verifierName}</div>
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px]">
+                          {v.isDegenerateControl ? 'Controle Degenerado' : 'Verificador Real'}
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono">
+                          {v.validInputAccepted ? 'SIM' : 'NÃO'}
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono">
+                          {v.invalidInputRejected ? 'SIM' : 'NÃO'}
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono">
+                          {v.discriminating ? 'SIM' : 'NÃO (não discriminativo)'}
+                        </td>
+                        <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold">
+                          {v.discriminationPass ? (
+                            <span className="text-[#166534]">● PASS</span>
+                          ) : (
+                            <span className="text-[#9A3412]">✖ FAIL</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         )}
       </section>
 
-      {latestTask && (
+      <section className="min-w-0 border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 flex-1">
+            <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#245784]" /> Auditoria Cruzada Normativa & Inventário de Lacunas (P19 · ED16)
+            </h2>
+            <p className="mt-0.5 text-xs text-[#52657A]">
+              Verifica simultaneamente integridade §02/XDOC-001, ledger NC01–NC20, contratos ED01–ED16, 20 matrizes, K 20×20, axiomas AX01–AX12, catálogo NC19, checkpoints SHA-256, trava HTTP NC18 e lacunas semânticas declaradas (&lt;100%).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleRunCrossAudit}
+            disabled={crossRunning}
+            className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b] sm:w-auto"
+          >
+            <Play className="h-4 w-4 shrink-0" /> {crossRunning ? 'Auditando sistema...' : 'Executar Auditoria Cruzada (P19)'}
+          </button>
+        </div>
+
+        {crossErrorMsg && (
+          <div className="mt-4 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+            {crossErrorMsg}
+          </div>
+        )}
+
+        {!crossAudit ? (
+          <div className="mt-4">
+            <HonestEmptyState
+              title="Auditoria cruzada normativa P19 ainda não executada nesta sessão"
+              description="Nenhum cruzamento intermodular ou leitura automática é executado na inicialização. Clique em Executar Auditoria Cruzada (P19) para gerar o dossiê criptográfico SHA-256 e o inventário honesto de lacunas semânticas."
+              reason="NOT_YET_RUN · ZERO_AUTOEXECUTION"
+              actionLabel={crossRunning ? 'Auditando...' : 'Executar Auditoria Cruzada (P19)'}
+              onAction={handleRunCrossAudit}
+            />
+          </div>
+        ) : (
+          <div className="mt-4 space-y-4">
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 border border-[#D3DEE8] px-3.5 py-2 font-mono text-xs text-[#25364A] ${
+                crossAudit.overallVerdict === 'INTEGRO_COM_LACUNAS_DECLARADAS' ? 'bg-[#E2F1E7]' : 'bg-[#FFF0D3]'
+              }`}
+            >
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                Veredito P19 (<strong>{crossAudit.auditId}</strong>): <strong>{crossAudit.overallVerdict}</strong> · Checagens:{' '}
+                <strong>{crossAudit.checksPassed}/{crossAudit.totalChecks} PASS</strong> · Lacunas declaradas: <strong>{crossAudit.gapsDeclaredCount}</strong> · release_global=false
+              </span>
+              <span className="shrink-0">SHA-256: {crossAudit.dossierSha256.slice(0, 16)}…</span>
+            </div>
+
+            <div className="max-w-full overflow-x-auto border border-[#E7EDF2]">
+              <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
+                    <th className="px-2.5 py-2">Código</th>
+                    <th className="px-2.5 py-2">Domínio</th>
+                    <th className="px-2.5 py-2">Verificação Cruzada</th>
+                    <th className="px-2.5 py-2">Status</th>
+                    <th className="px-2.5 py-2">Observado & Testemunho</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {crossAudit.checks.map((chk) => (
+                    <tr key={chk.id} className="border-b border-[#E7EDF2] align-top">
+                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold text-[#245784]">{chk.id}</td>
+                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-[#52657A]">{chk.domain}</td>
+                      <td className="min-w-[200px] px-2.5 py-1.5 font-medium text-[#25364A]">{chk.title}</td>
+                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold">
+                        {chk.status === 'PASS' ? (
+                          <span className="text-[#166534]">● PASS</span>
+                        ) : (
+                          <span className="text-[#9A3412]">✖ FAIL</span>
+                        )}
+                      </td>
+                      <td className="max-w-[360px] px-2.5 py-1.5 text-[#52657A] [overflow-wrap:anywhere]">
+                        <div className="text-[#25364A]">{chk.observed}</div>
+                        <div className="mt-0.5 font-mono text-[10px]">
+                          Esp: {chk.expected} · Ref: {chk.witnessRef}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="border border-[#D3DEE8] bg-[#FFF0D3] p-4 text-xs text-[#25364A]">
+              <div className="font-display text-sm font-semibold text-[#9A3412]">
+                Inventário Honesto de Lacunas Semânticas e Institucionais
+              </div>
+              <div className="mt-1 font-mono text-[11px]">
+                Seções totais: {crossAudit.semanticGapInventory.totalSections} · HISTORICAL_TEST separados: {crossAudit.semanticGapInventory.historicalTestsSeparated} · Reconciliadas por âncora (Fase 2): {crossAudit.semanticGapInventory.anchorReconciledCount}/{crossAudit.semanticGapInventory.normativeSectionsTotal} ({crossAudit.semanticGapInventory.coverageSemanticPct}%) · Referências tipadas: {crossAudit.semanticGapInventory.crossRefIndexedCount} · Revisão integral completa: {crossAudit.semanticGapInventory.semanticReviewComplete ? 'SIM' : 'NÃO (lacuna preservada)'}
+              </div>
+              <ul className="mt-2 list-disc space-y-1 pl-5">
+                {crossAudit.semanticGapInventory.preservedInstitutionalGaps.map((g) => (
+                  <li key={g.gapId}>
+                    <strong>{g.gapId} ({g.title}):</strong> {g.honestyNote}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E7EDF2] pt-3">
+              <span className="font-mono text-[11px] text-[#52657A]">
+                Exportação ED16 auditável (com SHA-256 e aviso SUS obrigatório):
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {(['markdown', 'json'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => handleExportCrossAudit(fmt, false)}
+                    className={`inline-flex items-center gap-1 border px-3 py-1.5 font-mono text-xs font-semibold uppercase ${
+                      crossExportFmt === fmt && crossExportPreview
+                        ? 'border-[#245784] bg-[#245784] text-white'
+                        : 'border-[#D3DEE8] bg-[#DCEBFA] text-[#25364A]'
+                    }`}
+                  >
+                    <FileCode2 className="h-3.5 w-3.5" /> Pré-visualizar {fmt}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => handleExportCrossAudit(crossExportFmt, true)}
+                  className="inline-flex items-center gap-1 border border-[#245784] bg-[#FFFFFF] px-3 py-1.5 text-xs font-semibold text-[#245784] hover:bg-[#F7FAFC]"
+                >
+                  <Download className="h-3.5 w-3.5" /> Baixar {crossExportFmt.toUpperCase()}
+                </button>
+              </div>
+            </div>
+
+            {crossExportPreview && (
+              <pre className="max-h-64 overflow-auto border border-[#D3DEE8] bg-[#F7FAFC] p-3 font-mono text-[11px] text-[#25364A]">
+                {crossExportPreview}
+              </pre>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="min-w-0 border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 flex-1">
+            <h2 className="flex items-center gap-2 font-display text-base font-semibold text-[#25364A]">
+              <Lock className="h-4 w-4 shrink-0 text-[#245784]" /> Termo de Aceitação Final & Fechamento (P20 · P00–P20)
+            </h2>
+            <p className="mt-0.5 text-xs text-[#52657A]">
+              Consolida ao vivo a verificação das 21 etapas (P00–P20), os 126 testes executáveis, o dossiê cruzado XAUD-01..08 e as 20 não-conformidades TESTADAS, mantendo trava permanente release_global = false.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleRunClosure}
+            disabled={closureRunning}
+            className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 border border-[#245784] bg-[#245784] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1c466b] sm:w-auto"
+          >
+            <Play className="h-4 w-4 shrink-0" /> {closureRunning ? 'Validando P00–P20...' : 'Executar Aceitação Final (P20)'}
+          </button>
+        </div>
+
+        {closureErrorMsg && (
+          <div className="mt-4 border border-[#D97706] bg-[#FFF0D3] p-3 text-xs font-medium text-[#9A3412]">
+            {closureErrorMsg}
+          </div>
+        )}
+
+        {!closure ? (
+          <div className="mt-4">
+            <HonestEmptyState
+              title="Aceitação final P20 ainda não executada nesta sessão"
+              description="Nenhum fechamento ou verificação de aceitação é executado automaticamente na inicialização. Clique em Executar Aceitação Final (P20) para consolidar ao vivo as 21 etapas (P00–P20) com trava release_global = false."
+              reason="NOT_YET_RUN · ZERO_AUTOEXECUTION"
+              actionLabel={closureRunning ? 'Validando...' : 'Executar Aceitação Final (P20)'}
+              onAction={handleRunClosure}
+            />
+          </div>
+        ) : (
+          <div className="mt-4 space-y-4">
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 border border-[#D3DEE8] px-3.5 py-2 font-mono text-xs text-[#25364A] ${
+                closure.finalVerdict === 'PROTOTIPO_VALIDADO_COM_RESTRICOES_EXPLICITAS' ? 'bg-[#E2F1E7]' : 'bg-[#FFF0D3]'
+              }`}
+            >
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                Veredito P20 (<strong>{closure.closureId}</strong>): <strong>{closure.finalVerdict}</strong> · Etapas:{' '}
+                <strong>{closure.stagesVerifiedCount}/{closure.stagesTotal}</strong> · Testes:{' '}
+                <strong>{closure.suiteSummary.passed}/{closure.suiteSummary.total}</strong> · Cruzada:{' '}
+                <strong>{closure.crossAuditSummary.checksPassed}/{closure.crossAuditSummary.totalChecks}</strong> · NCs:{' '}
+                <strong>{closure.ncCoverage.tested}/{closure.ncCoverage.total} TESTADAS</strong> · release_global=false
+              </span>
+              <span className="shrink-0">SHA-256: {closure.closureSha256.slice(0, 16)}…</span>
+            </div>
+
+            <div className="max-w-full overflow-x-auto border border-[#E7EDF2]">
+              <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#D3DEE8] bg-[#F7FAFC] text-[#52657A]">
+                    <th className="px-2.5 py-2">Etapa</th>
+                    <th className="px-2.5 py-2">Entrega do Programa</th>
+                    <th className="px-2.5 py-2">NCs</th>
+                    <th className="px-2.5 py-2">Status</th>
+                    <th className="px-2.5 py-2">Evidência Verificada</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {closure.stages.map((st) => (
+                    <tr key={st.stage} className="border-b border-[#E7EDF2] align-top">
+                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold text-[#245784]">{st.stage}</td>
+                      <td className="min-w-[210px] px-2.5 py-1.5 font-medium text-[#25364A]">{st.title}</td>
+                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-[#52657A]">
+                        {st.ncIds.length > 0 ? st.ncIds.join(', ') : 'Estrutural'}
+                      </td>
+                      <td className="whitespace-nowrap px-2.5 py-1.5 font-mono font-semibold">
+                        {st.status === 'CONCLUIDA_VERIFICADA' ? (
+                          <span className="text-[#166534]">● CONCLUÍDA</span>
+                        ) : (
+                          <span className="text-[#9A3412]">✖ FALHA</span>
+                        )}
+                      </td>
+                      <td className="max-w-[340px] px-2.5 py-1.5 font-mono text-[11px] text-[#52657A] [overflow-wrap:anywhere]">
+                        {st.evidenceRef}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="border border-[#D97706] bg-[#FFF0D3] p-4 text-xs text-[#25364A]">
+              <div className="flex items-center gap-1.5 font-display text-sm font-semibold text-[#9A3412]">
+                <AlertTriangle className="h-4 w-4 shrink-0" /> Restrições Permanentes Declaradas (release_global = false)
+              </div>
+              <ul className="mt-2 list-disc space-y-1 pl-5">
+                {closure.declaredRestrictions.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+              <div className="mt-2 border-t border-[#D97706]/30 pt-2 font-mono text-[11px] text-[#9A3412]">
+                {closure.susDisclaimer}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E7EDF2] pt-3">
+              <span className="font-mono text-[11px] text-[#52657A]">
+                Exportação do Termo P20 (com closureSha256, release_global=false e aviso SUS):
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {(['markdown', 'json'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => handleExportClosure(fmt, false)}
+                    className={`inline-flex items-center gap-1 border px-3 py-1.5 font-mono text-xs font-semibold uppercase ${
+                      closureExportFmt === fmt && closureExportPreview
+                        ? 'border-[#245784] bg-[#245784] text-white'
+                        : 'border-[#D3DEE8] bg-[#DCEBFA] text-[#25364A]'
+                    }`}
+                  >
+                    <FileCode2 className="h-3.5 w-3.5" /> Pré-visualizar {fmt}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => handleExportClosure(closureExportFmt, true)}
+                  className="inline-flex items-center gap-1 border border-[#245784] bg-[#FFFFFF] px-3 py-1.5 text-xs font-semibold text-[#245784] hover:bg-[#F7FAFC]"
+                >
+                  <Download className="h-3.5 w-3.5" /> Baixar {closureExportFmt.toUpperCase()}
+                </button>
+              </div>
+            </div>
+
+            {closureExportPreview && (
+              <pre className="max-h-64 overflow-auto border border-[#D3DEE8] bg-[#F7FAFC] p-3 font-mono text-[11px] text-[#25364A]">
+                {closureExportPreview}
+              </pre>
+            )}
+          </div>
+        )}
+      </section>
+
+      {!latestTask ? (
+        <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
+          <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
+            Auditoria SATYA A–L (Gate F22)
+          </h3>
+          <HonestEmptyState
+            title="Auditoria SATYA A–L aguardando primeira tarefa"
+            description="Execute uma análise em Nova análise para inspecionar os 12 eixos obrigatórios (A–L), seus ponteiros de testemunho e o produto do Gate F22."
+            reason="AWAITING_TASK"
+          />
+        </section>
+      ) : (
         <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-display text-sm font-semibold text-[#25364A]">
@@ -811,9 +1475,11 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
 
       <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
         {tasks.length === 0 ? (
-          <div className="py-6 text-center text-xs text-[#52657A]">
-            Nenhuma análise disponível para exportar. Execute uma análise em <strong>Nova análise</strong> primeiro.
-          </div>
+          <HonestEmptyState
+            title="Nenhum dossiê disponível para exportação"
+            description="Execute uma análise em Nova análise para habilitar exportações estáticas (Markdown, CSV, JSON e HTML imprimível) com marcação não-removível de proveniência."
+            reason="NO_TASKS_TO_EXPORT"
+          />
         ) : (
           <div className="space-y-4">
             {activeTask?.revocationState?.exportBlocked && (
@@ -869,6 +1535,14 @@ export const RelatoriosPage: React.FC<{ tasks: AnalysisTaskRecord[] }> = ({ task
               </div>
             </div>
 
+            {!previewText && !errorMsg && (
+              <HonestEmptyState
+                title="Selecione o formato para pré-visualizar o dossiê"
+                description="Clique em MARKDOWN, CSV, JSON ou HTML acima para montar o relatório estático sanitizado com o aviso obrigatório do SUS e a proveniência integral."
+                reason="READY_FOR_EXPORT_FORMAT"
+              />
+            )}
+
             {previewText && (
               <pre className="max-h-[28rem] overflow-auto border border-[#D3DEE8] bg-[#F7FAFC] p-4 font-mono text-xs text-[#25364A]">
                 {previewText}
@@ -893,27 +1567,50 @@ export const ConfiguracoesPage: React.FC<{
   const [demoMode, setDemoMode] = useState(usage?.demoModeActive ?? false);
   const [freshDays, setFreshDays] = useState(30);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [checkpoints, setCheckpoints] = useState<TokenCheckpoint[]>([]);
+  const [checkpointsLoaded, setCheckpointsLoaded] = useState(false);
+
+  useEffect(() => {
+    misusApi
+      .getUsageCheckpoints()
+      .then((res) => {
+        setCheckpoints(res.checkpoints);
+        setCheckpointsLoaded(true);
+      })
+      .catch(() => setCheckpointsLoaded(true));
+  }, []);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await misusApi.updateUsagePolicy({
-      Uin: uin,
-      Uout: uout,
-      rpmLimit: rpm,
-      model,
-      demoModeActive: demoMode,
-      freshnessMaxAgeDays: freshDays,
-    });
-    onUsageUpdated(res.usage);
-    setSavedMsg('Política de orçamento de tokens e atualidade atualizada no servidor.');
+    setSavedMsg(null);
+    setErrorMsg(null);
+    try {
+      const res = await misusApi.updateUsagePolicy({
+        Uin: uin,
+        Uout: uout,
+        rpmLimit: rpm,
+        model,
+        demoModeActive: demoMode,
+        freshnessMaxAgeDays: freshDays,
+      });
+      onUsageUpdated(res.usage);
+      setSavedMsg('Política de orçamento de tokens e atualidade atualizada no servidor.');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao salvar política operacional.');
+    }
   };
 
   return (
     <div className="space-y-5">
       <ContextualGuide
         title="Configurações Operacionais, TokenBudgetManager e Governança Travada"
-        purpose="Ajusta limites de entrada/saída de tokens (Uin, Uout), taxa RPM, roteamento de modelo Gemini server-side e política de atualidade."
-        howToUse={['Configure os limites desejados e clique em Salvar política operacional.']}
+        purpose="Ajusta limites locais da aplicação (Uin, Uout, RPM), roteamento de modelo Gemini server-side, política de atualidade e inspeção de checkpoints SHA-256."
+        howToUse={[
+          'Configure os limites operacionais locais (nunca apresentados como cotas oficiais do fabricante) e clique em Salvar política operacional.',
+          'Consulte os checkpoints verificáveis gravados em bloqueios de orçamento ou sínteses auditadas.',
+        ]}
+        expectedOutput="Limites B_in/B_out recalculados no servidor com origem LOCAL_APP_OPERATIONAL_CAP e trilha íntegra de checkpoints."
         caution="SATYA IA / SATYA 2.0 e release_global=false são imutáveis pela interface. Nenhuma chave de API é solicitada ou exibida no navegador."
       />
 
@@ -994,7 +1691,7 @@ export const ConfiguracoesPage: React.FC<{
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E7EDF2] pt-3 text-xs">
           <span className="font-mono text-[#52657A]">
-            B_in = {usage?.Bin ?? Math.min(64000, uin)} · B_out = {usage?.Bout ?? Math.min(8192, uout)} · Tokens usados na sessão: {(usage?.totalInputTokensUsed ?? 0) + (usage?.totalOutputTokensUsed ?? 0)}
+            B_in = {usage?.Bin ?? uin} · B_out = {usage?.Bout ?? uout} · Origem: {usage?.limitOrigin ?? 'LOCAL_APP_OPERATIONAL_CAP'} (limites de fabricante: {usage?.vendorLimitsVerified ? 'verificados' : 'não verificados'}) · Tokens na sessão: {(usage?.totalInputTokensUsed ?? 0) + (usage?.totalOutputTokensUsed ?? 0)}
           </span>
           <button
             type="submit"
@@ -1004,8 +1701,37 @@ export const ConfiguracoesPage: React.FC<{
           </button>
         </div>
 
+        {errorMsg && <div className="mt-3 border border-[#D97706] bg-[#FFF0D3] p-2.5 text-xs text-[#9A3412]">{errorMsg}</div>}
         {savedMsg && <div className="mt-3 border border-[#D3DEE8] bg-[#E2F1E7] p-2.5 text-xs">{savedMsg}</div>}
       </form>
+
+      <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5 text-xs">
+        <h3 className="mb-3 font-display text-sm font-semibold text-[#25364A]">
+          Checkpoints Verificáveis com Hash SHA-256 de Artefatos (NC16)
+        </h3>
+        {!checkpointsLoaded || checkpoints.length === 0 ? (
+          <HonestEmptyState
+            title="Nenhum checkpoint de orçamento registrado até o momento"
+            description="Checkpoints SHA-256 são gravados automaticamente quando há bloqueio por estouro de orçamento (T_in + H > B_in) ou solicitação explícita de trilha auditável — nenhum checkpoint artificial é pré-populado."
+            reason="EMPTY_CHECKPOINT_LEDGER"
+          />
+        ) : (
+          <div className="space-y-2">
+            {checkpoints.map((cp) => (
+              <div key={cp.checkpointId} className="border border-[#E7EDF2] bg-[#F7FAFC] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 font-mono font-semibold text-[#245784]">
+                  <span>{cp.checkpointId} · {cp.operation}</span>
+                  <span>{cp.timestamp}</span>
+                </div>
+                <p className="mt-1 text-[#25364A]">{cp.message}</p>
+                <div className="mt-1 font-mono text-[10px] text-[#52657A]">
+                  InputSHA256: {cp.inputArtifactSha256.slice(0, 16)}… · OutputSHA256: {cp.outputArtifactSha256 ? `${cp.outputArtifactSha256.slice(0, 16)}…` : 'n/a'} · CheckpointSHA256: {cp.checkpointSha256.slice(0, 16)}…
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 };
@@ -1014,6 +1740,15 @@ export const ConfiguracoesPage: React.FC<{
 export const GuiaPage: React.FC = () => {
   return (
     <div className="space-y-5">
+      <ContextualGuide
+        title="Manual Operacional, Glossário e Manifesto Honesto MISUS / SATYA"
+        purpose="Consolida exemplos válidos, contraexemplos bloqueados pelo Kernel SATYA, termos técnicos e a fronteira exata entre o que está implementado e as lacunas restantes."
+        howToUse={[
+          'Compare um exemplo válido de execução híbrida (R-E) com contraexemplos reprovados pelo Gate F22.',
+          'Consulte o manifesto ao final para conferir exatamente quais controles estão executáveis neste protótipo.',
+        ]}
+      />
+
       <section className="border border-[#D3DEE8] bg-[#FFFFFF] p-5">
         <h2 className="font-display text-lg font-bold text-[#25364A]">
           Guia Autoinstrucional da MISUS — Manual, Glossário, Contraexemplos e Manifesto de Implementação
@@ -1059,10 +1794,10 @@ export const GuiaPage: React.FC = () => {
         </h3>
         <ul className="list-disc space-y-1.5 pl-5 text-[#25364A]">
           <li>
-            <strong>Implementado de forma executável:</strong> CorpusReader sobre os 5 protocolos anexos (UTF-8, SHA-256, segmentação, deduplicação exata, RuleRegistry); Kernel SATYA IA / SATYA 2.0 não desativável (Gate F22, DAG F23, Auditoria A–L, MP21, MP22); MathematicalKernel (BigInt/Racionais, Bareiss×Leibniz, combinatória, N:N, lógica ternária, cálculo numérico, intervalos, economia SUS); Motor OCDE/JRC S01–S10 (Rubin MI, Cronbach, PCA, Linear/Geométrica/MCA Condorcet, D05); 20 Matrizes MI01–MI20; 16 Perfis MIS-01–MIS-16; Metamatriz 20×20 K e Hiperarestas H; ScenarioOptimizer Planos A–G; ProvenanceTooltip 20 campos; ReportAssembler MD/CSV/JSON/HTML; Suíte MP01–MP22.
+            <strong>Implementado de forma executável (P00–P20):</strong> CorpusReader sobre os 5 protocolos anexos (UTF-8, SHA-256, segmentação, deduplicação exata, RuleRegistry); Kernel SATYA IA / SATYA 2.0 não desativável (Gate F22, DAG F23, Auditoria A–L, MP21, MP22 e auditoria pós-geração Gemini NC08); MathematicalKernel (BigInt/Racionais, Bareiss×Leibniz, combinatória, N:N, lógica ternária, cálculo numérico, intervalos, economia SUS); Motor OCDE/JRC S01–S10 (Rubin MI, Cronbach, PCA, Linear/Geométrica/MCA Condorcet, D05, variância nula); 20 Matrizes MI01–MI20; 16 Perfis MIS-01–MIS-16; Metamatriz 20×20 K e Hiperarestas H; Catálogo Científico NC19 (TESTADO vs CATALOGADO); ScenarioOptimizer Planos A–G isolados (NC06); Checkpoints SHA-256 e limites locais honestos (NC16); Gate universal HTTP e endurecimento CSV/XSS/SSRF/anti-replay (NC18); ProvenanceTooltip 24 campos; Aviso SUS permanente; ReportAssembler MD/CSV/JSON/HTML com manifesto SHA-256 (ED16); Suíte executável completa de 126 testes (T01–T34, IA-T01–IA-T18, MP01–MP22, RC01–RC40 e Verificadores Discriminativos NC15); Auditoria Cruzada Normativa XAUD-01..08 &amp; Inventário de Lacunas Semânticas (P19); e Termo de Aceitação Final P00–P20 com trava permanente <span className="font-mono">release_global = false</span> (P20).
           </li>
           <li>
-            <strong>Limitações declaradas com transparência:</strong> Não há pactuação ou credenciamento institucional com MS/DATASUS/RNDS/HÓRUS/Conecta gov.br; fontes públicas oficiais (IBGE, SIDRA, SICONFI, DEMAS) dependem de conectividade de rede no momento do clique do usuário; persistência atual é em memória de execução do servidor; modelos Gemini pagos não são ativados sem autorização prévia explícita.
+            <strong>Limitações declaradas com transparência:</strong> Não há pactuação ou credenciamento institucional com MS/DATASUS/RNDS/HÓRUS/Conecta gov.br (25 instituições estritamente <span className="font-mono">CANDIDATA — NÃO PACTUADA</span>); fontes públicas oficiais (IBGE, SIDRA, SICONFI, DEMAS) dependem de conectividade de rede no momento do clique do usuário; persistência atual é em memória de execução do servidor; modelos Gemini pagos não são ativados sem autorização prévia explícita; revisão semântica integral linha-a-linha dos 5 protocolos (<span className="font-mono">coverage_semantic &lt; 100%</span>) permanece declarada sem atalhos; e a trava <span className="font-mono">release_global = false</span> permanece ativa por desenho.
           </li>
         </ul>
       </section>

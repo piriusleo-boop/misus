@@ -1,12 +1,13 @@
 /**
- * MISUS — Mandatory Accessible ProvenanceTooltip (§17)
+ * MISUS — Mandatory Accessible ProvenanceTooltip (P17, §17.3 + NC10)
  * Accessible via hover, click, keyboard focus (Enter/Space/Escape), and touch.
  * Never relies solely on color: uses explicit text prefixes and geometric symbols.
- * Displays all 20 required provenance fields plus the mandatory SUS disclaimer.
+ * Displays all 24 mandatory provenance fields plus the permanent SUS disclaimer.
  */
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Info, ShieldAlert, X } from 'lucide-react';
 import type { DataNature, ProvenanceRecord } from '../../shared/contracts/misus.ts';
+import { buildProvenance24Fields } from '../lib/provenanceFields.ts';
 
 interface ProvenanceTooltipProps {
   provenance: ProvenanceRecord;
@@ -31,6 +32,7 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
   const dialogId = useId();
+  const wrapperRef = useRef<HTMLSpanElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const style = getMarkerStyle(provenance.origin);
 
@@ -43,35 +45,25 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
         triggerRef.current?.focus();
       }
     };
+    const onPointerDown = (e: MouseEvent) => {
+      if (pinned && wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        setOpen(false);
+        setPinned(false);
+      }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+    window.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [open, pinned]);
 
-  const rows: Array<[string, string]> = [
-    ['1. Origem / Natureza', `${provenance.origin} (${provenance.originLabel})`],
-    ['2. Motivo de não ser dado real', provenance.whyNotReal],
-    ['3. Fonte real tentada', provenance.realSourceAttempted],
-    ['4. Status do acesso real', provenance.realAccessStatus],
-    ['5. Timestamp do acesso real', provenance.realAccessTimestamp],
-    ['6. Método de geração / imputação', provenance.generationOrImputationMethod],
-    ['7. Referência metodológica', provenance.methodReference],
-    ['8. Parâmetros e semente (seed)', provenance.parametersAndSeed],
-    ['9. Premissas do modelo', provenance.modelAssumptions],
-    ['10. Mecanismo de ausência', provenance.missingnessMechanism],
-    ['11. Incerteza e intervalo', provenance.uncertaintyAndInterval],
-    ['12. Proporção imputada (%)', `${provenance.imputationRatioPct}%`],
-    ['13. Proporção sintética (%)', `${provenance.syntheticRatioPct}%`],
-    ['14. Resumo de sensibilidade', provenance.sensitivitySummary],
-    ['15. Estado epistêmico', provenance.epistemicState],
-    ['16. Status operacional', provenance.operationalStatus],
-    ['17. Versão e timestamp', provenance.versionAndTimestamp],
-    ['18. Linhagem (pipeline)', provenance.lineagePath.join(' → ')],
-    ['19. Usos permitidos', provenance.allowedUses.join('; ')],
-    ['20. Usos proibidos', provenance.prohibitedUses.join('; ')],
-  ];
+  const fields = buildProvenance24Fields(provenance);
 
   return (
     <span
+      ref={wrapperRef}
       className="relative inline-flex items-center"
       onMouseEnter={() => !pinned && setOpen(true)}
       onMouseLeave={() => !pinned && setOpen(false)}
@@ -79,6 +71,7 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
       <button
         ref={triggerRef}
         type="button"
+        data-testid="provenance-tooltip-trigger"
         aria-expanded={open}
         aria-controls={open ? dialogId : undefined}
         onClick={() => {
@@ -91,8 +84,8 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
           }
         }}
         onFocus={() => setOpen(true)}
-        className={`inline-flex items-center gap-1.5 border px-2 py-0.5 text-xs font-medium transition-colors hover:border-[#245784] focus:outline-none focus:ring-2 focus:ring-[#245784] ${style.bg}`}
-        title="Clique ou pressione Enter para inspecionar os 20 campos obrigatórios de proveniência"
+        className={`inline-flex max-w-full items-center gap-1.5 border px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors hover:border-[#245784] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245784] ${style.bg}`}
+        title="Clique ou pressione Enter para inspecionar os 24 campos obrigatórios de proveniência"
       >
         <span aria-hidden="true" className="font-mono text-[11px]">
           {style.glyph}
@@ -107,13 +100,14 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
         <div
           id={dialogId}
           role="dialog"
-          aria-label="ProvenanceTooltip — Metadados obrigatórios de proveniência"
-          className="fixed inset-x-4 top-10 z-50 mx-auto max-h-[86vh] w-auto max-w-2xl overflow-y-auto border border-[#D3DEE8] bg-[#FFFFFF] p-4 text-left text-xs text-[#25364A] shadow-lg sm:inset-x-auto sm:right-6"
+          aria-label="ProvenanceTooltip — 24 campos obrigatórios de proveniência"
+          data-testid="provenance-tooltip-dialog"
+          className="fixed inset-x-4 top-10 z-50 mx-auto max-h-[86vh] w-auto max-w-3xl overflow-y-auto border border-[#D3DEE8] bg-[#FFFFFF] p-4 text-left text-xs text-[#25364A] shadow-lg sm:inset-x-auto sm:right-6"
         >
           <div className="mb-3 flex items-start justify-between gap-3 border-b border-[#D3DEE8] pb-2">
             <div>
               <div className="font-display text-sm font-semibold text-[#25364A]">
-                ProvenanceTooltip — {provenance.originLabel}
+                ProvenanceTooltip — {provenance.originLabel} ({fields.length} campos)
               </div>
               <div className="font-mono text-[11px] text-[#52657A]">
                 ID: {provenance.id} · Estado: {provenance.epistemicState} · Status: {provenance.operationalStatus}
@@ -124,9 +118,10 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
               onClick={() => {
                 setOpen(false);
                 setPinned(false);
+                triggerRef.current?.focus();
               }}
               aria-label="Fechar painel de proveniência"
-              className="border border-[#D3DEE8] bg-[#F7FAFC] p-1 text-[#25364A] hover:bg-[#E7EDF2]"
+              className="border border-[#D3DEE8] bg-[#F7FAFC] p-1.5 text-[#25364A] hover:bg-[#E7EDF2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#245784]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -138,10 +133,10 @@ export const ProvenanceTooltip: React.FC<ProvenanceTooltipProps> = ({ provenance
           </div>
 
           <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
-            {rows.map(([label, val]) => (
-              <div key={label} className="border-b border-[#E7EDF2] pb-1">
-                <dt className="font-semibold text-[#245784]">{label}</dt>
-                <dd className="break-words text-[#25364A]">{val}</dd>
+            {fields.map((field) => (
+              <div key={field.key} className="border-b border-[#E7EDF2] pb-1.5">
+                <dt className="font-semibold text-[#245784]">{field.label}</dt>
+                <dd className="break-words text-[#25364A]">{field.value}</dd>
               </div>
             ))}
           </dl>

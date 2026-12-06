@@ -38,9 +38,12 @@ import type {
   SATYATaskMode,
   SATYAVerificationReport,
   SupportEvaluation,
+  SynthesisAuditReport,
+  SynthesisGroundTruthSnapshot,
   TaskRevocationState,
   TernaryValue,
 } from '../../shared/contracts/misus.ts';
+import { auditGeneratedSynthesis } from '../ai/SynthesisAuditor.ts';
 import {
   ANALYSIS_INTENT_STATES,
   CLAIM_AUXILIARY_TYPES,
@@ -960,6 +963,8 @@ export class ReleaseGate {
     dataNature: DataNature;
     claimedApproved: boolean;
     claimedOfficialSUS: boolean;
+    postAuditPassed?: boolean;
+    postAuditViolations?: string[];
   }): { consistent: boolean; violations: string[] } {
     const violations: string[] = [];
     if (params.claimedApproved && !params.gatePassed) {
@@ -967,6 +972,11 @@ export class ReleaseGate {
     }
     if (params.claimedOfficialSUS && params.dataNature !== 'REAL') {
       violations.push(`Violação MP22: saída declarou registro oficial SUS utilizando dados de natureza ${params.dataNature}.`);
+    }
+    if (params.postAuditPassed === false) {
+      violations.push(
+        `Violação NC08/§26: auditoria pós-geração da síntese reprovada (${(params.postAuditViolations ?? []).join(', ') || 'achado bloqueante'}).`,
+      );
     }
     return { consistent: violations.length === 0, violations };
   }
@@ -1582,6 +1592,11 @@ export class SATYAKernel {
     taskContract?: SATYATaskContract | null;
     revocationState?: TaskRevocationState | null;
     isolationReport?: ModeIsolationReport | null;
+    synthesisCandidate?: {
+      publishedSummary: string;
+      groundTruth: SynthesisGroundTruthSnapshot;
+      llmAuditReport?: SynthesisAuditReport;
+    };
   }): SATYAVerificationReport {
     this.policy.assertInvariant();
 
@@ -1677,6 +1692,55 @@ export class SATYAKernel {
       });
     }
 
+    // OBL-08 (NC08 / §26): Post-generation audit of the published synthesis buffer
+    let publishedAudit: SynthesisAuditReport | null = null;
+    if (params.synthesisCandidate) {
+      publishedAudit = auditGeneratedSynthesis(
+        params.synthesisCandidate.publishedSummary,
+        params.synthesisCandidate.groundTruth,
+        {
+          sourceMode:
+            params.synthesisCandidate.llmAuditReport?.outcome === 'ACCEPTED_GEMINI'
+              ? 'GEMINI'
+              : 'DETERMINISTIC_DEMO',
+          rawCandidateTextForHash:
+            params.synthesisCandidate.llmAuditReport?.rawCandidateSha256 ?? null,
+          isDeterministicFallback:
+            params.synthesisCandidate.llmAuditReport?.outcome === 'REJECTED_FALLBACK_DETERMINISTIC',
+        },
+      );
+      const synNow = new Date().toISOString();
+      compiledObligations.push({
+        id: 'OBL-08',
+        version: 1,
+        domain: 'GOVERNANCE',
+        description: 'Auditoria pós-geração em buffer da síntese publicada e composição MP22 (NC08, §26)',
+        status: publishedAudit.passed ? 'PASS' : 'FAIL',
+        applicability: 1,
+        resultValue: publishedAudit.passed ? 1 : 0,
+        witness: publishedAudit.passed
+          ? `Síntese publicada aprovada (${publishedAudit.outcome}, sha256=${publishedAudit.publishedSummarySha256.slice(0, 16)}…, buffered=true, logitsControlClaimed=false).`
+          : `Síntese publicada reprovada (${publishedAudit.findings.map((f) => f.code).join(', ')}).`,
+        witnessRecord: publishedAudit.passed
+          ? {
+              witnessId: `WIT-${params.taskId}-OBL08`,
+              targetId: 'OBL-08',
+              version: 1,
+              artifactRef: `SynthesisAuditor:${publishedAudit.auditId}`,
+              contentSummary: `outcome=${publishedAudit.outcome}; sha256=${publishedAudit.publishedSummarySha256}; claimedApproved=${String(publishedAudit.claimedApproved)}; claimedOfficialSUS=${String(publishedAudit.claimedOfficialSUS)}`,
+              scope: 'post_generation_synthesis_nc08',
+              verifiedAt: synNow,
+              isStale: false,
+            }
+          : null,
+        refutationAttempted: true,
+        refutationResult: publishedAudit.passed
+          ? 'Zero desvios numéricos, de origem ou de aprovação na síntese publicada.'
+          : publishedAudit.findings.map((f) => f.message).join(' | '),
+        epistemicState: 'CALCULADO',
+      });
+    }
+
     const f22 = this.verificationGate.evaluateF22(compiledObligations, {
       registryComplete: true,
       registryAuthorized: true,
@@ -1737,12 +1801,14 @@ export class SATYAKernel {
       ],
     );
 
-    // MP22 output composition check
+    // MP22 output composition check evaluated dynamically from actual published synthesis audit (NC08)
     const outputCheck = this.releaseGate.checkOutputComposition({
       gatePassed: f22.passed,
       dataNature: params.dataNature,
-      claimedApproved: false,
-      claimedOfficialSUS: false,
+      claimedApproved: publishedAudit ? publishedAudit.claimedApproved : false,
+      claimedOfficialSUS: publishedAudit ? publishedAudit.claimedOfficialSUS : false,
+      postAuditPassed: publishedAudit ? publishedAudit.passed : undefined,
+      postAuditViolations: publishedAudit ? publishedAudit.findings.map((f) => f.code) : undefined,
     });
 
     const audit = this.auditEngine.runAuditAL({

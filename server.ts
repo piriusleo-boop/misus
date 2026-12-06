@@ -7,6 +7,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import {
   AXIOMS_AX,
@@ -34,13 +35,20 @@ import {
 } from './shared/registry/catalogs.ts';
 import type { MISUSDataCell, OECDCompositeInput, TernaryValue } from './shared/contracts/misus.ts';
 import { validateMISUSDataCell } from './shared/contracts/misus.ts';
+import {
+  auditGeneratedSynthesis,
+  buildGroundTruthFromTask,
+} from './server/ai/SynthesisAuditor.ts';
 import { tokenBudgetManager, type AllowedGeminiModel } from './server/ai/TokenBudgetManager.ts';
 import { corpusReader } from './server/corpus/CorpusReader.ts';
 import {
   ED_ARCHITECTURE_BINDINGS,
+  evaluateScenarioPortfolio,
   evaluateScenariosPlans,
   freshnessPolicy,
+  getIsolatedDemoScenarioFixture,
   misusDataStore,
+  ScenarioFixtureIsolationError,
   sourceResolver,
   syntheticDataEngine,
   transformationEngine,
@@ -54,32 +62,80 @@ import {
   getAllProfileContracts,
   validateProfileContract,
 } from './server/matrices/MatrixContractEngine.ts';
+import {
+  buildMetamatrixGrid20x20,
+  evaluateHyperedge,
+} from './server/matrices/MetaMatrixEngine.ts';
 import { planSelectiveExecution } from './server/matrices/SelectiveExecutionPlanner.ts';
 import {
+  analyzeLinearSystemConsistency,
   analyzeRelationalJoin,
   combinationsExact,
   composeMatricesBoolean,
+  evaluateBayesPosterior,
+  evaluateDescriptiveStats,
+  evaluateDomainSafeScalar,
   evaluateEconomicSUS,
+  evaluateGeometricSeries,
+  evaluateInformationMetrics,
+  evaluateIntervalMinimax,
+  evaluateMarkovReachability,
+  evaluateSelectiveFailureControl,
   evaluateTernaryBounds,
+  evaluateZeroErrorUpperBoundF19,
+  F01_F23_MATHEMATICAL_CATALOG,
   intervalOp,
   multiplyMatricesArithmetic,
   numericalCalculusSuite,
   reconcileDeterminant,
+  verifyFarkasInfeasibilityCertificate,
 } from './server/methods/MathematicalKernel.ts';
+import {
+  executeScientificMethod,
+  getScientificMethodCatalog,
+  routeScientificMethods,
+} from './server/methods/ScientificMethodsEngine.ts';
 import { satyaKernel } from './server/satya/SATYAKernel.ts';
+import {
+  antiReplayRegistry,
+  blockedGovernanceBypassCount,
+  parseOptionalStrictBoolean,
+  parseOptionalStrictFiniteNumber,
+  parseOptionalStrictSafeInteger,
+  parseStrictQueryNonNegativeInt,
+  parseStrictSafeInteger,
+  REPORT_HTML_CSP,
+  satyaUniversalHttpGate,
+} from './server/security/SecurityHardening.ts';
+import { acceptanceClosureEngine } from './server/audit/AcceptanceClosureEngine.ts';
+import { crossAuditEngine } from './server/audit/CrossAuditEngine.ts';
 import { runFullVerificationSuite } from './server/tests/TestSuiteRunner.ts';
 
-async function startServer() {
+export function createMisusApiApp(): express.Express {
   const app = express();
-  const PORT = 3000;
 
   app.use(express.json({ limit: '2mb' }));
 
-  // Basic security headers
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    next();
+  // Universal SATYA HTTP Gate across ALL routes (NC18, §32–§33):
+  // locks release_global=false, rejects prototype pollution/bypass keys (403), enforces anti-replay nonces (409).
+  app.use(satyaUniversalHttpGate);
+
+  // Security & governance hardening status (read-only)
+  app.get('/api/security/status', (_req, res) => {
+    res.json({
+      nc18Implemented: true,
+      universalHttpGateActive: true,
+      satyaActive: true as const,
+      releaseGlobal: false as const,
+      csvFormulaInjectionGuarded: true,
+      xssHtmlEscapingGuarded: true,
+      ssrfAllowlistHardened: true,
+      antiCoercionEnabled: true,
+      antiReplayActive: true,
+      replayNoncesTracked: antiReplayRegistry.getTrackedCount(),
+      blockedBypassAttemptsCount: blockedGovernanceBypassCount,
+      blockedReplayAttemptsCount: antiReplayRegistry.blockedReplayCount,
+    });
   });
 
   // 1. Read-only system health & governance status (NO auto-execution!)
@@ -166,19 +222,23 @@ async function startServer() {
   });
 
   app.get('/api/protocols/rules', (req, res) => {
-    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
-    const docId = typeof req.query.docId === 'string' ? req.query.docId : undefined;
-    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const offset = typeof req.query.offset === 'string' ? Math.max(0, Number(req.query.offset) || 0) : 0;
-    const limit = typeof req.query.limit === 'string' ? Math.min(500, Math.max(10, Number(req.query.limit) || 200)) : 200;
-    const queryResult = corpusReader.registry.query({ category, docId, search, offset, limit });
-    res.json({
-      total: corpusReader.registry.getAll().length,
-      totalMatched: queryResult.totalMatched,
-      offset: queryResult.offset,
-      limit: queryResult.limit,
-      rules: queryResult.rules,
-    });
+    try {
+      const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+      const docId = typeof req.query.docId === 'string' ? req.query.docId : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const offset = parseStrictQueryNonNegativeInt(req.query.offset, 'offset', 0);
+      const limit = Math.max(10, parseStrictQueryNonNegativeInt(req.query.limit, 'limit', 200, 500));
+      const queryResult = corpusReader.registry.query({ category, docId, search, offset, limit });
+      res.json({
+        total: corpusReader.registry.getAll().length,
+        totalMatched: queryResult.totalMatched,
+        offset: queryResult.offset,
+        limit: queryResult.limit,
+        rules: queryResult.rules,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Parâmetros de paginação inválidos.' });
+    }
   });
 
   // 3. Sources & Real-Priority Resolver
@@ -244,18 +304,26 @@ async function startServer() {
   });
 
   app.post('/api/data/ingest', (req, res) => {
-    const cells = Array.isArray(req.body?.cells) ? (req.body.cells as MISUSDataCell[]) : [];
-    const supersedeExisting = Boolean(req.body?.supersedeExisting);
-    const result = misusDataStore.ingestCells(cells, { supersedeExisting });
-    res.json({
-      ...result,
-      countsByLayer: misusDataStore.getCountsByLayer(),
-      totalStoredCells: misusDataStore.getTotalStoredCells(),
-      totalHistoryVersions: misusDataStore.getVersionHistory().length,
-      truncated: false,
-      layers: misusDataStore.getAllByLayer(),
-      quarantine: misusDataStore.getQuarantine(),
-    });
+    try {
+      if (!Array.isArray(req.body?.cells)) {
+        res.status(400).json({ error: "COERÇÃO BLOQUEADA (NC18): 'cells' deve ser um array explícito." });
+        return;
+      }
+      const supersedeExisting = parseOptionalStrictBoolean(req.body?.supersedeExisting, 'supersedeExisting') ?? false;
+      const cells = req.body.cells as MISUSDataCell[];
+      const result = misusDataStore.ingestCells(cells, { supersedeExisting });
+      res.json({
+        ...result,
+        countsByLayer: misusDataStore.getCountsByLayer(),
+        totalStoredCells: misusDataStore.getTotalStoredCells(),
+        totalHistoryVersions: misusDataStore.getVersionHistory().length,
+        truncated: false,
+        layers: misusDataStore.getAllByLayer(),
+        quarantine: misusDataStore.getQuarantine(),
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na ingestão de células.' });
+    }
   });
 
   app.post('/api/data/validate', (req, res) => {
@@ -321,12 +389,17 @@ async function startServer() {
     try {
       const territory = typeof req.body?.territory === 'string' && req.body.territory.trim() ? req.body.territory.trim() : 'Região de Saúde Simulada';
       const period = typeof req.body?.period === 'string' && req.body.period.trim() ? req.body.period.trim() : '2026-Q1';
-      const seed = Number.isInteger(Number(req.body?.seed)) ? Number(req.body.seed) : 20260401;
+      const seed = parseOptionalStrictSafeInteger(req.body?.seed, 'seed') ?? 20260401;
       const methodRaw = String(req.body?.method ?? 'PARAMETRIC_MONTE_CARLO');
       const method =
         methodRaw === 'CONSTRAINED_FIXTURE' || methodRaw === 'DISTRIBUTIONAL_SAMPLING'
           ? methodRaw
           : 'PARAMETRIC_MONTE_CARLO';
+      const perturbationSeeds = Array.isArray(req.body?.sensitivityPerturbationSeeds)
+        ? req.body.sensitivityPerturbationSeeds.map((s: unknown, i: number) =>
+            parseStrictSafeInteger(s, `sensitivityPerturbationSeeds[${i}]`),
+          )
+        : undefined;
       const generated = syntheticDataEngine.generateSyntheticCells({
         territory,
         period,
@@ -343,9 +416,7 @@ async function startServer() {
         realAccessStatus: 'INDIRECT',
         targetMatrices: Array.isArray(req.body?.targetMatrices) ? req.body.targetMatrices.map(String) : undefined,
         variables: Array.isArray(req.body?.variables) ? req.body.variables : undefined,
-        sensitivityPerturbationSeeds: Array.isArray(req.body?.sensitivityPerturbationSeeds)
-          ? req.body.sensitivityPerturbationSeeds.map(Number)
-          : undefined,
+        sensitivityPerturbationSeeds: perturbationSeeds,
       });
       misusDataStore.ingestCells(generated.cells);
       res.json(generated);
@@ -409,12 +480,55 @@ async function startServer() {
     res.json({ matrices: metaMatrixOrchestrator.getMatrixCatalogWithLatestCells() });
   });
 
+  app.get('/api/metamatrix/grid', (_req, res) => {
+    res.json(buildMetamatrixGrid20x20());
+  });
+
   app.post('/api/metamatrix/execute', (req, res) => {
-    const fromMatrix = typeof req.body?.fromMatrix === 'string' ? req.body.fromMatrix : 'MI14';
-    const toMatrix = typeof req.body?.toMatrix === 'string' ? req.body.toMatrix : 'MI15';
-    const leftKeys = Array.isArray(req.body?.leftKeys) ? req.body.leftKeys.map(String) : undefined;
-    const rightKeys = Array.isArray(req.body?.rightKeys) ? req.body.rightKeys.map(String) : undefined;
-    res.json(metaMatrixOrchestrator.executeMetamatrixCrossing({ fromMatrix, toMatrix, leftKeys, rightKeys }));
+    const b = req.body ?? {};
+    const fromMatrix = typeof b.fromMatrix === 'string' ? b.fromMatrix : '';
+    const toMatrix = typeof b.toMatrix === 'string' ? b.toMatrix : '';
+    const leftKeys = Array.isArray(b.leftKeys) ? b.leftKeys.map(String) : undefined;
+    const rightKeys = Array.isArray(b.rightKeys) ? b.rightKeys.map(String) : undefined;
+    const result = metaMatrixOrchestrator.executeMetamatrixCrossing({
+      fromMatrix,
+      toMatrix,
+      leftKeys,
+      rightKeys,
+      leftCells: Array.isArray(b.leftCells) ? (b.leftCells as MISUSDataCell[]) : undefined,
+      rightCells: Array.isArray(b.rightCells) ? (b.rightCells as MISUSDataCell[]) : undefined,
+      periodFrom: typeof b.periodFrom === 'string' ? b.periodFrom : undefined,
+      periodTo: typeof b.periodTo === 'string' ? b.periodTo : undefined,
+      territoryFrom: typeof b.territoryFrom === 'string' ? b.territoryFrom : undefined,
+      territoryTo: typeof b.territoryTo === 'string' ? b.territoryTo : undefined,
+      unitFrom: typeof b.unitFrom === 'string' ? b.unitFrom : undefined,
+      unitTo: typeof b.unitTo === 'string' ? b.unitTo : undefined,
+      currencyFrom: typeof b.currencyFrom === 'string' ? b.currencyFrom : undefined,
+      currencyTo: typeof b.currencyTo === 'string' ? b.currencyTo : undefined,
+      priceBaseYearFrom: typeof b.priceBaseYearFrom === 'number' ? b.priceBaseYearFrom : undefined,
+      priceBaseYearTo: typeof b.priceBaseYearTo === 'number' ? b.priceBaseYearTo : undefined,
+      universeFrom: typeof b.universeFrom === 'string' ? b.universeFrom : undefined,
+      universeTo: typeof b.universeTo === 'string' ? b.universeTo : undefined,
+      bridgeWeights: Array.isArray(b.bridgeWeights) ? b.bridgeWeights : undefined,
+      allowPeriodBridge: Boolean(b.allowPeriodBridge),
+      allowTerritoryBridge: Boolean(b.allowTerritoryBridge),
+    });
+    res.json(result);
+  });
+
+  app.post('/api/metamatrix/hyperedge', (req, res) => {
+    try {
+      const hyperedgeId = typeof req.body?.hyperedgeId === 'string' ? req.body.hyperedgeId : '';
+      const inputsByMatrix =
+        req.body?.inputsByMatrix && typeof req.body.inputsByMatrix === 'object'
+          ? req.body.inputsByMatrix
+          : {};
+      const bridgeWeights = Array.isArray(req.body?.bridgeWeights) ? req.body.bridgeWeights : undefined;
+      const result = evaluateHyperedge({ hyperedgeId, inputsByMatrix, bridgeWeights });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na avaliação de hiperaresta.' });
+    }
   });
 
   // 6. OECD/JRC Composite Indicators
@@ -428,23 +542,92 @@ async function startServer() {
     }
   });
 
-  // 7. Scenario Optimizer (Plans A–G)
+  // 7. Scenario Optimizer ED13 (AX01–AX12 non-compensatory vetos & NC06 isolated Plans A–G fixture)
+  app.get('/api/scenarios/fixture', (_req, res) => {
+    res.json(getIsolatedDemoScenarioFixture());
+  });
+
   app.post('/api/scenarios/evaluate', (req, res) => {
     try {
+      const dataNature =
+        req.body?.dataNature === 'REAL'
+          ? 'REAL'
+          : req.body?.dataNature === 'HÍBRIDO'
+            ? 'HÍBRIDO'
+            : 'SINTÉTICO';
+      const lambdaThreshold =
+        parseOptionalStrictFiniteNumber(req.body?.lambdaThreshold, 'lambdaThreshold') ?? 40000;
+      const seed = parseOptionalStrictSafeInteger(req.body?.seed, 'seed') ?? 20260401;
+      const omega0Only = parseOptionalStrictBoolean(req.body?.omega0Only, 'omega0Only') ?? false;
+      const useIsolatedDemoFixture = parseOptionalStrictBoolean(
+        req.body?.useIsolatedDemoFixture,
+        'useIsolatedDemoFixture',
+      );
+      const enforceGovernanceContract =
+        parseOptionalStrictBoolean(req.body?.enforceGovernanceContract, 'enforceGovernanceContract') ?? true;
+
       const result = evaluateScenariosPlans({
         plans: Array.isArray(req.body?.plans) ? req.body.plans : undefined,
-        lambdaThreshold: typeof req.body?.lambdaThreshold === 'number' ? req.body.lambdaThreshold : 40000,
-        omega0Only: Boolean(req.body?.omega0Only),
-        dataNature: req.body?.dataNature === 'REAL' ? 'REAL' : req.body?.dataNature === 'HÍBRIDO' ? 'HÍBRIDO' : 'SINTÉTICO',
-        seed: typeof req.body?.seed === 'number' ? req.body.seed : 20260401,
+        lambdaThreshold,
+        omega0Only,
+        dataNature,
+        seed,
+        useIsolatedDemoFixture,
+        enforceGovernanceContract,
       });
       res.json({ plans: result });
     } catch (err: unknown) {
+      if (err instanceof ScenarioFixtureIsolationError) {
+        res.status(422).json({ code: err.code, error: err.message });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na avaliação de cenários.' });
     }
   });
 
-  // 8. MathematicalKernel interactive workbench endpoint
+  app.post('/api/scenarios/portfolio', (req, res) => {
+    try {
+      const dataNature =
+        req.body?.dataNature === 'REAL'
+          ? 'REAL'
+          : req.body?.dataNature === 'HÍBRIDO'
+            ? 'HÍBRIDO'
+            : 'SINTÉTICO';
+      const lambdaThreshold =
+        parseOptionalStrictFiniteNumber(req.body?.lambdaThreshold, 'lambdaThreshold') ?? 40000;
+      const seed = parseOptionalStrictSafeInteger(req.body?.seed, 'seed') ?? 20260401;
+      const omega0Only = parseOptionalStrictBoolean(req.body?.omega0Only, 'omega0Only') ?? false;
+      const useIsolatedDemoFixture = parseOptionalStrictBoolean(
+        req.body?.useIsolatedDemoFixture,
+        'useIsolatedDemoFixture',
+      );
+      const enforceGovernanceContract =
+        parseOptionalStrictBoolean(req.body?.enforceGovernanceContract, 'enforceGovernanceContract') ?? true;
+
+      const portfolio = evaluateScenarioPortfolio({
+        plans: Array.isArray(req.body?.plans) ? req.body.plans : undefined,
+        lambdaThreshold,
+        omega0Only,
+        dataNature,
+        seed,
+        useIsolatedDemoFixture,
+        enforceGovernanceContract,
+      });
+      res.json(portfolio);
+    } catch (err: unknown) {
+      if (err instanceof ScenarioFixtureIsolationError) {
+        res.status(422).json({ code: err.code, error: err.message });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na avaliação de carteira ED13.' });
+    }
+  });
+
+  // 8. MathematicalKernel interactive workbench endpoint (F01–F23 hardened, P11 / NC13)
+  app.get('/api/math/catalog', (_req, res) => {
+    res.json({ count: F01_F23_MATHEMATICAL_CATALOG.length, families: F01_F23_MATHEMATICAL_CATALOG });
+  });
+
   app.post('/api/math/evaluate', (req, res) => {
     try {
       const op = String(req.body?.operation ?? '');
@@ -452,8 +635,17 @@ async function startServer() {
         res.json(reconcileDeterminant(req.body.matrix));
         return;
       }
+      if (op === 'LINEAR_SYSTEM') {
+        res.json(analyzeLinearSystemConsistency(req.body.A, req.body.b, req.body.tolerance));
+        return;
+      }
       if (op === 'COMBINATORICS') {
-        res.json(combinationsExact(Number(req.body.n), Number(req.body.k)));
+        res.json(
+          combinationsExact(
+            parseStrictSafeInteger(req.body.n, 'n'),
+            parseStrictSafeInteger(req.body.k, 'k'),
+          ),
+        );
         return;
       }
       if (op === 'TERNARY') {
@@ -479,10 +671,83 @@ async function startServer() {
         res.json({ result: intervalOp(req.body.a, req.body.b, req.body.op) });
         return;
       }
+      if (op === 'INTERVAL_MINIMAX') {
+        res.json(evaluateIntervalMinimax(req.body.interval, req.body.epsilon));
+        return;
+      }
+      if (op === 'SCALAR_DOMAIN') {
+        res.json(evaluateDomainSafeScalar(req.body));
+        return;
+      }
+      if (op === 'GEOMETRIC_SERIES') {
+        res.json(evaluateGeometricSeries(req.body.a, req.body.r, req.body.N));
+        return;
+      }
+      if (op === 'STATS') {
+        res.json(evaluateDescriptiveStats(req.body.values));
+        return;
+      }
+      if (op === 'BAYES') {
+        res.json({ posterior: evaluateBayesPosterior(req.body.pEGivenH, req.body.pH, req.body.pE) });
+        return;
+      }
+      if (op === 'INFORMATION') {
+        res.json(evaluateInformationMetrics(req.body.p, req.body.q));
+        return;
+      }
+      if (op === 'SELECTIVE_RISK') {
+        res.json(evaluateSelectiveFailureControl(req.body));
+        return;
+      }
+      if (op === 'ZERO_ERROR_BOUND') {
+        res.json(evaluateZeroErrorUpperBoundF19(req.body.mReleased, req.body.delta));
+        return;
+      }
+      if (op === 'MARKOV') {
+        res.json(evaluateMarkovReachability(req.body.P, req.body.failureStates, req.body.horizonH));
+        return;
+      }
+      if (op === 'FARKAS') {
+        res.json(verifyFarkasInfeasibilityCertificate(req.body.A, req.body.b, req.body.y));
+        return;
+      }
       res.status(400).json({ error: `Operação matemática desconhecida: ${op}` });
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro de domínio matemático.' });
     }
+  });
+
+  // 8b. ED12 ScientificRouter & Institutional Methods (P12 / NC19, §22)
+  app.get('/api/methods/catalog', (_req, res) => {
+    res.json(getScientificMethodCatalog());
+  });
+
+  app.post('/api/methods/route', (req, res) => {
+    try {
+      const b = req.body ?? {};
+      const result = routeScientificMethods({
+        question: typeof b.question === 'string' ? b.question : '',
+        purpose: b.purpose,
+        targetMatrices: Array.isArray(b.targetMatrices) ? b.targetMatrices : undefined,
+        estimand: typeof b.estimand === 'string' ? b.estimand : undefined,
+        designType: b.designType,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro no roteamento metodológico ED12.' });
+    }
+  });
+
+  app.post('/api/methods/execute', (req, res) => {
+    const methodId = typeof req.body?.methodId === 'string' ? req.body.methodId : '';
+    const payload =
+      req.body?.payload && typeof req.body.payload === 'object' ? (req.body.payload as Record<string, unknown>) : {};
+    const result = executeScientificMethod(methodId, payload);
+    if (!result.executed) {
+      res.status(422).json(result);
+      return;
+    }
+    res.json(result);
   });
 
   // 9. Analysis Tasks (Explicit user trigger only! P06: NC05 isolation + NC20 selective planning)
@@ -512,6 +777,12 @@ async function startServer() {
   app.post('/api/tasks', async (req, res) => {
     try {
       const b = req.body ?? {};
+      const seed = parseOptionalStrictSafeInteger(b.seed, 'seed') ?? 20260401;
+      const omega0Only = parseOptionalStrictBoolean(b.omega0Only, 'omega0Only') ?? false;
+      const tryLiveOfficialSource =
+        parseOptionalStrictBoolean(b.tryLiveOfficialSource, 'tryLiveOfficialSource') ?? false;
+      const highThinking = parseOptionalStrictBoolean(b.highThinking, 'highThinking') ?? false;
+      const forceDemoMode = parseOptionalStrictBoolean(b.forceDemoMode, 'forceDemoMode') ?? false;
       const task = await metaMatrixOrchestrator.runAnalysisTask({
         title: typeof b.title === 'string' ? b.title : '',
         question: typeof b.question === 'string' ? b.question : '',
@@ -520,12 +791,12 @@ async function startServer() {
         profileId: typeof b.profileId === 'string' ? b.profileId : 'MIS-12',
         routeId: typeof b.routeId === 'string' ? b.routeId : 'R-E',
         mode: b.mode === 'REAL' || b.mode === 'HÍBRIDO' ? b.mode : 'SINTÉTICO',
-        seed: typeof b.seed === 'number' ? b.seed : 20260401,
-        omega0Only: Boolean(b.omega0Only),
-        tryLiveOfficialSource: Boolean(b.tryLiveOfficialSource),
+        seed,
+        omega0Only,
+        tryLiveOfficialSource,
         model: b.model as AllowedGeminiModel | undefined,
-        highThinking: Boolean(b.highThinking),
-        forceDemoMode: Boolean(b.forceDemoMode),
+        highThinking,
+        forceDemoMode,
         explicitModules: Array.isArray(b.explicitModules) ? b.explicitModules : undefined,
         explicitMatrices: Array.isArray(b.explicitMatrices) ? b.explicitMatrices : undefined,
         realCells: Array.isArray(b.realCells) ? b.realCells : undefined,
@@ -602,6 +873,9 @@ async function startServer() {
       const exported = metaMatrixOrchestrator.exportReport(req.params.id, format);
       res.setHeader('Content-Type', exported.contentType);
       res.setHeader('Content-Disposition', `inline; filename="${exported.fileName}"`);
+      if (format === 'html') {
+        res.setHeader('Content-Security-Policy', REPORT_HTML_CSP);
+      }
       res.send(exported.body);
     } catch (err: unknown) {
       if (err instanceof ExportBlockedError) {
@@ -617,33 +891,159 @@ async function startServer() {
     }
   });
 
-  // 12. Token Budget & Settings
+  // 12. Token Budget & Artifact-Hashed Checkpoints (P14 / NC16, §11 + P16 / NC18 checkpoint export)
   app.get('/api/usage', (_req, res) => {
     res.json(tokenBudgetManager.getState());
   });
 
   app.post('/api/usage/policy', (req, res) => {
-    const b = req.body ?? {};
-    if (typeof b.demoModeActive === 'boolean') {
-      tokenBudgetManager.setDemoMode(b.demoModeActive);
+    try {
+      const b = req.body ?? {};
+      const demoMode = parseOptionalStrictBoolean(b.demoModeActive, 'demoModeActive');
+      if (demoMode !== undefined) {
+        tokenBudgetManager.setDemoMode(demoMode);
+      }
+      const freshnessDays = parseOptionalStrictSafeInteger(b.freshnessMaxAgeDays, 'freshnessMaxAgeDays');
+      if (freshnessDays !== undefined) {
+        if (freshnessDays < 1 || freshnessDays > 365) {
+          throw new Error('freshnessMaxAgeDays deve estar entre 1 e 365.');
+        }
+        freshnessPolicy.maxAgeDays = freshnessDays;
+      }
+      if (b.vendorLimits !== undefined) {
+        if (!b.vendorLimits || typeof b.vendorLimits !== 'object' || Array.isArray(b.vendorLimits)) {
+          throw new Error("COERÇÃO BLOQUEADA (NC18): 'vendorLimits' deve ser objeto válido.");
+        }
+        tokenBudgetManager.setVerifiedVendorLimits(b.vendorLimits);
+      } else if (parseOptionalStrictBoolean(b.clearVendorLimits, 'clearVendorLimits') === true) {
+        tokenBudgetManager.clearVerifiedVendorLimits();
+      }
+      tokenBudgetManager.updatePolicy({
+        model: b.model,
+        Cmax: parseOptionalStrictSafeInteger(b.Cmax, 'Cmax'),
+        Imax: parseOptionalStrictSafeInteger(b.Imax, 'Imax'),
+        Omax: parseOptionalStrictSafeInteger(b.Omax, 'Omax'),
+        Uin: parseOptionalStrictSafeInteger(b.Uin, 'Uin'),
+        Uout: parseOptionalStrictSafeInteger(b.Uout, 'Uout'),
+        reserveR: parseOptionalStrictSafeInteger(b.reserveR, 'reserveR'),
+        overheadH: parseOptionalStrictSafeInteger(b.overheadH, 'overheadH'),
+        rpmLimit: parseOptionalStrictSafeInteger(b.rpmLimit, 'rpmLimit'),
+        tpmLimit: parseOptionalStrictSafeInteger(b.tpmLimit, 'tpmLimit'),
+        rpdLimit: parseOptionalStrictSafeInteger(b.rpdLimit, 'rpdLimit'),
+        maxConcurrent: parseOptionalStrictSafeInteger(b.maxConcurrent, 'maxConcurrent'),
+      });
+      res.json({
+        usage: tokenBudgetManager.getState(),
+        freshnessMaxAgeDays: freshnessPolicy.maxAgeDays,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar política de tokens.' });
     }
-    if (typeof b.freshnessMaxAgeDays === 'number' && b.freshnessMaxAgeDays >= 1 && b.freshnessMaxAgeDays <= 365) {
-      freshnessPolicy.maxAgeDays = Math.floor(b.freshnessMaxAgeDays);
-    }
-    tokenBudgetManager.updatePolicy({
-      model: b.model,
-      Uin: typeof b.Uin === 'number' ? b.Uin : undefined,
-      Uout: typeof b.Uout === 'number' ? b.Uout : undefined,
-      rpmLimit: typeof b.rpmLimit === 'number' ? b.rpmLimit : undefined,
-      tpmLimit: typeof b.tpmLimit === 'number' ? b.tpmLimit : undefined,
-    });
+  });
+
+  app.get('/api/usage/checkpoints', (_req, res) => {
+    const checkpoints = tokenBudgetManager.getCheckpoints();
     res.json({
-      usage: tokenBudgetManager.getState(),
-      freshnessMaxAgeDays: freshnessPolicy.maxAgeDays,
+      total: checkpoints.length,
+      truncated: false,
+      checkpoints,
     });
   });
 
-  // 13. Live Executable Test Suite (MP01–MP22 + SATYA)
+  app.post('/api/usage/checkpoints', (req, res) => {
+    try {
+      const b = req.body ?? {};
+      const taskId = typeof b.taskId === 'string' && b.taskId.trim() ? b.taskId.trim() : 'MANUAL_TASK';
+      const inputText = typeof b.inputText === 'string' ? b.inputText : '';
+      const outputArtifactText = typeof b.outputArtifactText === 'string' ? b.outputArtifactText : null;
+      const checkpoint = tokenBudgetManager.createCheckpoint({
+        taskId,
+        operation: typeof b.operation === 'string' && b.operation.trim() ? b.operation.trim() : 'MANUAL_CHECKPOINT',
+        reason: 'MANUAL_PAUSE',
+        message: typeof b.message === 'string' && b.message.trim() ? b.message.trim() : 'Checkpoint manual com hash SHA-256 de artefatos.',
+        inputText,
+        outputArtifactText,
+        inputTokensObserved: tokenBudgetManager.estimateTokensLocally(inputText),
+        outputTokensRequested: typeof b.outputTokensRequested === 'number' ? b.outputTokensRequested : 0,
+        completedChunks: typeof b.completedChunks === 'number' ? b.completedChunks : 0,
+      });
+      res.json(checkpoint);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao criar checkpoint.' });
+    }
+  });
+
+  app.get('/api/usage/checkpoints/:id/verify', (req, res) => {
+    const report = tokenBudgetManager.verifyCheckpoint(req.params.id);
+    if (!report) {
+      res.status(404).json({ error: `Checkpoint '${req.params.id}' não encontrado.` });
+      return;
+    }
+    res.json(report);
+  });
+
+  app.get('/api/usage/checkpoints/:id/export', (req, res) => {
+    const fmt = typeof req.query.format === 'string' && req.query.format.toLowerCase() === 'markdown'
+      ? 'markdown'
+      : 'json';
+    const exported = tokenBudgetManager.exportCheckpoint(req.params.id, fmt);
+    if (!exported) {
+      res.status(404).json({ error: `Checkpoint '${req.params.id}' não encontrado.` });
+      return;
+    }
+    res.setHeader('Content-Type', exported.contentType);
+    res.setHeader('Content-Disposition', `inline; filename="${exported.fileName}"`);
+    res.setHeader('X-Checkpoint-SHA256', exported.bundle.checkpoint.checkpointSha256);
+    res.setHeader('X-Export-SHA256', exported.bundle.exportSha256);
+    res.send(exported.body);
+  });
+
+  app.post('/api/usage/checkpoints/verify-export', (req, res) => {
+    try {
+      const bundle = req.body?.bundle ?? req.body;
+      const result = tokenBudgetManager.verifyCheckpointExportBundle(bundle);
+      if (result.replayRejected) {
+        res.status(409).json(result);
+        return;
+      }
+      if (!result.valid) {
+        res.status(422).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao verificar exportação de checkpoint.' });
+    }
+  });
+
+  app.post('/api/synthesis/audit', (req, res) => {
+    try {
+      const b = req.body ?? {};
+      const candidateText = typeof b.candidateText === 'string' ? b.candidateText : '';
+      let groundTruth = b.groundTruth;
+      if (!groundTruth && typeof b.taskId === 'string') {
+        const task = metaMatrixOrchestrator.getTask(b.taskId);
+        if (!task) {
+          res.status(404).json({ error: `Tarefa '${b.taskId}' não encontrada para extração de groundTruth.` });
+          return;
+        }
+        groundTruth = buildGroundTruthFromTask(task);
+      }
+      if (!groundTruth || typeof groundTruth !== 'object') {
+        res.status(400).json({ error: 'groundTruth ou taskId válido é obrigatório para auditoria pós-geração NC08.' });
+        return;
+      }
+      const report = auditGeneratedSynthesis(candidateText, groundTruth, {
+        sourceMode: b.sourceMode === 'GEMINI' ? 'GEMINI' : 'DETERMINISTIC_DEMO',
+        rawCandidateTextForHash: candidateText,
+      });
+      res.status(report.passed ? 200 : 422).json(report);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro na auditoria pós-geração NC08.' });
+    }
+  });
+
+  // 13. Live Executable Test Suite (MP01–MP22 + SATYA + RC01–RC40 + Verifiers)
   app.post('/api/tests/run', async (_req, res) => {
     try {
       const suite = await runFullVerificationSuite();
@@ -652,6 +1052,81 @@ async function startServer() {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao executar suíte de testes.' });
     }
   });
+
+  // 14. P19 Cross-System Normative Traceability, ED16 Integrity & Semantic Gap Inventory (read-only GET, explicit POST)
+  app.get('/api/audit/cross', (_req, res) => {
+    const cached = crossAuditEngine.getCachedReport();
+    if (!cached) {
+      res.json({ executed: false, report: null });
+      return;
+    }
+    res.json({ executed: true, report: cached });
+  });
+
+  app.post('/api/audit/cross/run', (_req, res) => {
+    try {
+      const report = crossAuditEngine.runCrossAudit();
+      res.json(report);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao executar auditoria cruzada P19.' });
+    }
+  });
+
+  app.get('/api/audit/cross/export', (req, res) => {
+    const cached = crossAuditEngine.getCachedReport();
+    if (!cached) {
+      res.status(404).json({ error: 'Auditoria cruzada P19 ainda não executada nesta sessão. Execute POST /api/audit/cross/run primeiro.' });
+      return;
+    }
+    const fmtRaw = typeof req.query.format === 'string' ? req.query.format.toLowerCase() : 'markdown';
+    const format = fmtRaw === 'json' ? 'json' : 'markdown';
+    const exported = crossAuditEngine.exportCrossAuditDossier(cached, format);
+    res.setHeader('Content-Type', exported.contentType);
+    res.setHeader('Content-Disposition', `inline; filename="${exported.fileName}"`);
+    res.setHeader('X-Cross-Audit-SHA256', cached.dossierSha256);
+    res.send(exported.body);
+  });
+
+  // 15. P20 Final End-to-End Acceptance & Release-Gate Closure (P00–P20, release_global=false)
+  app.get('/api/audit/closure', (_req, res) => {
+    const cached = acceptanceClosureEngine.getCachedReport();
+    if (!cached) {
+      res.json({ executed: false, report: null });
+      return;
+    }
+    res.json({ executed: true, report: cached });
+  });
+
+  app.post('/api/audit/closure/run', async (_req, res) => {
+    try {
+      const report = await acceptanceClosureEngine.runAcceptanceClosure();
+      res.json(report);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao executar aceitação final P20.' });
+    }
+  });
+
+  app.get('/api/audit/closure/export', (req, res) => {
+    const cached = acceptanceClosureEngine.getCachedReport();
+    if (!cached) {
+      res.status(404).json({ error: 'Aceitação final P20 ainda não executada nesta sessão. Execute POST /api/audit/closure/run primeiro.' });
+      return;
+    }
+    const fmtRaw = typeof req.query.format === 'string' ? req.query.format.toLowerCase() : 'markdown';
+    const format = fmtRaw === 'json' ? 'json' : 'markdown';
+    const exported = acceptanceClosureEngine.exportClosureReport(cached, format);
+    res.setHeader('Content-Type', exported.contentType);
+    res.setHeader('Content-Disposition', `inline; filename="${exported.fileName}"`);
+    res.setHeader('X-Closure-SHA256', cached.closureSha256);
+    res.send(exported.body);
+  });
+
+  return app;
+}
+
+export async function startServer() {
+  const PORT = 3000;
+  const app = createMisusApiApp();
 
   // Vite dev middleware vs static production dist
   if (process.env.NODE_ENV !== 'production') {
@@ -675,4 +1150,13 @@ async function startServer() {
   });
 }
 
-startServer();
+const isEntryPoint =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isEntryPoint && process.env.MISUS_NO_LISTEN !== '1') {
+  startServer();
+}
+
