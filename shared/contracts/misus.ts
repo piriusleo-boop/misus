@@ -644,6 +644,17 @@ export interface MISUSDataCell {
   revocation_reason?: string | null;
   /** Vínculo verificável servidor-emitido de escopo territorial, temporal e semântico (§08.1) */
   scopeBinding?: import('./territorialScope.ts').ScopeBinding;
+  /** Metadados canônicos derivados exclusivamente de RequiredCellSpec para células SINTÉTICAS (nunca forja scopeBinding oficial) */
+  syntheticSpecMeta?: {
+    spec_key: string;
+    territory_id: string;
+    territory_scheme: string;
+    reference_period: string;
+    grain: string;
+    stratum_id: string;
+    measure_definition_version: string;
+    unit_id: string;
+  };
 }
 
 export interface ValidationIssue {
@@ -2880,6 +2891,40 @@ export const ORCHESTRATION_POLICIES = [
   'SYNTHETIC_ISOLATED',
 ] as const;
 export type OrchestrationPolicy = (typeof ORCHESTRATION_POLICIES)[number];
+
+/**
+ * Política e modo operacionais únicos e obrigatórios para toda análise nova (P01 / P02.1):
+ * - Política operacional: AUTO_REAL_FIRST (real oficial prioritário + complemento sintético admissível por chave)
+ * - Modo efetivo de execução: HÍBRIDO (distinto de data_nature / effective_data_nature)
+ */
+export const MISUS_ANALYSIS_POLICY: OrchestrationPolicy = 'AUTO_REAL_FIRST';
+export const MISUS_ANALYSIS_MODE: ExecutionMode = 'HÍBRIDO';
+export const MISUS_ANALYSIS_POLICY_VERSION = 'MISUS-HYBRID-MANDATORY-1.0';
+
+export function normalizeAnalysisPolicy(value: unknown): OrchestrationPolicy {
+  if (
+    value === undefined ||
+    value === 'STRICT_REAL' ||
+    value === 'AUTO_REAL_FIRST' ||
+    value === 'HYBRID_AUTHORIZED' ||
+    value === 'SYNTHETIC_ISOLATED'
+  ) {
+    return MISUS_ANALYSIS_POLICY;
+  }
+  throw new Error('A política de informações indicada não é reconhecida.');
+}
+
+export function normalizeAnalysisMode(value: unknown): ExecutionMode {
+  if (
+    value === undefined ||
+    value === 'REAL' ||
+    value === 'HÍBRIDO' ||
+    value === 'SINTÉTICO'
+  ) {
+    return MISUS_ANALYSIS_MODE;
+  }
+  throw new Error('O modo de análise indicado não é reconhecido.');
+}
 
 export const TERRITORY_TYPES = [
   'BRASIL',

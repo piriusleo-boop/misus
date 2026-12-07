@@ -20,6 +20,7 @@
 import crypto from 'node:crypto';
 import type {
   CoverageBreakdown,
+  DataAccessMode,
   DataNature,
   KeyResolutionEntry,
   MISUSDataCell,
@@ -27,10 +28,16 @@ import type {
   OrchestrationPolicy,
   PeriodNormalization,
   RequiredCellSpec,
+  SourceAccessLevel,
+  SyncDatasetOutcome,
   Territory,
   VariableDataKind,
 } from '../../shared/contracts/misus.ts';
-import { getOriginDisplayLabel, MANDATORY_SUS_DISCLAIMER } from '../../shared/contracts/misus.ts';
+import {
+  getOriginDisplayLabel,
+  MANDATORY_SUS_DISCLAIMER,
+  MISUS_ANALYSIS_POLICY,
+} from '../../shared/contracts/misus.ts';
 import type {
   ReceiptVerifier,
   ScopeBinding,
@@ -786,6 +793,10 @@ export function synthesizeCellForSpec(params: {
   seed: number;
   realPopulationContext?: number | null;
   reasonNotReal: string;
+  dataAccess?: DataAccessMode;
+  realAttempted?: boolean;
+  realAccessStatus?: SourceAccessLevel;
+  realSourceAttempted?: string;
 }): MISUSDataCell | null {
   if (!params.spec.synthesizable || NON_SYNTHESIZABLE_MATRICES.has(params.spec.matrix_id)) {
     return null;
@@ -794,10 +805,11 @@ export function synthesizeCellForSpec(params: {
   const u1 = deterministicUnit(params.seed, `${params.spec.spec_key}:1`);
   const u2 = deterministicUnit(params.seed, `${params.spec.spec_key}:2`);
   const u3 = deterministicUnit(params.seed, `${params.spec.spec_key}:3`);
-  const popScale =
-    params.realPopulationContext && params.realPopulationContext > 0
-      ? params.realPopulationContext
-      : 500_000;
+  const hasRealPop = Boolean(params.realPopulationContext && params.realPopulationContext > 0);
+  const popScale = hasRealPop ? params.realPopulationContext! : 500_000;
+  const popPremiseLabel = hasRealPop
+    ? `porte populacional oficial de referência (${popScale} hab.)`
+    : 'premissa hipotética de simulação (500.000 hab., não representa população oficial do território)';
 
   let value: number;
   let methodNote: string;
@@ -934,13 +946,43 @@ export function synthesizeCellForSpec(params: {
   }
 
   const now = new Date().toISOString();
-  const cellId = `SYN-${params.spec.matrix_id}-${params.spec.variable_id}-${params.spec.territory_code}-${params.spec.reference_period}-${params.seed}`;
+  const methodVersion = 'MISUS-SYN-CONTEXT-2.0';
+  const logicalKeyHash = sha256Canonical({
+    spec_key: params.spec.spec_key,
+    matrix_id: params.spec.matrix_id,
+    variable_id: params.spec.variable_id,
+    territory_id: params.spec.territory_id,
+    territory_scheme: params.spec.territory_scheme,
+    territory_code: params.spec.territory_code,
+    reference_period: params.spec.reference_period,
+    stratum_id: params.spec.stratum_id,
+    unit_id: params.spec.unit_id,
+    grain: params.spec.grain,
+    measure_definition_version: params.spec.measure_definition_version,
+  });
   const specHash = sha256Canonical({
     spec_key: params.spec.spec_key,
     seed: params.seed,
     variable_kind: params.spec.variable_kind,
     popScale,
+    popScaleSource: hasRealPop ? 'REAL_POP_CONTEXT' : 'SIMULATION_PREMISE_500K',
+    measure_definition_version: params.spec.measure_definition_version,
+    method_version: methodVersion,
   });
+  const cellId = `SYN-${params.spec.matrix_id}-${params.spec.variable_id}-${logicalKeyHash.slice(0, 10)}-${specHash.slice(0, 8)}`;
+
+  const effectiveRealAttempted =
+    params.realAttempted ?? (params.dataAccess === 'AUTHORIZED_REFRESH');
+  const effectiveRealAccessStatus: SourceAccessLevel =
+    params.realAccessStatus ??
+    (params.dataAccess === 'LOCAL_SNAPSHOT' || !effectiveRealAttempted ? 'INDIRECT' : 'ACCESS_FAILED');
+  const effectiveRealSourceAttempted =
+    params.realSourceAttempted ??
+    (params.dataAccess === 'LOCAL_SNAPSHOT'
+      ? 'Base local verificada (nenhuma consulta externa realizada)'
+      : !effectiveRealAttempted
+        ? 'Nenhuma consulta externa realizada para esta chave'
+        : params.spec.dataset_priority.join(', ') || 'Sem API pública aberta cadastrada para esta variável');
 
   return {
     cell_id: cellId,
@@ -967,10 +1009,20 @@ export function synthesizeCellForSpec(params: {
     value_defined_mask: 1,
     admissibility_mask: 1,
     missing_reason: null,
+    syntheticSpecMeta: {
+      spec_key: params.spec.spec_key,
+      territory_id: params.spec.territory_id,
+      territory_scheme: params.spec.territory_scheme,
+      reference_period: params.spec.reference_period,
+      grain: params.spec.grain,
+      stratum_id: params.spec.stratum_id,
+      measure_definition_version: params.spec.measure_definition_version,
+      unit_id: params.spec.unit_id,
+    },
     satya_axes: {
       epistemic_state: 'ESTIMADO',
       operational_status: 'PROCESSADO',
-      source_access: 'INACESSÍVEL',
+      source_access: effectiveRealAttempted ? 'INACESSÍVEL' : 'NÃO_ACESSADA',
       origin: 'INFORMAÇÃO_INFERIDA_PELO_SISTEMA',
       semantics: 'SEMANTICAMENTE_VALIDADO',
       consistency: 'CONSISTENTE',
@@ -980,30 +1032,31 @@ export function synthesizeCellForSpec(params: {
       origin: 'SINTÉTICO',
       originLabel: getOriginDisplayLabel('SINTÉTICO'),
       whyNotReal: params.reasonNotReal,
-      realSourceAttempted: params.spec.dataset_priority.join(', ') || 'Sem API pública aberta cadastrada para esta variável',
-      realAccessStatus: 'ACCESS_FAILED',
+      realSourceAttempted: effectiveRealSourceAttempted,
+      realAccessStatus: effectiveRealAccessStatus,
       realAccessTimestamp: now,
-      generationOrImputationMethod: `Fallback sintético contextualizado (${params.spec.variable_kind}) — ${methodNote}`,
+      generationOrImputationMethod: `Simulação paramétrica determinística (${params.spec.variable_kind}) — ${methodNote}`,
       methodReference: 'MISUS-AUTO-DATA-1.0 §09 / UNECE-ONS Synthetic Protocol (reprodutível por SHA-256 + seed)',
-      parametersAndSeed: `seed=${params.seed}; spec_key=${params.spec.spec_key}; pop_context=${popScale}`,
-      modelAssumptions: 'Simulação controlada sem microdados individuais reais; risco de revelação de atributo/identidade exige avaliação formal caso recalibrada sobre microdados reais.',
+      parametersAndSeed: `seed=${params.seed}; spec_key=${params.spec.spec_key}; grain=${params.spec.grain}; stratum=${params.spec.stratum_id}; def_ver=${params.spec.measure_definition_version}; pop_context=${popScale} (${hasRealPop ? 'oficial' : 'premissa_simulacao'})`,
+      modelAssumptions: `Simulação paramétrica determinística sem microdados individuais reais (${popPremiseLabel}); faixas paramétricas declaradas não constituem intervalo de confiança empírico nem efeito causal.`,
       missingnessMechanism: 'UNASSESSED',
-      uncertaintyAndInterval: `[${low}, ${high}] ${params.spec.unit_id}`,
+      uncertaintyAndInterval: `Faixa paramétrica [${low}, ${high}] ${params.spec.unit_id} (não é IC empírico)`,
       imputationRatioPct: 0,
       syntheticRatioPct: 100,
-      sensitivitySummary: `Faixa de sensibilidade paramétrica declarada: [${low}, ${high}] ${params.spec.unit_id}.`,
+      sensitivitySummary: `Faixa paramétrica declarada: [${low}, ${high}] ${params.spec.unit_id} (sem calibração empírica territorial).`,
       epistemicState: 'ESTIMADO',
       operationalStatus: 'PASS',
-      versionAndTimestamp: `MISUS-SYN-CONTEXT-2.0 @ ${now}`,
+      versionAndTimestamp: `${methodVersion} @ ${now}`,
       lineagePath: [
         'REQUIRED_CELL_SPEC',
         params.spec.spec_key,
+        `LOGICAL_KEY_HASH_${logicalKeyHash.slice(0, 12)}`,
         'KEY_LEVEL_GAP_G_SYNTH',
         `SYN_CONTEXT_${params.spec.variable_kind}`,
       ],
       allowedUses: [
-        'Preenchimento explícito de lacuna admissível sob política HÍBRIDA/AUTOMÁTICA',
-        'Teste estrutural, análise de sensibilidade e demonstração metodológica',
+        'Preenchimento explícito de lacuna admissível sob política híbrida automática (AUTO_REAL_FIRST)',
+        'Teste estrutural, análise de sensibilidade e exploração metodológica',
       ],
       prohibitedUses: [
         'Apresentação como dado oficial observado do SUS',
@@ -1045,6 +1098,8 @@ export function resolveRequiredCellsByKey(params: {
   seed: number;
   catalogVersion?: string;
   receiptVerifier?: ReceiptVerifier;
+  dataAccess?: DataAccessMode;
+  syncOutcomes?: SyncDatasetOutcome[];
 }): {
   resolvedCells: MISUSDataCell[];
   realCells: MISUSDataCell[];
@@ -1101,20 +1156,23 @@ export function resolveRequiredCellsByKey(params: {
     }
   }
 
-  // Index prior synthetic cells strictly by full logical key (or matching territory/period/stratum/unit)
+  // Index prior synthetic cells strictly by full logical key (P03.2: never collapse distinct strata/definitions/grains)
   const priorSynthByLogicalKey = new Map<string, MISUSDataCell>();
   for (const spec of params.specs) {
     const k = logicalKey(specToScopeKey(spec));
-    const matchPrior = (params.priorSyntheticCells ?? []).find(
-      (c) =>
-        c.data_nature === 'SINTÉTICO' &&
-        c.matrix_id === spec.matrix_id &&
-        c.variable_id === spec.variable_id &&
-        c.entity_id === spec.territory_id &&
-        c.period === spec.reference_period &&
-        c.stratum === spec.stratum_id &&
-        c.unit === spec.unit_id,
-    );
+    const matchPrior = (params.priorSyntheticCells ?? []).find((c) => {
+      if (c.data_nature !== 'SINTÉTICO' || c.revoked) return false;
+      if (c.syntheticSpecMeta) {
+        return (
+          c.syntheticSpecMeta.spec_key === k &&
+          c.syntheticSpecMeta.measure_definition_version === spec.measure_definition_version &&
+          c.syntheticSpecMeta.stratum_id === spec.stratum_id &&
+          c.syntheticSpecMeta.grain === spec.grain
+        );
+      }
+      // Legacy synthetic cells can only match if they explicitly preserved the full canonical spec_key in lineage_ids
+      return Array.isArray(c.lineage_ids) && c.lineage_ids.includes(k);
+    });
     if (matchPrior) {
       priorSynthByLogicalKey.set(k, matchPrior);
     }
@@ -1218,12 +1276,32 @@ export function resolveRequiredCellsByKey(params: {
         ? popCellForPartition.value
         : null;
 
+    const attemptedExternalForSpec =
+      params.dataAccess === 'AUTHORIZED_REFRESH' &&
+      spec.dataset_priority.length > 0 &&
+      (!params.syncOutcomes ||
+        params.syncOutcomes.some((o) => spec.dataset_priority.includes(o.dataset_id)));
+
+    const specAccessStatus: SourceAccessLevel =
+      params.dataAccess === 'LOCAL_SNAPSHOT' || !attemptedExternalForSpec ? 'INDIRECT' : 'ACCESS_FAILED';
+
+    const specSourceAttempted =
+      params.dataAccess === 'LOCAL_SNAPSHOT'
+        ? 'Base local verificada (nenhuma consulta externa realizada)'
+        : attemptedExternalForSpec
+          ? spec.dataset_priority.join(', ')
+          : spec.dataset_priority.length > 0
+            ? `Fontes catalogadas não consultadas nesta execução (${spec.dataset_priority.join(', ')})`
+            : 'Sem API pública aberta cadastrada para esta variável';
+
     const reasonNotReal =
       params.orchestrationPolicy === 'SYNTHETIC_ISOLATED'
-        ? 'Execução em modo SINTÉTICO isolado solicitado explicitamente pelo usuário (sem acesso externo).'
-        : spec.dataset_priority.length > 0
-          ? `Lacuna real na chave ${specKey} após verificação das fontes prioritárias (${spec.dataset_priority.join(', ')})${scopeRejectionNote}; fallback sintético admissível aplicado exclusivamente à lacuna.`
-          : `Sem API pública aberta cadastrada para ${spec.variable_id}${scopeRejectionNote}; fallback sintético admissível aplicado exclusivamente à lacuna.`;
+        ? 'Execução em modo SINTÉTICO isolado solicitado em verificação controlada (sem acesso externo).'
+        : params.dataAccess === 'LOCAL_SNAPSHOT'
+          ? `Informação oficial ausente na base local verificada para ${specKey}${scopeRejectionNote}; nenhuma consulta externa foi realizada e o complemento simulado admissível foi aplicado apenas à lacuna.`
+          : attemptedExternalForSpec
+            ? `Lacuna real na chave ${specKey} após consulta autorizada às fontes prioritárias (${spec.dataset_priority.join(', ')})${scopeRejectionNote}; complemento simulado admissível aplicado exclusivamente à lacuna.`
+            : `Sem API pública aberta consultada para ${spec.variable_id}${scopeRejectionNote}; complemento simulado admissível aplicado exclusivamente à lacuna.`;
 
     const synthCell = synthesizeCellForSpec({
       spec,
@@ -1231,6 +1309,10 @@ export function resolveRequiredCellsByKey(params: {
       seed: params.seed,
       realPopulationContext: realPopContext,
       reasonNotReal,
+      dataAccess: params.dataAccess,
+      realAttempted: attemptedExternalForSpec,
+      realAccessStatus: specAccessStatus,
+      realSourceAttempted: specSourceAttempted,
     });
 
     if (!synthCell) {
@@ -1309,4 +1391,24 @@ export function resolveRequiredCellsByKey(params: {
       entries,
     },
   };
+}
+
+/**
+ * Operational facade enforcing the mandatory hybrid policy (AUTO_REAL_FIRST) for all new analyses (P01 / P02.2).
+ */
+export function resolveRequiredCellsByKeyOperational(params: {
+  specs: RequiredCellSpec[];
+  period: PeriodNormalization;
+  realCellsPool: MISUSDataCell[];
+  priorSyntheticCells?: MISUSDataCell[];
+  seed: number;
+  catalogVersion?: string;
+  receiptVerifier?: ReceiptVerifier;
+  dataAccess?: DataAccessMode;
+  syncOutcomes?: SyncDatasetOutcome[];
+}) {
+  return resolveRequiredCellsByKey({
+    ...params,
+    orchestrationPolicy: MISUS_ANALYSIS_POLICY,
+  });
 }

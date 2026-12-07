@@ -72,7 +72,14 @@ import {
   syntheticDataEngine,
 } from '../data/MISUSDataEngine.ts';
 import { officialDatasetConnectors } from '../data/OfficialDatasetConnectors.ts';
-import { normalizePeriodInterval } from '../data/RequirementPlanner.ts';
+import {
+  compileRequiredCellSpecs,
+  NON_SYNTHESIZABLE_MATRICES,
+  normalizePeriodInterval,
+  resolveRequiredCellsByKeyOperational,
+  serverScopeReceiptVerifier,
+} from '../data/RequirementPlanner.ts';
+import { buildValidatedSyntheticRunForCells } from '../data/SyntheticDataProtocol.ts';
 import { territoryCatalog } from '../data/TerritoryCatalogEngine.ts';
 import { sha256Canonical } from '../data/TransformationEngine.ts';
 import { computeOECDComposite } from '../indicators/OECDCompositeEngine.ts';
@@ -122,6 +129,33 @@ export class ExportBlockedError extends Error {
     this.taskId = taskId;
     this.revocationState = revocationState;
   }
+}
+
+const verifyCellScopeReceipt = (cell: MISUSDataCell): boolean =>
+  Boolean(cell.scopeBinding && serverScopeReceiptVerifier(cell.scopeBinding, cell));
+
+function buildCauseOrientedRecommendedAction(blockReason: string | null | undefined): string | null {
+  if (!blockReason) return null;
+  const lower = blockReason.toLowerCase();
+  if (/unidade|moeda|ano-base|intensiv|heterog[eê]ne/i.test(lower)) {
+    return 'Selecione medidas com unidade e conceito comparáveis para este cálculo.';
+  }
+  if (/denominador|divis[aã]o por zero/i.test(lower)) {
+    return 'Confira se a base numérica do denominador está disponível e diferente de zero no recorte escolhido.';
+  }
+  if (/contrato|n[aã]o execut[aá]vel|vizinhan[cç]a/i.test(lower)) {
+    return 'Não existe uma regra validada para relacionar diretamente estas dimensões; consulte os resultados individuais de cada dimensão.';
+  }
+  if (/metadado|escopo|scopebinding|territ[oó]rio|per[ií]odo|gr[aã]o|universo/i.test(lower)) {
+    return 'Confira a identidade territorial, o período e o nível de detalhe das informações incluídas no recorte.';
+  }
+  if (/revogad|f23/i.test(lower)) {
+    return 'Uma informação utilizada foi substituída ou invalidada; consulte a versão válida ou solicite uma nova análise.';
+  }
+  if (/n[aã]o sintetiz[aá]vel|sem modelo/i.test(lower)) {
+    return 'Consulte as informações documentais disponíveis e a lacuna indicada; este item depende de registro verificável e não admite simulação.';
+  }
+  return 'Consulte uma fonte oficial autorizada para este recorte ou selecione um indicador com informações disponíveis ou método de simulação admissível.';
 }
 
 export class MetaMatrixOrchestrator {
@@ -635,10 +669,14 @@ export class MetaMatrixOrchestrator {
       });
     }
 
-    // Generate synthetic cells ONLY in SINTÉTICO or HÍBRIDO mode (NEVER in REAL mode!)
+    // Generate synthetic cells ONLY for admissible key-level gaps (NEVER in private REAL mode, NEVER by whole-matrix skip!)
     let syntheticCells: MISUSDataCell[] = [];
     let syntheticRun: SyntheticRun | undefined;
     let syntheticFallbackBlocked = false;
+    let resolvedCoverageBreakdown = params.coverageBreakdown;
+    let resolvedRequiredCellSpecs = params.requiredCellSpecs;
+    let resolvedTerritoryObj = params.territoryRef;
+    let resolvedPeriodObj = params.resolvedPeriod;
 
     if (params.mode === 'REAL') {
       if (realCells.length === 0 || executionPlan.blockedModuleIds.length > 0) {
@@ -647,32 +685,122 @@ export class MetaMatrixOrchestrator {
     } else if (Array.isArray(params.preResolvedSyntheticCells)) {
       // Key-level resolved synthetic cells provided by AutoDataOrchestrator (never overwriting real keys)
       syntheticCells = params.preResolvedSyntheticCells.filter((c) => c.data_nature === 'SINTÉTICO');
-    } else {
-      // Legacy caller fallback: scope synthetic generation strictly to matrices not already covered by realCells
-      const realCoveredMatrices = new Set(realCells.map((c) => c.matrix_id));
-      const matricesNeedingSynthetic =
-        params.mode === 'SINTÉTICO'
-          ? targetMatrices
-          : targetMatrices.filter((m) => !realCoveredMatrices.has(m));
+    } else if (params.mode === 'HÍBRIDO') {
+      // Unified key-level pipeline (P03): resolve territory + period + key-level RequiredCellSpec[]
+      if (!resolvedTerritoryObj && params.territory?.trim()) {
+        try {
+          resolvedTerritoryObj = territoryCatalog.requireTerritory(undefined, params.territory);
+        } catch {
+          resolvedTerritoryObj = undefined;
+        }
+      }
+      if (!resolvedPeriodObj && params.period?.trim()) {
+        try {
+          resolvedPeriodObj = normalizePeriodInterval(params.period);
+        } catch {
+          resolvedPeriodObj = undefined;
+        }
+      }
 
-      if (matricesNeedingSynthetic.length > 0) {
+      if (resolvedTerritoryObj && resolvedPeriodObj) {
+        const localVerifiedReal = (misusDataStore.getAllByLayer().ANALYSIS_READY ?? []).filter(
+          (c) =>
+            c.data_nature === 'REAL' &&
+            !c.revoked &&
+            (c.scopeBinding
+              ? c.scopeBinding.territoryId === resolvedTerritoryObj!.territory_id &&
+                c.scopeBinding.period === resolvedPeriodObj!.canonical_period
+              : c.territory === resolvedTerritoryObj!.name && c.period === resolvedPeriodObj!.canonical_period),
+        );
+        const existingRealIds = new Set(realCells.map((c) => c.cell_id));
+        const combinedRealPool: MISUSDataCell[] = [
+          ...realCells,
+          ...localVerifiedReal.filter((c) => !existingRealIds.has(c.cell_id)),
+        ];
+
+        const specs = compileRequiredCellSpecs({
+          targetMatrices: targetMatrices as MatrixId[],
+          territory: resolvedTerritoryObj,
+          period: resolvedPeriodObj,
+        });
+        const effectiveDataAccess: DataAccessMode =
+          params.dataAccess ?? (params.tryLiveOfficialSource ? 'AUTHORIZED_REFRESH' : 'LOCAL_SNAPSHOT');
+        const keyResolution = resolveRequiredCellsByKeyOperational({
+          specs,
+          period: resolvedPeriodObj,
+          realCellsPool: combinedRealPool,
+          seed,
+          dataAccess: effectiveDataAccess,
+        });
+
+        for (const matched of keyResolution.realCells) {
+          if (!existingRealIds.has(matched.cell_id)) {
+            realCells.push(matched);
+            existingRealIds.add(matched.cell_id);
+          }
+        }
+        const suppliedRealMatrixVarKeys = new Set(
+          realCells.map((c) => `${c.matrix_id}::${c.variable_id}`),
+        );
+        syntheticCells = keyResolution.syntheticCells.filter(
+          (s) => !suppliedRealMatrixVarKeys.has(`${s.matrix_id}::${s.variable_id}`),
+        );
+        resolvedCoverageBreakdown = keyResolution.coverageBreakdown;
+        resolvedRequiredCellSpecs = specs;
+      } else {
+        // Non-catalog label fallback (e.g. adversarial/test labels): preserve key-level non-overwrite and block non-synthesizable matrices
+        const synthesizableMatrices = (targetMatrices as MatrixId[]).filter((m) => !NON_SYNTHESIZABLE_MATRICES.has(m));
+        if (synthesizableMatrices.length > 0) {
+          const synResult = syntheticDataEngine.generateSyntheticCells({
+            territory: params.territory,
+            period: params.period,
+            seed,
+            method: 'PARAMETRIC_MONTE_CARLO',
+            whyNotReal:
+              params.hybridAuthorizationReason ||
+              'Modo híbrido automático: informações oficiais priorizadas; informações simuladas complementam somente as lacunas admissíveis.',
+            realSourceAttempted: accessRecords[0]?.sourceName ?? 'Base local verificada (nenhuma consulta externa realizada)',
+            realAccessStatus: accessRecords[0]?.accessLevel ?? 'INDIRECT',
+            targetMatrices: synthesizableMatrices,
+          });
+          const realMatrixVarKeys = new Set(realCells.map((c) => `${c.matrix_id}::${c.variable_id}`));
+          syntheticCells = synResult.cells.filter(
+            (s) => !realMatrixVarKeys.has(`${s.matrix_id}::${s.variable_id}`),
+          );
+          syntheticRun = synResult.run;
+        }
+      }
+    } else {
+      // Private/engine-level isolated SINTÉTICO test path (never reachable via operational HTTP routes)
+      if (targetMatrices.length > 0) {
         const synResult = syntheticDataEngine.generateSyntheticCells({
           territory: params.territory,
           period: params.period,
           seed,
           method: 'PARAMETRIC_MONTE_CARLO',
-          whyNotReal:
-            params.mode === 'SINTÉTICO'
-              ? 'Modo SINTÉTICO selecionado expressamente pelo usuário para simulação controlada.'
-              : params.hybridAuthorizationReason ||
-                'Modo HÍBRIDO explicitamente autorizado pelo usuário para complementar matrizes sem microdados primários do SUS.',
-          realSourceAttempted: accessRecords[0]?.sourceName ?? 'Execução Local sem Consulta Externa Automática',
+          whyNotReal: 'Modo SINTÉTICO isolado executado em verificação controlada de isolamento.',
+          realSourceAttempted: accessRecords[0]?.sourceName ?? 'Base local verificada (nenhuma consulta externa realizada)',
           realAccessStatus: accessRecords[0]?.accessLevel ?? 'INDIRECT',
-          targetMatrices: matricesNeedingSynthetic,
+          targetMatrices,
         });
         syntheticCells = synResult.cells;
         syntheticRun = synResult.run;
       }
+    }
+
+    if (syntheticCells.length > 0 && !syntheticRun) {
+      syntheticRun = buildValidatedSyntheticRunForCells({
+        territory: params.territory,
+        period: params.period,
+        seed,
+        cells: syntheticCells,
+        whyNotReal:
+          params.hybridAuthorizationReason ||
+          'Modo híbrido automático: informações oficiais priorizadas; informações simuladas complementam somente as lacunas admissíveis.',
+        realSourceAttempted:
+          accessRecords[0]?.sourceName ?? 'Base local verificada (nenhuma consulta externa realizada)',
+        realAccessStatus: accessRecords[0]?.accessLevel ?? 'INDIRECT',
+      });
     }
 
     const allCells: MISUSDataCell[] = [...realCells, ...syntheticCells];
@@ -1126,16 +1254,19 @@ export class MetaMatrixOrchestrator {
     const directedRelations: DirectedRelationExecutionRecord[] = [];
     const relationships: TaskRelationshipSummary[] = [];
 
+    const selectedMatrixSet = new Set<MatrixId>(validTargetMatrices);
     for (const [fromM, toM] of pairsToEvaluate) {
       const resolved = resolveMetamatrixCell(fromM, toM);
       const fromCells = allCells.filter((c) => c.matrix_id === fromM);
       const toCells = allCells.filter((c) => c.matrix_id === toM);
+      const inSelectedScope = selectedMatrixSet.has(fromM) && selectedMatrixSet.has(toM);
       const crossing = executeDirectedCrossing({
         fromMatrix: fromM,
         toMatrix: toM,
         leftCells: fromCells,
         rightCells: toCells,
-        strictFactualMode: params.mode === 'REAL',
+        strictFactualMode: true,
+        verifyScopeReceipt: verifyCellScopeReceipt,
         bridgeWeights: params.selection?.bridgeWeights,
         allowPeriodBridge: params.selection?.allowPeriodBridge,
         allowTerritoryBridge: params.selection?.allowTerritoryBridge,
@@ -1157,14 +1288,16 @@ export class MetaMatrixOrchestrator {
 
       const summaryText =
         executionStatus === 'COMPATIBLE'
-          ? `Compat_r(${fromM}→${toM}) = 1 (${resolved.gridCell.contractId ?? resolved.gridCell.operatorType}, J_r=${crossing.compatR.compatibleJoinPairsJr} par(es) compatíveis).`
+          ? `Relação compatível entre ${fromM} e ${toM} (${resolved.gridCell.contractId ?? resolved.gridCell.operatorType}, ${crossing.compatR.compatibleJoinPairsJr} par(es) compatíveis).`
           : executionStatus === 'INSUFFICIENT_DATA'
-            ? `A relação ${fromM}→${toM} (${resolved.gridCell.contractId ?? resolved.gridCell.status}) aguarda dados resolvidos em ambas as pontas.`
+            ? !inSelectedScope
+              ? `Dimensão não selecionada no recorte atual (${fromM}→${toM}): não avaliada nesta análise.`
+              : `Sem informação suficiente em ambas as dimensões (${fromM}→${toM}) para calcular esta relação no recorte escolhido.`
             : executionStatus === 'BLOCKED_CANDIDATE'
-              ? `Vizinhança candidata ${fromM}→${toM} sem contrato dirigido instanciado (§10.3); cruzamento automático bloqueado.`
+              ? `Não existe contrato validado para relacionar diretamente ${fromM}→${toM} (vizinhança apenas catalogada).`
               : executionStatus === 'FORBIDDEN_UNCONTRACTED'
-                ? `Par ${fromM}→${toM} sem contrato dirigido em K; cruzamento direto proibido.`
-                : `Compat_r(${fromM}→${toM}) = 0: ${crossing.blockers.join(' | ')}`;
+                ? `Não existe uma regra validada para relacionar diretamente ${fromM}→${toM}.`
+                : `Relação não comparável entre ${fromM} e ${toM}: ${crossing.blockers.join(' | ')}`;
 
       const relRecord: DirectedRelationExecutionRecord = {
         from: fromM,
@@ -1204,7 +1337,7 @@ export class MetaMatrixOrchestrator {
       }
     }
 
-    // Evaluate all 5 simultaneous hyperedges H1–H5
+    // Evaluate all 5 simultaneous hyperedges H1–H5 using the exact same canonical relational key derivation & scope verifier
     const hyperedgeIdsToEval = Array.from(
       new Set<HyperedgeId>([
         ...(params.selection?.hyperedgeIds ?? []),
@@ -1220,17 +1353,18 @@ export class MetaMatrixOrchestrator {
           const keys = Array.from(
             new Set(
               mCells
-                .map((c) => extractRelationalKeyFromCell(c, params.mode === 'REAL'))
+                .map((c) => extractRelationalKeyFromCell(c, true, verifyCellScopeReceipt))
                 .filter(Boolean),
             ),
           );
           inputsByMatrix[mId] = {
             keys,
             cells: mCells,
-            period: mCells[0]?.scopeBinding?.period ?? mCells[0]?.period,
-            territory: mCells[0]?.scopeBinding?.territoryId ?? mCells[0]?.territory,
+            period: mCells[0]?.scopeBinding?.period ?? mCells[0]?.syntheticSpecMeta?.reference_period ?? mCells[0]?.period,
+            territory:
+              mCells[0]?.scopeBinding?.territoryId ?? mCells[0]?.syntheticSpecMeta?.territory_id ?? mCells[0]?.territory,
             unit: mCells[0]?.unit,
-            universe: mCells[0]?.scopeBinding?.grain ?? mCells[0]?.stratum,
+            universe: mCells[0]?.scopeBinding?.grain ?? mCells[0]?.syntheticSpecMeta?.grain,
           };
         }
       }
@@ -1238,6 +1372,8 @@ export class MetaMatrixOrchestrator {
         hyperedgeId: hid,
         inputsByMatrix,
         bridgeWeights: params.selection?.bridgeWeights,
+        strictFactualMode: true,
+        verifyScopeReceipt: verifyCellScopeReceipt,
       });
     });
 
@@ -1491,10 +1627,10 @@ export class MetaMatrixOrchestrator {
       completedAt: new Date().toISOString(),
       status: satyaReport.overallStatus,
       satyaOperationalStatus: satyaReport.satyaOperationalStatus,
-      territoryRef: params.territoryRef,
-      resolvedPeriod: params.resolvedPeriod,
-      coverageBreakdown: params.coverageBreakdown,
-      requiredCellSpecs: params.requiredCellSpecs,
+      territoryRef: resolvedTerritoryObj,
+      resolvedPeriod: resolvedPeriodObj,
+      coverageBreakdown: resolvedCoverageBreakdown,
+      requiredCellSpecs: resolvedRequiredCellSpecs,
       engineBindings: params.engineBindings,
       syncReport: params.syncReport,
       geminiDiscovery: params.geminiDiscovery,
@@ -1702,7 +1838,8 @@ export class MetaMatrixOrchestrator {
           toMatrix: rel.to,
           leftCells: fromCells,
           rightCells: toCells,
-          strictFactualMode: task.mode === 'REAL',
+          strictFactualMode: true,
+          verifyScopeReceipt: verifyCellScopeReceipt,
           bridgeWeights: task.selection?.bridgeWeights,
           allowPeriodBridge: task.selection?.allowPeriodBridge,
           allowTerritoryBridge: task.selection?.allowTerritoryBridge,
@@ -2722,7 +2859,7 @@ export class MetaMatrixOrchestrator {
               rowKey: rk,
               colKey: v.id,
               value: null,
-              formattedValue: 'Sem dado (Q_BLOCK)',
+              formattedValue: 'Sem dado disponível',
               unit: v.unit,
               dataNature: task.dataNature,
               epistemicState: 'INSUFICIENTE',
@@ -2860,9 +2997,7 @@ export class MetaMatrixOrchestrator {
             missingOrBlockReason: opRes.blockReason,
             qualityGatesPassed: opRes.status === 'PASS' ? ['UNIT_HOMOGENEITY', 'DOMAIN_DEFINED'] : [],
             blockers: opRes.blockReason ? [opRes.blockReason] : [],
-            recommendedAction: opRes.blockReason
-              ? 'Verifique a homogeneidade dimensional e a presença de células válidas para esta operação.'
-              : null,
+            recommendedAction: buildCauseOrientedRecommendedAction(opRes.blockReason),
             recommendedDatasetIds: [],
           },
           revocationAndDependencies: {
@@ -3433,7 +3568,8 @@ export class MetaMatrixOrchestrator {
           toMatrix: toM,
           leftCells: fromCells,
           rightCells: toCells,
-          strictFactualMode: task.mode === 'REAL',
+          strictFactualMode: true,
+          verifyScopeReceipt: verifyCellScopeReceipt,
           bridgeWeights: task.selection?.bridgeWeights,
           allowPeriodBridge: task.selection?.allowPeriodBridge,
           allowTerritoryBridge: task.selection?.allowTerritoryBridge,

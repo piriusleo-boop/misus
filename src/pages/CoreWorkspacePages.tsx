@@ -23,11 +23,10 @@ import type {
   AnalysisTaskRecord,
   CorpusReadReport,
   DataLayer,
-  ExecutionMode,
   MISUSDataCell,
   RuleEntry,
 } from '../../shared/contracts/misus.ts';
-import { DATA_LAYERS } from '../../shared/contracts/misus.ts';
+import { DATA_LAYERS, MISUS_ANALYSIS_MODE } from '../../shared/contracts/misus.ts';
 import {
   AXIOMS_AX,
   CANDIDATE_SUS_SOURCES,
@@ -40,6 +39,7 @@ import { ContextualGuide, HonestEmptyState, InstitutionalBarChart } from '../com
 import { FormulaExplainer } from '../components/FormulaExplainer.tsx';
 import { ProvenanceTooltip } from '../components/ProvenanceTooltip.tsx';
 import { misusApi, type HealthResponse } from '../lib/api.ts';
+import { MANDATORY_HYBRID_POLICY_LABEL } from '../lib/naturalLanguage.ts';
 
 export type NavSectionId =
   | 'inicio'
@@ -78,7 +78,7 @@ export const InicioPage: React.FC<{
         purpose="Apresenta o estado atual do protótipo sob governança SATYA IA / SATYA 2.0 sem executar nenhuma análise, busca externa ou chamada Gemini automaticamente."
         howToUse={[
           'Importe e verifique os 5 protocolos autorizados na seção Protocolos (SHA-256 e RuleRegistry).',
-          'Inicie uma análise controlada em Nova análise escolhendo o modo REAL, SINTÉTICO ou HÍBRIDO.',
+          'Inicie uma análise controlada em Nova análise sob o modo híbrido automático obrigatório.',
           'Inspecione as 20 matrizes (MI01–MI20), a Metamatriz 20×20 K, os cenários A–G e a Auditoria SATYA A–L.',
         ]}
         caution="Nenhuma análise institucional é executada na inicialização (MP18). Toda execução exige comando explícito do usuário."
@@ -207,7 +207,7 @@ export const NovaAnalisePage: React.FC<{
   const [period, setPeriod] = useState('');
   const [profileId, setProfileId] = useState('MIS-12');
   const [routeId, setRouteId] = useState('R-E');
-  const [mode, setMode] = useState<ExecutionMode>('REAL');
+  const mode = MISUS_ANALYSIS_MODE;
   const [seed, setSeed] = useState(20260401);
   const [omega0Only, setOmega0Only] = useState(false);
   const [tryLiveOfficialSource, setTryLiveOfficialSource] = useState(false);
@@ -252,7 +252,7 @@ export const NovaAnalisePage: React.FC<{
         purpose="Permite formular e executar explicitamente uma análise MISUS controlada sob governança SATYA."
         howToUse={[
           'Defina pergunta, recorte territorial, período, perfil MIS e rota metamatricial (R-A a R-G).',
-          'Escolha o modo de dados (REAL, HÍBRIDO ou SINTÉTICO) e se deseja síntese determinística local (MP19) ou assistida por Gemini.',
+          'A análise opera em modo híbrido automático obrigatório (prioridade para informações oficiais; simulação rotulada apenas nas lacunas admissíveis) com síntese determinística local (MP19) ou assistida por Gemini.',
           'Clique em Executar análise MISUS para gerar células validadas, avaliação A–G, indicador OCDE/JRC e Auditoria SATYA A–L.',
         ]}
         caution="Se dados reais não estiverem disponíveis sem pactuação, o sistema sinalizará o fallback sintético com marcação não-removível e ProvenanceTooltip."
@@ -357,19 +357,15 @@ export const NovaAnalisePage: React.FC<{
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-[#25364A]" htmlFor="task-mode">
-              Modo de dados (Natureza)
-            </label>
-            <select
-              id="task-mode"
-              value={mode}
-              onChange={(e) => setMode(e.target.value as ExecutionMode)}
-              className="w-full border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 text-sm text-[#25364A] focus:border-[#245784] focus:bg-white focus:outline-none"
+            <div className="mb-1 block text-xs font-semibold text-[#25364A]">
+              Política de dados (fixa)
+            </div>
+            <div
+              data-testid="nova-analise-fixed-hybrid-mode"
+              className="w-full border border-[#BBD5EE] bg-[#E8F2FC]/60 px-3 py-2 text-xs font-medium text-[#163D61]"
             >
-              <option value="SINTÉTICO">SINTÉTICO — Simulação controlada (UNECE/ONS)</option>
-              <option value="HÍBRIDO">HÍBRIDO — Prioridade real + fallback sintético marcado</option>
-              <option value="REAL">REAL — Prioridade estrita para API pública oficial</option>
-            </select>
+              {MANDATORY_HYBRID_POLICY_LABEL}
+            </div>
           </div>
 
           <div>
@@ -423,7 +419,6 @@ export const NovaAnalisePage: React.FC<{
                 type="checkbox"
                 checked={tryLiveOfficialSource}
                 onChange={(e) => setTryLiveOfficialSource(e.target.checked)}
-                disabled={mode === 'SINTÉTICO'}
                 className="h-4 w-4 accent-[#245784]"
               />
               Consultar API pública oficial IBGE Localidades antes do fallback

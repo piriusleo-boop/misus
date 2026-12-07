@@ -34,7 +34,11 @@ import {
   TRANSFORMATION_ROUTINES_TR,
 } from './shared/registry/catalogs.ts';
 import type { AnalysisPurpose, AnalysisSelectionV1, MISUSDataCell, OECDCompositeInput, TernaryValue } from './shared/contracts/misus.ts';
-import { validateMISUSDataCell } from './shared/contracts/misus.ts';
+import {
+  normalizeAnalysisMode,
+  normalizeAnalysisPolicy,
+  validateMISUSDataCell,
+} from './shared/contracts/misus.ts';
 import {
   auditGeneratedSynthesis,
   buildGroundTruthFromTask,
@@ -580,20 +584,15 @@ export function createMisusApiApp(): express.Express {
         rightCells.push(cell);
       }
 
-      const deriveServerKey = (c: MISUSDataCell): string =>
-        c.scopeBinding
-          ? `${c.scopeBinding.territoryId}::${c.scopeBinding.period}::${c.scopeBinding.grain}`
-          : `${c.territory}::${c.period}::${c.stratum || 'GERAL'}`;
-
       const result = metaMatrixOrchestrator.executeMetamatrixCrossing({
         fromMatrix,
         toMatrix,
-        leftKeys: leftCells.map(deriveServerKey),
-        rightKeys: rightCells.map(deriveServerKey),
         leftCells,
         rightCells,
         bridgeWeights: Array.isArray(b.bridgeWeights) ? b.bridgeWeights : undefined,
         strictFactualMode: true,
+        verifyScopeReceipt: (cell) =>
+          Boolean(cell.scopeBinding && serverScopeReceiptVerifier(cell.scopeBinding, cell)),
       });
       res.json(result);
       return;
@@ -870,7 +869,7 @@ export function createMisusApiApp(): express.Express {
         question: typeof b.question === 'string' ? b.question : '',
         routeId: typeof b.routeId === 'string' ? b.routeId : 'R-E',
         profileId: typeof b.profileId === 'string' ? b.profileId : 'MIS-12',
-        mode: b.mode === 'REAL' || b.mode === 'HÍBRIDO' ? b.mode : 'SINTÉTICO',
+        mode: normalizeAnalysisMode(b.mode),
         explicitModules: Array.isArray(b.explicitModules) ? b.explicitModules : undefined,
         explicitMatrices: Array.isArray(b.explicitMatrices) ? b.explicitMatrices : undefined,
         realCells: Array.isArray(b.realCells) ? b.realCells : undefined,
@@ -902,7 +901,7 @@ export function createMisusApiApp(): express.Express {
         period: typeof b.period === 'string' ? b.period : '',
         profileId: typeof b.profileId === 'string' ? b.profileId : 'MIS-12',
         routeId: typeof b.routeId === 'string' ? b.routeId : 'R-E',
-        mode: b.mode === 'REAL' || b.mode === 'HÍBRIDO' ? b.mode : 'SINTÉTICO',
+        mode: normalizeAnalysisMode(b.mode),
         seed,
         omega0Only,
         tryLiveOfficialSource,
@@ -1319,13 +1318,7 @@ export function createMisusApiApp(): express.Express {
   app.post('/api/automation/analyze', async (req, res) => {
     try {
       const b = req.body ?? {};
-      const policy =
-        b.orchestrationPolicy === 'STRICT_REAL' ||
-        b.orchestrationPolicy === 'HYBRID_AUTHORIZED' ||
-        b.orchestrationPolicy === 'SYNTHETIC_ISOLATED' ||
-        b.orchestrationPolicy === 'AUTO_REAL_FIRST'
-          ? b.orchestrationPolicy
-          : 'STRICT_REAL';
+      const policy = normalizeAnalysisPolicy(b.orchestrationPolicy);
       const dataAccess =
         b.dataAccess === 'LOCAL_SNAPSHOT' || b.dataAccess === 'AUTHORIZED_REFRESH'
           ? b.dataAccess

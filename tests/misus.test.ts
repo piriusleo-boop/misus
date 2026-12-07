@@ -3,8 +3,10 @@
  * Executes all MP01–MP22 and core SATYA / SATYA-IA runtime verification checks.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import test from 'node:test';
 import { createMisusApiApp } from '../server.ts';
 import {
@@ -1343,9 +1345,9 @@ test('P06 / NC05 + NC20: Strict REAL/SINTÉTICO/HÍBRIDO isolation & question-dr
   assert.equal(hybridTask.dataNature, 'HÍBRIDO');
   assert.equal(hybridTask.isolationReport?.isolationPassed, true);
   assert.equal(hybridTask.isolationReport?.realCellsCount, 1);
-  assert.equal(hybridTask.isolationReport?.syntheticCellsCount, 3); // MI06, MI07, MI10 (MI02 already real!)
-  assert.equal(hybridTask.isolationReport?.realRatioPct, 25);
-  assert.equal(hybridTask.isolationReport?.syntheticRatioPct, 75);
+  assert.equal(hybridTask.isolationReport?.syntheticCellsCount, 7); // Key-level resolution across MI06, MI07, MI10 (MI02 real preserved)
+  assert.equal(hybridTask.isolationReport?.realRatioPct, 12.5);
+  assert.equal(hybridTask.isolationReport?.syntheticRatioPct, 87.5);
   assert.equal(hybridTask.cells.find((c) => c.cell_id === 'CELL-REAL-P06-MI02')?.observation_mask, 1);
   assert.ok(hybridTask.cells.filter((c) => c.data_nature === 'SINTÉTICO').every((c) => c.observation_mask === 0));
 
@@ -1624,9 +1626,9 @@ test('P07 / NC10: Formal SyntheticSpec/SyntheticRun/SyntheticValidation & ancest
 
   assert.ok(hybridTask.syntheticRun, 'Tarefa híbrida com geração sintética deve anexar SyntheticRun formal.');
   assert.equal(hybridTask.syntheticRun?.validation.passed, true);
-  assert.equal(hybridTask.oecdResult?.provenance.syntheticRatioPct, 75, 'OCDE deve herdar exatamente 75% sintético (3/4), não 50%.');
-  assert.equal(hybridTask.scenarios[0]?.provenance.syntheticRatioPct, 75, 'Cenários devem herdar exatamente 75% sintético (3/4), não 100%.');
-  assert.equal(computeProvenanceAncestryStats(hybridTask.cells.map((c) => c.provenance)).realRatioPct, 25);
+  assert.equal(hybridTask.oecdResult?.provenance.syntheticRatioPct, 87.5, 'OCDE deve herdar exatamente 87.5% sintético (7/8), não 50%.');
+  assert.equal(hybridTask.scenarios[0]?.provenance.syntheticRatioPct, 87.5, 'Cenários devem herdar exatamente 87.5% sintético (7/8), não 100%.');
+  assert.equal(computeProvenanceAncestryStats(hybridTask.cells.map((c) => c.provenance)).realRatioPct, 12.5);
 });
 
 test('P08 / NC12: OCDE/JRC S01–S10 — Rubin MI over M separate complete analyses, zero-range/SD blocks, UNASSESSED & strict weights', () => {
@@ -3790,3 +3792,97 @@ test('P20: Final Acceptance Closure (P00–P20), permanent release_global=false 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('MISUS_HYBRID_PATCH_H19_H21_H22_H23_H24: HTTP routes enforce mandatory hybrid policy, reject invalid policy with 400, preserve historical tasks, and protect against stale preview races', async () => {
+  const app = createMisusApiApp();
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    // H02 HTTP: /api/automation/analyze rejects unknown policy with 400
+    const badPolicyRes = await fetch(`${baseUrl}/api/automation/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        territoryId: 'UF-35',
+        period: '2024',
+        orchestrationPolicy: 'NOT_A_VALID_POLICY',
+        dataAccess: 'LOCAL_SNAPSHOT',
+        useGemini: false,
+      }),
+    });
+    assert.equal(badPolicyRes.status, 400);
+
+    // H02/H22 HTTP: /api/automation/analyze normalizes STRICT_REAL -> AUTO_REAL_FIRST / HÍBRIDO
+    const normAutoRes = await fetch(`${baseUrl}/api/automation/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        profileId: 'MIS-01',
+        territoryId: 'UF-35',
+        period: '2024',
+        orchestrationPolicy: 'STRICT_REAL',
+        dataAccess: 'LOCAL_SNAPSHOT',
+        useGemini: false,
+      }),
+    });
+    assert.equal(normAutoRes.status, 200);
+    const normAutoJson = (await normAutoRes.json()) as {
+      task: { taskId: string; mode: string; orchestrationPolicy: string; satyaReport: { releaseGlobal: boolean }; cells: Array<{ matrix_id: string; data_nature: string }> };
+    };
+    assert.equal(normAutoJson.task.orchestrationPolicy, 'AUTO_REAL_FIRST');
+    assert.equal(normAutoJson.task.mode, 'HÍBRIDO');
+    assert.equal(normAutoJson.task.satyaReport.releaseGlobal, false);
+    assert.ok(normAutoJson.task.cells.some((c) => c.data_nature === 'SINTÉTICO'));
+
+    // H02/H22 HTTP: /api/tasks normalizes mode REAL -> HÍBRIDO and rejects unknown mode with 400
+    const badModeRes = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Teste modo inválido',
+        question: 'Teste',
+        territory: 'UF-35',
+        period: '2024',
+        mode: 'INVALID_MODE',
+      }),
+    });
+    assert.equal(badModeRes.status, 400);
+
+    const normTaskRes = await fetch(`${baseUrl}/api/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Teste normalização híbrida /api/tasks',
+        question: 'Avaliar situação epidemiológica em São Paulo',
+        territory: 'UF-35',
+        period: '2024',
+        profileId: 'MIS-01',
+        routeId: 'R-A',
+        mode: 'REAL',
+        forceDemoMode: true,
+      }),
+    });
+    assert.equal(normTaskRes.status, 200);
+    const normTaskJson = (await normTaskRes.json()) as { mode: string; satyaReport: { releaseGlobal: boolean } };
+    assert.equal(normTaskJson.mode, 'HÍBRIDO');
+    assert.equal(normTaskJson.satyaReport.releaseGlobal, false);
+
+    // H22: Reading a task does not mutate or reclassify its stored nature
+    const readRes = await fetch(`${baseUrl}/api/tasks/${encodeURIComponent(normAutoJson.task.taskId)}`);
+    assert.equal(readRes.status, 200);
+    const readJson = (await readRes.json()) as { taskId: string; mode: string };
+    assert.equal(readJson.taskId, normAutoJson.task.taskId);
+    assert.equal(readJson.mode, 'HÍBRIDO');
+
+    // H21: Preview race/stale invalidation present in AnalysisVisualizationWorkspace.tsx
+    const vizCode = fs.readFileSync(path.resolve('src/components/AnalysisVisualizationWorkspace.tsx'), 'utf8');
+    assert.match(vizCode, /previewSeqRef/);
+    assert.match(vizCode, /execSeqRef/);
+    assert.match(vizCode, /setPreview\(null\)/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+

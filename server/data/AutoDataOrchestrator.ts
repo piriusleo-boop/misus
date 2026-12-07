@@ -37,7 +37,15 @@ import type {
   SyncJobReport,
   Territory,
 } from '../../shared/contracts/misus.ts';
-import { MANDATORY_SUS_DISCLAIMER, MATRIX_IDS, PROFILE_IDS } from '../../shared/contracts/misus.ts';
+import {
+  MANDATORY_SUS_DISCLAIMER,
+  MATRIX_IDS,
+  MISUS_ANALYSIS_MODE,
+  MISUS_ANALYSIS_POLICY,
+  MISUS_ANALYSIS_POLICY_VERSION,
+  normalizeAnalysisPolicy,
+  PROFILE_IDS,
+} from '../../shared/contracts/misus.ts';
 import { PROFILES_MIS } from '../../shared/registry/catalogs.ts';
 import { corpusReader } from '../corpus/CorpusReader.ts';
 import { getProfileContract } from '../matrices/MatrixContractEngine.ts';
@@ -111,13 +119,8 @@ interface TrackedJob {
   taskResult?: AnalysisTaskRecord;
 }
 
-function mapPolicyToExecutionMode(policy: OrchestrationPolicy, coverage: CoverageBreakdown): ExecutionMode {
-  if (policy === 'STRICT_REAL') return 'REAL';
-  if (policy === 'SYNTHETIC_ISOLATED') return 'SINTÉTICO';
-  if (coverage.real_keys_count > 0 && coverage.synthetic_keys_count === 0) return 'REAL';
-  if (coverage.real_keys_count > 0 && coverage.synthetic_keys_count > 0) return 'HÍBRIDO';
-  if (coverage.real_keys_count === 0 && coverage.synthetic_keys_count > 0) return 'HÍBRIDO';
-  return 'REAL';
+function mapPolicyToExecutionMode(_policy: OrchestrationPolicy, _coverage: CoverageBreakdown): ExecutionMode {
+  return MISUS_ANALYSIS_MODE;
 }
 
 function resolvePeriodStrict(rawPeriod: string | undefined, territory: Territory): PeriodNormalization {
@@ -147,10 +150,16 @@ function supersedePriorSyntheticCellsAndInvalidateF23(newRealCells: MISUSDataCel
 } {
   if (newRealCells.length === 0) return { supersededCount: 0, invalidatedTaskIds: [] };
 
+  const normalizeTerrKey = (c: MISUSDataCell): string =>
+    c.scopeBinding?.territoryId ?? c.syntheticSpecMeta?.territory_id ?? c.territory;
+
   const realKeys = new Set(
     newRealCells
       .filter((c) => c.data_nature === 'REAL' && !c.revoked)
-      .map((c) => `${c.matrix_id}::${c.variable_id}::${c.territory}::${c.period}`),
+      .flatMap((c) => [
+        `${c.matrix_id}::${c.variable_id}::${normalizeTerrKey(c)}::${c.period}::${c.stratum}`,
+        `${c.matrix_id}::${c.variable_id}::${c.territory}::${c.period}::${c.stratum}`,
+      ]),
   );
 
   let supersededCount = 0;
@@ -159,8 +168,9 @@ function supersedePriorSyntheticCellsAndInvalidateF23(newRealCells: MISUSDataCel
   for (const task of metaMatrixOrchestrator.listTasks()) {
     for (const cell of task.cells) {
       if (cell.data_nature !== 'SINTÉTICO' || cell.revoked) continue;
-      const cellKey = `${cell.matrix_id}::${cell.variable_id}::${cell.territory}::${cell.period}`;
-      if (!realKeys.has(cellKey)) continue;
+      const cellKeyById = `${cell.matrix_id}::${cell.variable_id}::${normalizeTerrKey(cell)}::${cell.period}::${cell.stratum}`;
+      const cellKeyByName = `${cell.matrix_id}::${cell.variable_id}::${cell.territory}::${cell.period}::${cell.stratum}`;
+      if (!realKeys.has(cellKeyById) && !realKeys.has(cellKeyByName)) continue;
 
       supersededCount++;
       try {
@@ -661,10 +671,12 @@ export class AutoDataOrchestrator {
     let territories: Territory[] = [];
     let periods: PeriodNormalization[] = [];
     let strata: string[] = ['GERAL'];
-    let policy: OrchestrationPolicy = params.orchestrationPolicy ?? 'STRICT_REAL';
-    let dataAccess: DataAccessMode = params.dataAccess ?? 'AUTHORIZED_REFRESH';
+    const policy: OrchestrationPolicy = normalizeAnalysisPolicy(params.orchestrationPolicy);
+    let dataAccess: DataAccessMode =
+      params.dataAccess ?? (params.fetchOverride ? 'AUTHORIZED_REFRESH' : 'LOCAL_SNAPSHOT');
     let seed = typeof params.seed === 'number' && Number.isSafeInteger(params.seed) ? params.seed : 20260401;
     let rawQuestion = (params.question ?? '').trim();
+    let canonicalSelection: AnalysisSelectionV1 | undefined = params.selection;
 
     if (params.selection) {
       // Reject contradictory singular + multi-selection parameters (P05.3 / WV11)
@@ -689,6 +701,8 @@ export class AutoDataOrchestrator {
         );
       }
 
+      // Validate legacy or canonical policy on selection before building preview/digest (P02.2)
+      normalizeAnalysisPolicy(params.selection.orchestrationPolicy);
       const corpusHash =
         params.corpusSnapshotHash ?? corpusReader.getReceiptBundle().ingestionReceipt?.corpusSnapshotHash ?? null;
       preview = buildAnalysisPlanPreview(params.selection, { corpusSnapshotHash: corpusHash });
@@ -701,13 +715,16 @@ export class AutoDataOrchestrator {
         );
       }
 
-      territories = resolveTerritoriesFromScopeSelection(params.selection.scope);
-      periods = resolvePeriodsFromScopeSelection(params.selection.scope, territories);
+      canonicalSelection = {
+        ...params.selection,
+        orchestrationPolicy: MISUS_ANALYSIS_POLICY,
+      };
+      territories = resolveTerritoriesFromScopeSelection(canonicalSelection.scope);
+      periods = resolvePeriodsFromScopeSelection(canonicalSelection.scope, territories);
       strata = preview.resolvedScope.strata;
-      policy = params.selection.orchestrationPolicy;
-      dataAccess = params.selection.dataAccess;
-      seed = params.selection.seed ?? seed;
-      rawQuestion = (params.selection.question ?? rawQuestion).trim();
+      dataAccess = canonicalSelection.dataAccess;
+      seed = canonicalSelection.seed ?? seed;
+      rawQuestion = (canonicalSelection.question ?? rawQuestion).trim();
     } else {
       // Fail-closed validation of explicit single territory and period BEFORE creating or running job (D06, D08)
       const territory = territoryCatalog.requireTerritory(params.territoryId, params.territoryQuery);
@@ -723,16 +740,25 @@ export class AutoDataOrchestrator {
 
     const jobKey =
       params.jobKey?.trim() ||
-      `AUTO::${preview?.planDigest ?? `${params.profileId ?? 'AUTO'}::${territories.map((t) => t.territory_id).join('+')}::${periodDisplayLabel}::${policy}::${dataAccess}::${seed}::${rawQuestion.slice(0, 80)}`}`;
+      `AUTO::${MISUS_ANALYSIS_POLICY_VERSION}::${preview?.planDigest ?? `${params.profileId ?? 'AUTO'}::${territories.map((t) => t.territory_id).join('+')}::${periodDisplayLabel}::${policy}::${dataAccess}::${seed}::${rawQuestion.slice(0, 80)}`}`;
 
-    // Idempotency protection (AUTO-33)
+    // Idempotency protection (AUTO-33 + P02.2: never reuse legacy STRICT_REAL, revoked, or stale-digest tasks)
     if (!params.forceRefresh && params.jobKey) {
       const existingId = this.jobsByKey.get(jobKey);
       const existing = existingId ? this.jobs.get(existingId) : null;
-      if (existing && existing.progress.status === 'COMPLETED' && existing.taskResult) {
+      const existingTask = existing?.taskResult;
+      const compatibleForReuse =
+        existing &&
+        existing.progress.status === 'COMPLETED' &&
+        existingTask &&
+        existingTask.orchestrationPolicy === MISUS_ANALYSIS_POLICY &&
+        existingTask.mode === MISUS_ANALYSIS_MODE &&
+        !existingTask.revocationState?.exportBlocked &&
+        (!preview || existingTask.planPreview?.planDigest === preview.planDigest);
+      if (compatibleForReuse) {
         return {
           job: { ...existing.progress },
-          task: existing.taskResult,
+          task: existingTask,
           reusedIdempotent: true,
         };
       }
@@ -943,10 +969,12 @@ export class AutoDataOrchestrator {
       const resolution = resolveRequiredCellsByKey({
         specs: requiredSpecs,
         period: primaryPeriod,
-        orchestrationPolicy: policy,
+        orchestrationPolicy: MISUS_ANALYSIS_POLICY,
         realCellsPool,
         priorSyntheticCells: priorSynthInStore,
         seed,
+        dataAccess,
+        syncOutcomes,
       });
 
       if (resolution.syntheticCells.length > 0) {
@@ -1002,7 +1030,7 @@ export class AutoDataOrchestrator {
           .filter((a): a is NonNullable<typeof a> => Boolean(a)),
         economicInput,
         oecdInput,
-        useIsolatedDemoFixture: policy === 'SYNTHETIC_ISOLATED',
+        useIsolatedDemoFixture: false,
         purpose: effectivePurpose,
         dataAccess,
         territoryRef: primaryTerritory,
@@ -1012,19 +1040,16 @@ export class AutoDataOrchestrator {
         engineBindings: bindings,
         syncReport,
         geminiDiscovery: geminiProposal,
-        selection: params.selection,
+        selection: canonicalSelection,
         planPreview: preview,
         partitions,
-        hybridAuthorizationReason:
-          policy === 'AUTO_REAL_FIRST' || policy === 'HYBRID_AUTHORIZED'
-            ? `Política ${policy}: dados oficiais reais priorizados (${resolution.coverageBreakdown.cobertura_real_pct}% real); fallback sintético controlado aplicado apenas às lacunas admissíveis (${resolution.coverageBreakdown.cobertura_sintetica_pct}% sintético, ${resolution.coverageBreakdown.lacunas_pct}% bloqueado/lacuna).`
-            : undefined,
+        hybridAuthorizationReason: `Modo híbrido automático obrigatório (${policy}): informações oficiais priorizadas (${resolution.coverageBreakdown.cobertura_real_pct}% real); informações simuladas complementam somente as lacunas admissíveis (${resolution.coverageBreakdown.cobertura_sintetica_pct}% simulado, ${resolution.coverageBreakdown.lacunas_pct}% sem método/bloqueado).`,
       });
 
       // Ensure full MISUS-AUTO-DATA-1.0 & P05 metadata is attached to the stored task record
       task.purpose = effectivePurpose;
       task.dataAccess = dataAccess;
-      task.orchestrationPolicy = policy;
+      task.orchestrationPolicy = MISUS_ANALYSIS_POLICY;
       task.territoryRef = primaryTerritory;
       task.resolvedPeriod = primaryPeriod;
       task.coverageBreakdown = resolution.coverageBreakdown;
@@ -1032,7 +1057,7 @@ export class AutoDataOrchestrator {
       task.engineBindings = bindings;
       task.syncReport = syncReport;
       task.geminiDiscovery = geminiProposal;
-      task.selection = params.selection;
+      task.selection = canonicalSelection;
       task.planPreview = preview;
       task.partitions = partitions;
 

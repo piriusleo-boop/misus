@@ -20,13 +20,16 @@ import {
   type ScopeKey,
   type ScopedCell,
 } from '../shared/contracts/territorialScope.ts';
-import { TerritoryCatalogEngine, territoryCatalog } from '../server/data/TerritoryCatalogEngine.ts';
+import { TERRITORY_CATALOG_VERSION, TerritoryCatalogEngine, territoryCatalog } from '../server/data/TerritoryCatalogEngine.ts';
 import {
   CURRENT_MEASURE_DEFINITION_VERSION,
   MATRIX_REQUIRED_VARIABLES,
   compileRequiredCellSpecs,
   normalizePeriodInterval,
   resolveLatestVerifiedPeriodFromMetadata,
+  resolveRequiredCellsByKey,
+  resolveRequiredCellsByKeyOperational,
+  registerServerScopeBinding,
   serverScopeReceiptVerifier,
 } from '../server/data/RequirementPlanner.ts';
 import {
@@ -36,11 +39,22 @@ import {
 import { AutoDataOrchestrator } from '../server/data/AutoDataOrchestrator.ts';
 import { MetaMatrixOrchestrator } from '../server/matrices/MetaMatrixOrchestrator.ts';
 import { executeDirectedCrossing } from '../server/matrices/MetaMatrixEngine.ts';
-import { planSelectiveExecution } from '../server/matrices/SelectiveExecutionPlanner.ts';
+import {
+  buildAnalysisPlanPreview,
+  planSelectiveExecution,
+  validateAnalysisSelectionV1,
+} from '../server/matrices/SelectiveExecutionPlanner.ts';
 import {
   executeAllowlistedAgentTool,
   validateAndSanitizeLlmProposal,
 } from '../server/ai/GeminiAutomationAgent.ts';
+import {
+  MANDATORY_SUS_DISCLAIMER,
+  MISUS_ANALYSIS_MODE,
+  MISUS_ANALYSIS_POLICY,
+  normalizeAnalysisPolicy,
+  type MISUSDataCell,
+} from '../shared/contracts/misus.ts';
 import { MATRICES_MI } from '../shared/registry/catalogs.ts';
 
 /* ============================================================================
@@ -483,7 +497,7 @@ test('RT15 & RT16 & RT17 & RT18: Conectores oficiais bloqueiam recortes não sup
   assert.equal(serverScopeReceiptVerifier(cell.scopeBinding!, cell), true);
 });
 
-test('RT20 & RT21 & RT22: AutoDataOrchestrator exige território e período explícitos, usa STRICT_REAL por padrão e não permite que Gemini sobrescreva o escopo do usuário', async () => {
+test('RT20 & RT21 & RT22: AutoDataOrchestrator exige território e período explícitos, aplica política híbrida obrigatória (AUTO_REAL_FIRST/HÍBRIDO) e não permite que Gemini sobrescreva o escopo do usuário', async () => {
   const orch = new AutoDataOrchestrator();
 
   // Missing territory or period fails closed
@@ -496,18 +510,38 @@ test('RT20 & RT21 & RT22: AutoDataOrchestrator exige território e período expl
     /Competência inválida/,
   );
 
-  // Default orchestrationPolicy is STRICT_REAL (0 synthetic cells)
-  const strictRun = await orch.runAutomatedAnalysis({
+  // Operational default policy is mandatory hybrid AUTO_REAL_FIRST / HÍBRIDO (P01/P02)
+  const hybridRun = await orch.runAutomatedAnalysis({
     profileId: 'MIS-12',
     territoryId: 'MUN-3550308',
     period: '2024',
     dataAccess: 'LOCAL_SNAPSHOT',
     useGemini: false,
   });
-  assert.equal(strictRun.task.orchestrationPolicy, 'STRICT_REAL');
-  assert.equal(strictRun.task.coverageBreakdown?.synthetic_keys_count, 0);
-  assert.equal(strictRun.task.territoryRef?.territory_id, 'MUN-3550308');
-  assert.equal(strictRun.task.resolvedPeriod?.canonical_period, '2024');
+  assert.equal(hybridRun.task.orchestrationPolicy, MISUS_ANALYSIS_POLICY);
+  assert.equal(hybridRun.task.mode, MISUS_ANALYSIS_MODE);
+  assert.ok((hybridRun.task.coverageBreakdown?.synthetic_keys_count ?? 0) > 0);
+  // Non-synthesizable matrices remain strictly blocked (zero synthetic cells)
+  for (const forbidden of ['MI01', 'MI03', 'MI05', 'MI20']) {
+    assert.equal(
+      hybridRun.task.cells.filter((c) => c.matrix_id === forbidden && c.data_nature === 'SINTÉTICO').length,
+      0,
+    );
+  }
+  assert.equal(hybridRun.task.territoryRef?.territory_id, 'MUN-3550308');
+  assert.equal(hybridRun.task.resolvedPeriod?.canonical_period, '2024');
+
+  // Private engine-level STRICT_REAL isolation check remains functional
+  const munSp = territoryCatalog.getById('MUN-3550308')!;
+  const p2024 = normalizePeriodInterval('2024');
+  const privateStrict = resolveRequiredCellsByKey({
+    specs: compileRequiredCellSpecs({ targetMatrices: ['MI06'], territory: munSp, period: p2024 }),
+    period: p2024,
+    orchestrationPolicy: 'STRICT_REAL',
+    realCellsPool: [],
+    seed: 20260401,
+  });
+  assert.equal(privateStrict.syntheticCells.length, 0);
 
   // RT21: validateAndSanitizeLlmProposal never defaults to BR or 2024 when hints are omitted
   const sanitized = validateAndSanitizeLlmProposal(
@@ -749,3 +783,253 @@ test('RT33 & RT34 & RT36 & RT37 & RT38: Sumários analíticos por matriz, sínte
   assert.equal(cols[4], '', 'Null cell value in CSV must be empty string "", NEVER "0"');
   assert.match(nullCellLine, /NOT_OBSERVED/);
 });
+
+/* ============================================================================
+ * MISUS_HYBRID_PATCH_ H01–H08: Política Híbrida Obrigatória, Normalização,
+ * Digest Canônico e Partição por Chave (P01–P04)
+ * ============================================================================ */
+
+test('MISUS_HYBRID_PATCH_H01_H02_H03: UI sem seletor alternativo, normalização de políticas, rejeição de desconhecidos e consistência de planDigest', async () => {
+  // H01: UI components enforce fixed hybrid policy without policy radio buttons or mode select
+  const autoPageSrc = fs.readFileSync(path.resolve('src/pages/AutoWorkspacePages.tsx'), 'utf8');
+  const corePageSrc = fs.readFileSync(path.resolve('src/pages/CoreWorkspacePages.tsx'), 'utf8');
+  const vizSrc = fs.readFileSync(path.resolve('src/components/AnalysisVisualizationWorkspace.tsx'), 'utf8');
+
+  assert.doesNotMatch(autoPageSrc, /name="orchestrationPolicy"/);
+  assert.doesNotMatch(corePageSrc, /id="task-mode"/);
+  assert.match(autoPageSrc, /MISUS_ANALYSIS_POLICY/);
+  assert.match(autoPageSrc, /MANDATORY_HYBRID_POLICY_LABEL/);
+  assert.match(corePageSrc, /MISUS_ANALYSIS_MODE/);
+  assert.match(vizSrc, /MISUS_ANALYSIS_POLICY/);
+  assert.match(vizSrc, /MANDATORY_HYBRID_POLICY_LABEL/);
+
+  // H02: Normalization of omitted & all known legacy values -> AUTO_REAL_FIRST; unknown/invalid -> throws
+  for (const val of [undefined, 'STRICT_REAL', 'SYNTHETIC_ISOLATED', 'HYBRID_AUTHORIZED', 'AUTO_REAL_FIRST']) {
+    assert.equal(normalizeAnalysisPolicy(val), 'AUTO_REAL_FIRST');
+  }
+  for (const invalid of ['UNKNOWN_MODE', '', null, 123, {}]) {
+    assert.throws(() => normalizeAnalysisPolicy(invalid), /não é reconhecida/);
+  }
+
+  // H02/H03: validateAnalysisSelectionV1 and buildAnalysisPlanPreview normalize legacy policies to identical planDigest
+  const baseSel = {
+    schemaVersion: 'ANALYSIS-SELECTION-1.0' as const,
+    selectionId: 'SEL-H03',
+    createdAt: '2025-01-01T00:00:00.000Z',
+    purpose: 'DIAGNOSTICO_SITUACIONAL' as const,
+    profileIds: ['MIS-01' as const],
+    routeIds: ['R-A' as const],
+    matrixIds: ['MI01' as const, 'MI06' as const, 'MI20' as const],
+    includeMaterialDependencies: false,
+    scope: {
+      territoryScheme: 'IBGE' as const,
+      territorySelectionMode: 'SINGLE' as const,
+      territoryIds: ['UF-35'],
+      periodSelectionMode: 'SINGLE' as const,
+      periods: ['2024'],
+      strata: ['GERAL'],
+      facetFilters: [],
+    },
+    datasetSelectionMode: 'AUTO_PRIORITY' as const,
+    datasetIds: [],
+    sourceIds: [],
+    institutionIds: [],
+    selectedFieldIds: [],
+    rowDimensionIds: ['territory_id', 'period', 'stratum'],
+    colDimensionIds: ['variable_id'],
+    measureFieldIds: [],
+    elementaryOperations: [],
+    scientificMethodIds: [],
+    transformationRoutineIds: [],
+    visualizationSpecs: [],
+    dataAccess: 'LOCAL_SNAPSHOT' as const,
+    orchestrationPolicy: 'STRICT_REAL' as const,
+    omega0Only: false,
+    seed: 20260401,
+  };
+  const validBad = validateAnalysisSelectionV1({ ...baseSel, orchestrationPolicy: 'BOGUS' as never });
+  assert.equal(validBad.valid, false);
+
+  const previewFromStrict = buildAnalysisPlanPreview({ ...baseSel, orchestrationPolicy: 'STRICT_REAL' });
+  const previewFromHybrid = buildAnalysisPlanPreview({ ...baseSel, orchestrationPolicy: 'AUTO_REAL_FIRST' });
+  assert.equal(previewFromStrict.canExecute, true);
+  assert.equal(previewFromStrict.planDigest, previewFromHybrid.planDigest);
+
+  // H03: Stale digest rejected fail-closed
+  const orch = new AutoDataOrchestrator();
+  await assert.rejects(
+    () =>
+      orch.runAutomatedAnalysis({
+        selection: baseSel,
+        planDigest: 'STALE-DIGEST-0000',
+        useGemini: false,
+      }),
+    /planDigest ausente, divergente ou desatualizado/,
+  );
+});
+
+test('MISUS_HYBRID_PATCH_H04_H05_H06_H07_H08: 100% real (com zero preservado), parcial na mesma matriz, 100% sintético, não-sintetizáveis e Q vazio', async () => {
+  const territory = territoryCatalog.getById('UF-33')!;
+  const period = normalizePeriodInterval('2024');
+
+  const mi06Specs = compileRequiredCellSpecs({ targetMatrices: ['MI06'], territory, period });
+  const makeSignedReal = (variableId: string, variableName: string, value: number): MISUSDataCell => {
+    const spec = mi06Specs.find((s) => s.variable_id === variableId);
+    assert.ok(spec, `Spec MI06:${variableId} deve existir`);
+    const scopeBinding = registerServerScopeBinding({
+      territoryId: territory.territory_id,
+      scheme: territory.scheme,
+      code: territory.official_code,
+      catalogVersion: TERRITORY_CATALOG_VERSION,
+      period: period.canonical_period,
+      from: period.valid_from,
+      to: period.valid_to,
+      timeBasis: 'ANNUAL',
+      entityKey: spec.entity_key,
+      stratum: spec.stratum_id,
+      definitionVersion: spec.measure_definition_version,
+      grain: spec.grain,
+      universe: 'SUS_POPULACAO_RESIDENTE',
+      unit: spec.unit_id,
+      sourceRef: 'DS-TEST-OFFICIAL',
+      evidenceRef: `EVID-H04-${variableId}`,
+      receiptRef: `RCPT-H04-${variableId}-${Date.now()}`,
+    });
+    const cell: MISUSDataCell = {
+      cell_id: `CELL-H04-${variableId}`,
+      version: 1,
+      entity_id: spec.entity_key,
+      matrix_id: 'MI06',
+      variable_id: variableId,
+      variable_name: variableName,
+      value,
+      unit: spec.unit_id,
+      period: period.canonical_period,
+      territory: territory.name,
+      stratum: spec.stratum_id,
+      layer: 'ANALYSIS_READY',
+      valid_from: period.valid_from,
+      valid_to: period.valid_to,
+      system_from: '2026-01-01T00:00:00.000Z',
+      system_to: null,
+      epistemic_state: 'OBSERVADO',
+      operational_status: 'PASS',
+      satya_operational_status: 'PROCESSADO',
+      data_nature: 'REAL',
+      observation_mask: 1,
+      value_defined_mask: 1,
+      admissibility_mask: 1,
+      missing_reason: null,
+      scopeBinding,
+      provenance: {
+        id: `PROV-H04-${variableId}`,
+        origin: 'REAL',
+        originLabel: 'REAL — OBSERVADO',
+        whyNotReal: 'N/A — registro oficial.',
+        realSourceAttempted: 'IBGE SIDRA',
+        realAccessStatus: 'ACCESS_DIRECT_STRUCTURED',
+        realAccessTimestamp: '2026-01-01T00:00:00.000Z',
+        generationOrImputationMethod: 'Ingestão oficial',
+        methodReference: 'IBGE',
+        parametersAndSeed: 'none',
+        modelAssumptions: 'Nenhuma',
+        missingnessMechanism: 'UNASSESSED',
+        uncertaintyAndInterval: 'N/A',
+        imputationRatioPct: 0,
+        syntheticRatioPct: 0,
+        sensitivitySummary: 'N/A',
+        epistemicState: 'OBSERVADO',
+        operationalStatus: 'PASS',
+        versionAndTimestamp: '1.0',
+        lineagePath: ['DS-TEST-OFFICIAL'],
+        allowedUses: ['Análise técnica'],
+        prohibitedUses: ['Decisão automática'],
+        susDisclaimer: MANDATORY_SUS_DISCLAIMER,
+      },
+      lineage_ids: ['DS-TEST-OFFICIAL'],
+    };
+    return cell;
+  };
+
+  // H04: All keys in MI06 covered by real official data (including exact official value 0)
+  const allRealPool = [
+    makeSignedReal('POP_TOTAL', 'População residente oficial', 16055174),
+    makeSignedReal('EQUITY_WORST_STRATUM_GAP', 'Hiato assistencial oficial (valor zero exato)', 0),
+    makeSignedReal('APS_COVERAGE_PCT', 'Cobertura APS oficial', 71.4),
+  ];
+  const h04Res = resolveRequiredCellsByKeyOperational({
+    specs: mi06Specs,
+    period,
+    realCellsPool: allRealPool,
+    seed: 20260401,
+    dataAccess: 'LOCAL_SNAPSHOT',
+  });
+  assert.equal(h04Res.syntheticCells.length, 0);
+  assert.equal(h04Res.realCells.length, 3);
+  assert.equal(h04Res.coverageBreakdown.effective_data_nature, 'REAL');
+  assert.equal(h04Res.realCells.find((c) => c.variable_id === 'EQUITY_WORST_STRATUM_GAP')?.value, 0);
+
+  // H05: Partial real inside the SAME matrix MI06 -> preserves POP_TOTAL real, synthesizes ONLY missing eligible keys
+  const h05Res = resolveRequiredCellsByKeyOperational({
+    specs: mi06Specs,
+    period,
+    realCellsPool: [allRealPool[0]],
+    seed: 20260401,
+    dataAccess: 'LOCAL_SNAPSHOT',
+  });
+  assert.equal(h05Res.realCells.length, 1);
+  assert.equal(h05Res.realCells[0].variable_id, 'POP_TOTAL');
+  assert.equal(h05Res.syntheticCells.length, 2);
+  assert.equal(h05Res.coverageBreakdown.effective_data_nature, 'HÍBRIDO');
+
+  // H06: Zero real cells + valid model -> SINTÉTICO nature, observation_mask === 0
+  const h06Res = resolveRequiredCellsByKeyOperational({
+    specs: mi06Specs,
+    period,
+    realCellsPool: [],
+    seed: 20260401,
+    dataAccess: 'LOCAL_SNAPSHOT',
+  });
+  assert.equal(h06Res.realCells.length, 0);
+  assert.equal(h06Res.syntheticCells.length, 3);
+  assert.equal(h06Res.coverageBreakdown.effective_data_nature, 'SINTÉTICO');
+  assert.ok(h06Res.syntheticCells.every((c) => c.observation_mask === 0 && c.value_defined_mask === 1 && c.admissibility_mask === 1));
+
+  // H07: MI01/MI03/MI05/MI20 and unknown variable -> zero fabricated data, rest proceeds
+  const h07Specs = [
+    ...compileRequiredCellSpecs({ targetMatrices: ['MI01', 'MI03', 'MI05', 'MI06', 'MI20'], territory, period }),
+    {
+      ...mi06Specs[0],
+      spec_key: 'MI06::UNKNOWN_CUSTOM_VAR::UF-33::2024::GERAL',
+      variable_id: 'UNKNOWN_CUSTOM_VAR',
+      variable_name: 'Variável sem modelo',
+      synthesizable: true,
+    },
+  ];
+  const h07Res = resolveRequiredCellsByKeyOperational({
+    specs: h07Specs,
+    period,
+    realCellsPool: [],
+    seed: 20260401,
+    dataAccess: 'LOCAL_SNAPSHOT',
+  });
+  for (const blockedMat of ['MI01', 'MI03', 'MI05', 'MI20']) {
+    assert.equal(h07Res.syntheticCells.filter((c) => c.matrix_id === blockedMat).length, 0);
+  }
+  assert.equal(h07Res.syntheticCells.filter((c) => c.variable_id === 'UNKNOWN_CUSTOM_VAR').length, 0);
+  assert.ok(h07Res.blockedSpecs.some((b) => b.variable_id === 'UNKNOWN_CUSTOM_VAR'));
+  assert.equal(h07Res.syntheticCells.filter((c) => c.matrix_id === 'MI06').length, 3);
+
+  // H08: Empty Q -> zero denominators never fabricate 100% coverage
+  const h08Res = resolveRequiredCellsByKeyOperational({
+    specs: [],
+    period,
+    realCellsPool: [],
+    seed: 20260401,
+    dataAccess: 'LOCAL_SNAPSHOT',
+  });
+  assert.equal(h08Res.coverageBreakdown.total_required_keys, 0);
+  assert.equal(h08Res.coverageBreakdown.cobertura_real_pct, 0);
+  assert.equal(h08Res.coverageBreakdown.cobertura_sintetica_pct, 0);
+});
+

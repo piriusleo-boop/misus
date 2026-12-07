@@ -868,3 +868,125 @@ test('AUTO-36: Backend validator rejects LLM-supplied observed_cells, fabricated
   const toolAllowed = executeAllowlistedAgentTool('getTerritoryOptions', { query: 'São Paulo' });
   assert.equal(toolAllowed.ok, true);
 });
+
+/* ========================= MISUS_HYBRID_PATCH_ H09–H12 ========================= */
+
+test('MISUS_HYBRID_PATCH_H09_H10_H11_H12: Colisão zero entre estratos/versões, supersessão F23 exata, honestidade LOCAL_SNAPSHOT vs AUTHORIZED_REFRESH e reprodutibilidade determinística', async () => {
+  const territory = territoryCatalog.getById('UF-29')!; // Bahia
+  const period = normalizePeriodInterval('2024');
+
+  // H09: Distinct strata & distinct measure_definition_version produce distinct cell_ids (zero collision)
+  const specsStrata = compileRequiredCellSpecs({
+    targetMatrices: ['MI06'],
+    territories: [territory],
+    periods: [period],
+    strata: ['URBANO', 'RURAL'],
+  });
+  const resStrata = resolveRequiredCellsByKey({
+    specs: specsStrata,
+    period,
+    orchestrationPolicy: 'AUTO_REAL_FIRST',
+    realCellsPool: [],
+    seed: 20260401,
+    dataAccess: 'LOCAL_SNAPSHOT',
+  });
+  const popCells = resStrata.syntheticCells.filter((c) => c.variable_id === 'POP_TOTAL');
+  assert.equal(popCells.length, 2);
+  assert.notEqual(popCells[0].cell_id, popCells[1].cell_id, 'Estratos distintos jamais podem colidir em cell_id');
+
+  const baseSpec = specsStrata[0];
+  const specV1 = { ...baseSpec, measure_definition_version: '1.0.0' };
+  const specV2 = { ...baseSpec, measure_definition_version: '2.0.0' };
+  const resVersions = resolveRequiredCellsByKey({
+    specs: [specV1, specV2],
+    period,
+    orchestrationPolicy: 'AUTO_REAL_FIRST',
+    realCellsPool: [],
+    seed: 20260401,
+    dataAccess: 'LOCAL_SNAPSHOT',
+  });
+  assert.equal(resVersions.syntheticCells.length, 2);
+  assert.notEqual(
+    resVersions.syntheticCells[0].cell_id,
+    resVersions.syntheticCells[1].cell_id,
+    'Versões distintas de medida jamais podem colidir em cell_id',
+  );
+
+  // H11: LOCAL_SNAPSHOT performs zero external fetches and NEVER records ACCESS_FAILED on synthetic cells
+  assert.ok(
+    resStrata.syntheticCells.every((c) => c.provenance.realAccessStatus !== 'ACCESS_FAILED'),
+    'LOCAL_SNAPSHOT não pode fabricar realAccessStatus=ACCESS_FAILED',
+  );
+  // H12: Deterministic reproducibility + hypothetical 500_000 premise labeled as simulation premise
+  const resStrataRepeat = resolveRequiredCellsByKey({
+    specs: specsStrata,
+    period,
+    orchestrationPolicy: 'AUTO_REAL_FIRST',
+    realCellsPool: [],
+    seed: 20260401,
+    dataAccess: 'LOCAL_SNAPSHOT',
+  });
+  assert.deepEqual(
+    resStrata.syntheticCells.map((c) => ({ id: c.cell_id, val: c.value })),
+    resStrataRepeat.syntheticCells.map((c) => ({ id: c.cell_id, val: c.value })),
+  );
+  assert.ok(
+    resStrata.syntheticCells.every(
+      (c) =>
+        Boolean(c.syntheticSpecMeta) &&
+        !c.scopeBinding &&
+        Boolean(c.provenance.syntheticRunId) &&
+        Boolean(c.provenance.syntheticSpecSha256),
+    ),
+  );
+
+  // H10 & H11 (AUTHORIZED_REFRESH): real update on exact key supersedes prior synthetic task via F23,
+  // while a failing official fetch does not crash other eligible keys
+  const orch = new AutoDataOrchestrator();
+  const initialRun = await orch.runAutomatedAnalysis({
+    profileId: 'MIS-01',
+    territoryId: 'UF-29',
+    period: '2024',
+    dataAccess: 'LOCAL_SNAPSHOT',
+    useGemini: false,
+  });
+  const initialTaskId = initialRun.task.taskId;
+  assert.ok(
+    initialRun.task.cells.some(
+      (c) => c.matrix_id === 'MI06' && c.variable_id === 'POP_TOTAL' && c.data_nature === 'SINTÉTICO',
+    ),
+  );
+
+  let fetchCalls = 0;
+  const refreshWithError = await orch.runAutomatedAnalysis({
+    profileId: 'MIS-01',
+    territoryId: 'UF-29',
+    period: '2023',
+    dataAccess: 'AUTHORIZED_REFRESH',
+    lookupOverride: makeFakePublicDnsLookup(),
+    fetchOverride: async () => {
+      fetchCalls++;
+      return new Response('Service Unavailable', { status: 503 });
+    },
+    useGemini: false,
+  });
+  assert.ok(fetchCalls >= 1, 'AUTHORIZED_REFRESH deve consultar conectores no escopo antes do fallback');
+  assert.ok(refreshWithError.task.cells.length > 0, 'Falha de fonte oficial não derruba chaves elegíveis');
+
+  // Sync valid real UF-29 2024 population -> supersedes initialTaskId without revoking 2023 task
+  const syncReal = await orch.runSyncOnlyJob({
+    territoryId: 'UF-29',
+    period: '2024',
+    datasetIds: ['DS-IBGE-SIDRA-POP-6579'],
+    forceRefresh: true,
+    lookupOverride: makeFakePublicDnsLookup(),
+    fetchOverride: async () =>
+      makeMockJsonResponse([
+        { NC: 'Nível Territorial', D1C: '29', D1N: 'Bahia', D2C: '9324', D3C: '2024', V: 'Valor' },
+        { NC: '3', D1C: '29', D1N: 'Bahia', D2C: '9324', D3C: '2024', V: '14850513' },
+      ]),
+  });
+  assert.ok(syncReal.report.f23_invalidated_task_ids.includes(initialTaskId));
+  assert.equal(syncReal.report.f23_invalidated_task_ids.includes(refreshWithError.task.taskId), false);
+});
+

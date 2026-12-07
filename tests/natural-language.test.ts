@@ -12,10 +12,14 @@ import test from 'node:test';
 import { MANDATORY_SUS_DISCLAIMER, type ProvenanceRecord } from '../shared/contracts/misus.ts';
 import {
   cleanInternalCodes,
+  formatCompatFactorHuman,
   formatDataNatureHuman,
   formatEpistemicStateHuman,
+  formatMatrixBlockHuman,
   formatNumberPtBr,
   formatPeriodHuman,
+  formatRecommendedActionHuman,
+  MANDATORY_HYBRID_POLICY_LABEL,
   sanitizeUserError,
 } from '../src/lib/naturalLanguage.ts';
 import { buildHumanProvenanceSections, buildProvenance24Fields } from '../src/lib/provenanceFields.ts';
@@ -166,3 +170,60 @@ test('NL-05: Number, period, internal-code cleaning, and error sanitization help
   const friendlyErr = sanitizeUserError(new Error('HTTP 500 Internal SyntaxError: Unexpected token < in JSON'));
   assert.doesNotMatch(friendlyErr, /500|SyntaxError|JSON/i);
 });
+
+test('MISUS_HYBRID_PATCH_H17_H18_H20: Tradução determinística de bloqueios e fatores K01-K08 sem jargão interno nem confusão de N/A com aprovado', () => {
+  assert.equal(
+    MANDATORY_HYBRID_POLICY_LABEL,
+    'Modo híbrido automático — informações oficiais priorizadas; informações simuladas complementam somente as lacunas admissíveis.',
+  );
+
+  // H17: Exact legacy messages replaced cleanly
+  const msgMean = formatMatrixBlockHuman('n = 0 células numéricas observadas.');
+  assert.equal(msgMean, 'Não há valores numéricos válidos para calcular este resultado no recorte escolhido.');
+  assert.doesNotMatch(msgMean, /n\s*=\s*0|K02_KEYS_EXPLICIT|NC07\/P07|fail-closed/);
+
+  const msgK02 = formatMatrixBlockHuman(
+    'K02_KEYS_EXPLICIT — Chaves relacionais explícitas ausentes (NC07/P07 fail-closed, zero default demo keys)',
+  );
+  assert.equal(msgK02, 'Não há informações suficientes para relacionar estas duas dimensões no mesmo recorte.');
+  assert.doesNotMatch(msgK02, /K02_KEYS_EXPLICIT|NC07\/P07|fail-closed/);
+
+  const msgAction = formatRecommendedActionHuman(
+    'Verifique a homogeneidade dimensional das entradas antes de recalcular ou forneça chaves explícitas.',
+  );
+  assert.doesNotMatch(msgAction, /homogeneidade dimensional|chaves explícitas/i);
+
+  // H17: K02 pass vs fail vs N/A distinguished strictly
+  const k02Pass = formatCompatFactorHuman({
+    factorId: 'K02',
+    name: 'K02_KEYS_EXPLICIT',
+    pass: 1,
+    applicable: true,
+    witness: 'Chaves explícitas presentes: 1×1',
+  });
+  assert.equal(k02Pass.statusLabel, 'Atendido');
+  assert.equal(k02Pass.explanation, 'Foram identificadas informações que podem ser relacionadas no recorte selecionado.');
+  assert.doesNotMatch(`${k02Pass.title} ${k02Pass.explanation}`, /K02_KEYS_EXPLICIT|0|1|fail-closed/);
+
+  const k02Fail = formatCompatFactorHuman({
+    factorId: 'K02',
+    name: 'K02_KEYS_EXPLICIT',
+    pass: 0,
+    applicable: true,
+    witness: 'Chaves relacionais explícitas ausentes (NC07/P07)',
+  });
+  assert.equal(k02Fail.statusLabel, 'Impedimento');
+  assert.equal(k02Fail.explanation, 'Não há informações suficientes para relacionar estas duas dimensões no mesmo recorte.');
+
+  const k06Na = formatCompatFactorHuman({
+    factorId: 'K06',
+    name: 'K06_UNIT_COMPAT',
+    pass: 1,
+    applicable: false,
+    witness: 'N/A',
+  });
+  assert.equal(k06Na.statusLabel, 'Não aplicável');
+  assert.equal(k06Na.explanation, 'Este critério não se aplica a esta relação.');
+  assert.notEqual(k06Na.statusLabel, 'Atendido');
+});
+

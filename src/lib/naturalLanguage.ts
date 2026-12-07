@@ -243,49 +243,58 @@ export function formatProfileSubtitleHuman(profileId: ProfileId | string, fallba
 
 /* ========================= POLÍTICAS DE DADOS E MODOS ========================= */
 
+export const MANDATORY_HYBRID_POLICY_LABEL =
+  'Modo híbrido automático — informações oficiais priorizadas; informações simuladas complementam somente as lacunas admissíveis.';
+
 export const ORCHESTRATION_POLICY_HUMAN: Record<
   OrchestrationPolicy,
   { label: string; description: string }
 > = {
   AUTO_REAL_FIRST: {
-    label: 'Priorizar informações oficiais e sinalizar lacunas (Recomendado)',
+    label: MANDATORY_HYBRID_POLICY_LABEL,
     description:
-      'Busca primeiro informações públicas oficiais disponíveis; quando algum dado não existir, identifica a lacuna com transparência.',
+      'Prioriza informações públicas oficiais válidas para cada chave; onde houver lacuna com método interno admissível, complementa com simulação claramente rotulada e preserva como lacuna explícita os itens não sintetizáveis.',
   },
   STRICT_REAL: {
-    label: 'Utilizar somente informações reais de fontes oficiais',
+    label: 'Registro histórico: somente informações reais de fontes oficiais',
     description:
-      'Trabalha apenas com dados reais disponíveis. Onde não houver informação oficial, o item permanece sem valor.',
+      'Política histórica anterior ao modo híbrido obrigatório. Novas análises utilizam automaticamente o modo híbrido.',
   },
   HYBRID_AUTHORIZED: {
-    label: 'Combinar informações oficiais com simulações sinalizadas',
+    label: MANDATORY_HYBRID_POLICY_LABEL,
     description:
-      'Utiliza dados oficiais onde existirem e preenche lacunas com valores simulados claramente separados dos dados reais.',
+      'Utiliza dados oficiais onde existirem e preenche lacunas admissíveis com valores simulados claramente separados dos dados reais.',
   },
   SYNTHETIC_ISOLATED: {
-    label: 'Realizar análise demonstrativa com informações simuladas',
+    label: 'Registro histórico: análise demonstrativa com informações simuladas',
     description:
-      'Usa um conjunto demonstrativo de informações simuladas para explorar como a ferramenta organiza e apresenta os resultados.',
+      'Política histórica anterior ao modo híbrido obrigatório. Novas análises utilizam automaticamente o modo híbrido.',
   },
 };
 
 export function formatOrchestrationPolicyHuman(policy?: OrchestrationPolicy | string): string {
-  if (policy && policy in ORCHESTRATION_POLICY_HUMAN) {
+  if (policy === 'AUTO_REAL_FIRST' || policy === 'HYBRID_AUTHORIZED' || !policy) {
+    return MANDATORY_HYBRID_POLICY_LABEL;
+  }
+  if (policy in ORCHESTRATION_POLICY_HUMAN) {
     return ORCHESTRATION_POLICY_HUMAN[policy as OrchestrationPolicy].label;
   }
-  return 'Priorizar informações oficiais';
+  return MANDATORY_HYBRID_POLICY_LABEL;
 }
 
 export function formatExecutionModeHuman(mode: ExecutionMode | string): string {
   switch (mode) {
+    case 'REAL':
     case 'REAL_STRICT':
       return 'Somente informações reais de fontes oficiais';
+    case 'HÍBRIDO':
     case 'HIBRIDO_AUTORIZADO':
-      return 'Combinação de informações oficiais e simuladas';
+      return MANDATORY_HYBRID_POLICY_LABEL;
+    case 'SINTÉTICO':
     case 'SINTETICO_ISOLADO':
       return 'Análise demonstrativa com informações simuladas';
     default:
-      return 'Modo de análise definido';
+      return MANDATORY_HYBRID_POLICY_LABEL;
   }
 }
 
@@ -656,3 +665,273 @@ export function sanitizeUserError(error: unknown, fallback?: string): string {
     ? cleaned
     : (fallback ?? 'Não foi possível concluir esta etapa no momento. Tente novamente em instantes.');
 }
+
+/* ========================= TRADUÇÃO DETERMINÍSTICA DE BLOQUEIOS E FATORES K (P07.1) ========================= */
+
+/**
+ * Traduz motivos técnicos de ausência, bloqueio ou restrição de matrizes/cruzamentos
+ * para português claro voltado ao usuário do SUS, sem ocultar falhas nem inventar aprovação.
+ */
+export function formatMatrixBlockHuman(raw: string | null | undefined): string {
+  if (!raw || !raw.trim()) return '';
+  const text = raw.trim();
+
+  if (/n\s*=\s*0\s+células numéricas observadas|não há valores numéricos válidos/i.test(text)) {
+    return 'Não há valores numéricos válidos para calcular este resultado no recorte escolhido.';
+  }
+  if (/K02_KEYS_EXPLICIT|chaves relacionais explícitas ausentes|zero default demo keys|sem chaves relacionais/i.test(text)) {
+    return 'Não há informações suficientes para relacionar estas duas dimensões no mesmo recorte.';
+  }
+  if (/modo REAL estrito bloqueou síntese|STRICT_REAL bloqueou/i.test(text)) {
+    return 'Nesta análise anterior, a ausência de informações oficiais impediu a complementação por simulação. Uma nova análise utilizará o modo híbrido obrigatório.';
+  }
+  if (/sem modelo sintético admissível|não sintetizável|jamais pode ser sintetizad|não pode ser sintetizad|sem modelo.*sintético/i.test(text)) {
+    return 'Esta informação depende de registro, documento ou evidência verificável e não pode ser simulada.';
+  }
+  if (/modelo inexistente|não há.*modelo de simulação|sem modelo interno/i.test(text)) {
+    return 'Não há um método de simulação disponível para este indicador.';
+  }
+  if (/K03|cardinalidade|fan-?out|N:N|M:N|muitos-para-muitos|duplicat/i.test(text)) {
+    return 'A relação poderia contar o mesmo registro mais de uma vez e foi bloqueada por segurança.';
+  }
+  if (/K04|K05|período.*divergen|território.*divergen|recorte.*incompatív/i.test(text)) {
+    return 'As informações referem-se a períodos ou territórios não comparáveis.';
+  }
+  if (/K06|unidades?.*incompatív|grandezas? diferentes|moeda/i.test(text)) {
+    return 'As medidas não podem ser combinadas diretamente porque representam grandezas ou unidades diferentes.';
+  }
+  if (/K07|universo|grão.*diferent|granularidade/i.test(text)) {
+    return 'As informações representam populações ou níveis de detalhe diferentes.';
+  }
+  if (/K08|scopeBinding|recibo.*inválid|origem.*inválid|não verificad.*especificaç/i.test(text)) {
+    return 'Uma ou mais informações não passaram pela verificação necessária para esta relação.';
+  }
+  if (/sem contrato de cruzamento|fora da vizinhança contratada|não existe.*contrato/i.test(text)) {
+    return 'Não existe uma regra validada para relacionar diretamente estas dimensões.';
+  }
+  if (/fora do escopo selecionado|dimensão não selecionada/i.test(text)) {
+    return 'Esta dimensão não foi incluída no recorte selecionado para esta análise.';
+  }
+  if (/revogad|F23/i.test(text)) {
+    return 'Este resultado precisa ser revisto porque uma informação utilizada foi substituída ou invalidada.';
+  }
+  if (/LOCAL_SNAPSHOT|acesso local|não houve atualização externa/i.test(text)) {
+    return 'Esta análise utiliza as informações locais disponíveis; não houve atualização externa.';
+  }
+  if (/ACCESS_FAILED|falha ao consultar fonte|não foi possível obter a informação oficial/i.test(text)) {
+    return 'Não foi possível obter a informação oficial nesta consulta.';
+  }
+  if (/release_global|revisão humana obrigatória/i.test(text)) {
+    return 'Os resultados servem ao apoio analítico; não equivalem a uma decisão institucional aprovada.';
+  }
+  if (/D11|D12|alternativa B|RCEI|BML|faltam.*entradas|entradas insuficientes/i.test(text)) {
+    return 'Ainda faltam informações necessárias para este cálculo.';
+  }
+
+  return formatLimitationHuman(text)
+    .replace(/\(\s*§[^)]*\)/g, '')
+    .replace(/\b(?:K0[1-8]_[A-Z_]+|K0[1-8]|NC\d{2}\/P\d{2}|AUTO-\d+|fail-closed|Q_REAL|Q_SYNTH|Q_BLOCK|Q_real|Q_synth|Q_block)\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\(\s*\)/g, '')
+    .trim();
+}
+
+/**
+ * Traduz recomendações de ação para português claro sem sugerir chaves computacionais.
+ */
+export function formatRecommendedActionHuman(raw: string | null | undefined): string {
+  if (!raw || !raw.trim()) return '';
+  const text = raw.trim();
+  if (/homogeneidade dimensional|chaves explícitas|forneça chaves|NC07/i.test(text)) {
+    return 'Consulte os dados disponíveis de cada dimensão ou selecione medidas com unidade, período e recorte compatíveis.';
+  }
+  return formatMatrixBlockHuman(text);
+}
+
+/**
+ * Traduz um fator individual K01–K08 da Metamatriz K para apresentação humana clara (P07.1),
+ * distinguindo explicitamente Atendido (pass=1), Impedimento (pass=0) e Não aplicável (applicable=false).
+ */
+export function formatCompatFactorHuman(factor: {
+  factorId: string;
+  name: string;
+  pass: 0 | 1;
+  applicable: boolean;
+  witness: string;
+}): {
+  title: string;
+  statusLabel: string;
+  tone: 'emerald' | 'rose' | 'slate';
+  explanation: string;
+  action: string;
+} {
+  const titles: Record<string, string> = {
+    K01: 'Contrato da relação',
+    K02: 'Correspondência no recorte',
+    K03: 'Proteção contra duplicidade',
+    K04: 'Compatibilidade de período',
+    K05: 'Compatibilidade territorial',
+    K06: 'Compatibilidade de unidades',
+    K07: 'Compatibilidade de população e detalhe',
+    K08: 'Verificação de origem e validade',
+  };
+
+  const title = titles[factor.factorId] ?? 'Critério de compatibilidade';
+
+  if (factor.applicable === false) {
+    return {
+      title,
+      statusLabel: 'Não aplicável',
+      tone: 'slate',
+      explanation: 'Este critério não se aplica a esta relação.',
+      action: '',
+    };
+  }
+
+  if (factor.pass === 1) {
+    switch (factor.factorId) {
+      case 'K01':
+        return {
+          title,
+          statusLabel: 'Atendido',
+          tone: 'emerald',
+          explanation: 'Existe regra validada para relacionar estas dimensões.',
+          action: '',
+        };
+      case 'K02':
+        return {
+          title,
+          statusLabel: 'Atendido',
+          tone: 'emerald',
+          explanation: 'Foram identificadas informações que podem ser relacionadas no recorte selecionado.',
+          action: 'Os demais critérios de compatibilidade ainda precisam ser atendidos.',
+        };
+      case 'K03':
+        return {
+          title,
+          statusLabel: 'Atendido',
+          tone: 'emerald',
+          explanation: 'A ligação preserva a contagem sem multiplicar registros indevidamente.',
+          action: '',
+        };
+      case 'K04':
+        return {
+          title,
+          statusLabel: 'Atendido',
+          tone: 'emerald',
+          explanation: 'Os períodos de referência são compatíveis para comparação.',
+          action: '',
+        };
+      case 'K05':
+        return {
+          title,
+          statusLabel: 'Atendido',
+          tone: 'emerald',
+          explanation: 'Os territórios analisados correspondem ao mesmo recorte.',
+          action: '',
+        };
+      case 'K06':
+        return {
+          title,
+          statusLabel: 'Atendido',
+          tone: 'emerald',
+          explanation: 'As grandezas e unidades de medida são compatíveis com a operação.',
+          action: '',
+        };
+      case 'K07':
+        return {
+          title,
+          statusLabel: 'Atendido',
+          tone: 'emerald',
+          explanation: 'As informações representam populações e níveis de detalhe compatíveis.',
+          action: '',
+        };
+      case 'K08':
+        return {
+          title,
+          statusLabel: 'Atendido',
+          tone: 'emerald',
+          explanation: 'A origem, o recorte e a integridade das informações foram verificados.',
+          action: '',
+        };
+      default:
+        return {
+          title,
+          statusLabel: 'Atendido',
+          tone: 'emerald',
+          explanation: 'Critério de compatibilidade atendido para este recorte.',
+          action: '',
+        };
+    }
+  }
+
+  // factor.pass === 0
+  switch (factor.factorId) {
+    case 'K01':
+      return {
+        title,
+        statusLabel: 'Impedimento',
+        tone: 'rose',
+        explanation: 'Não existe uma regra validada para relacionar diretamente estas dimensões.',
+        action: 'Os resultados individuais permanecem disponíveis.',
+      };
+    case 'K02':
+      return {
+        title,
+        statusLabel: 'Impedimento',
+        tone: 'rose',
+        explanation: 'Não há informações suficientes para relacionar estas duas dimensões no mesmo recorte.',
+        action: 'Consulte os dados disponíveis de cada dimensão. A relação será calculada se existirem informações compatíveis.',
+      };
+    case 'K03':
+      return {
+        title,
+        statusLabel: 'Impedimento',
+        tone: 'rose',
+        explanation: 'A relação poderia contar o mesmo registro mais de uma vez.',
+        action: 'A comparação exige uma correspondência ou regra de distribuição validada.',
+      };
+    case 'K04':
+    case 'K05':
+      return {
+        title,
+        statusLabel: 'Impedimento',
+        tone: 'rose',
+        explanation: 'As informações referem-se a períodos ou territórios não comparáveis.',
+        action: 'Use o mesmo recorte ou uma correspondência validada.',
+      };
+    case 'K06':
+      return {
+        title,
+        statusLabel: 'Impedimento',
+        tone: 'rose',
+        explanation: 'As medidas não podem ser combinadas diretamente porque representam grandezas ou unidades diferentes.',
+        action: 'Selecione medidas comparáveis.',
+      };
+    case 'K07':
+      return {
+        title,
+        statusLabel: 'Impedimento',
+        tone: 'rose',
+        explanation: 'As informações representam populações ou níveis de detalhe diferentes.',
+        action: 'Selecione conjuntos comparáveis ou use uma agregação validada.',
+      };
+    case 'K08':
+      return {
+        title,
+        statusLabel: 'Impedimento',
+        tone: 'rose',
+        explanation: 'Uma ou mais informações não passaram pela verificação necessária para esta relação.',
+        action: 'Consulte a origem, o recorte e a validade das informações.',
+      };
+    default:
+      return {
+        title,
+        statusLabel: 'Impedimento',
+        tone: 'rose',
+        explanation: formatMatrixBlockHuman(factor.witness) || 'Critério de compatibilidade não atendido.',
+        action: 'Consulte a origem e o recorte das informações.',
+      };
+  }
+}
+

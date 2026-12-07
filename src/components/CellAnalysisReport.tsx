@@ -37,6 +37,13 @@ import {
   X,
 } from 'lucide-react';
 import type { CellAnalysisReportRecord } from '../../shared/contracts/misus.ts';
+import {
+  formatCompatFactorHuman,
+  formatDataNatureShort,
+  formatEpistemicStateShort,
+  formatMatrixBlockHuman,
+  formatRecommendedActionHuman,
+} from '../lib/naturalLanguage.ts';
 import { buildProvenance24Fields } from '../lib/provenanceFields.ts';
 
 export interface CellAnalysisReportProps {
@@ -50,9 +57,9 @@ export interface CellAnalysisReportProps {
 function formatKindLabel(kind: CellAnalysisReportRecord['targetKind']): string {
   switch (kind) {
     case 'DATA_CELL':
-      return 'Célula de Dados Observada / Sintética';
+      return 'Célula de Dados (Oficial ou Simulada)';
     case 'REQUIRED_SPEC':
-      return 'Lacuna / Requisito Contratual (Q_block)';
+      return 'Lacuna / Requisito Sem Dado Disponível';
     case 'K_POSITION':
       return 'Posição da Metamatriz Direcionada K[i,j]';
     case 'CROSS_RESULT':
@@ -62,7 +69,7 @@ function formatKindLabel(kind: CellAnalysisReportRecord['targetKind']): string {
     case 'HYPEREDGE':
       return 'Hiperaresta Multi-Matriz (H1–H5)';
     case 'CATALOG_FIELD':
-      return 'Campo Contratual Catalogado (CATALOG_ONLY)';
+      return 'Campo Contratual Catalogado';
     default:
       return kind;
   }
@@ -210,26 +217,35 @@ export const CellAnalysisReport: React.FC<CellAnalysisReportProps> = ({
               <div className="rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-2.5">
                 <div className="text-[10px] font-semibold uppercase text-[#52657A]">Natureza do Dado</div>
                 <div className="mt-0.5 font-semibold text-[#1E2F42]">
-                  {report.originAndProvenance.dataNature} ({report.originAndProvenance.originLabel})
+                  {formatDataNatureShort(report.originAndProvenance.dataNature)}
                 </div>
                 <div className="text-[11px] text-[#52657A]">
-                  Máscaras O/V/A: {report.valueAndSemantics.observationMask}/
-                  {report.valueAndSemantics.valueDefinedMask}/{report.valueAndSemantics.admissibilityMask}
+                  {report.originAndProvenance.originLabel}
                 </div>
               </div>
               <div className="rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-2.5">
                 <div className="text-[10px] font-semibold uppercase text-[#52657A]">Estado Epistêmico</div>
                 <div className="mt-0.5 font-semibold text-[#1E2F42]">
-                  {report.originAndProvenance.epistemicState}
+                  {formatEpistemicStateShort(report.originAndProvenance.epistemicState)}
                 </div>
                 <div className="text-[11px] text-[#52657A]">
-                  Status operacional: {report.originAndProvenance.operationalStatus}
+                  {report.valueAndSemantics.observationMask === 1
+                    ? 'Valor observado em registro oficial'
+                    : report.valueAndSemantics.valueDefinedMask === 1
+                      ? 'Valor simulado ou derivado (não observado diretamente)'
+                      : 'Sem valor numérico definido'}
                 </div>
               </div>
               <div className="rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[#52657A]">Status SATYA 2.0</div>
+                <div className="text-[10px] font-semibold uppercase text-[#52657A]">Verificação e Domínio</div>
                 <div className="mt-0.5 font-semibold text-[#1D4E7A]">
-                  {report.originAndProvenance.satyaOperationalStatus}
+                  {report.originAndProvenance.satyaOperationalStatus === 'PROCESSADO'
+                    ? 'Processado'
+                    : report.originAndProvenance.satyaOperationalStatus === 'ACESSO_INDISPONÍVEL'
+                      ? 'Acesso indisponível'
+                      : report.originAndProvenance.satyaOperationalStatus === 'PROCESSAMENTO_INCOMPLETO'
+                        ? 'Processamento incompleto'
+                        : 'Não processado'}
                 </div>
                 <div className="text-[11px] text-[#52657A]">
                   Domínio: {report.valueAndSemantics.domain} (polaridade {report.valueAndSemantics.polarity})
@@ -237,17 +253,24 @@ export const CellAnalysisReport: React.FC<CellAnalysisReportProps> = ({
               </div>
             </div>
             {(report.qualityAndBlocks.missingOrBlockReason || report.qualityAndBlocks.recommendedAction) && (
-              <div className="mt-2.5 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-2.5 text-xs text-[#5C3A00]">
+              <div
+                data-testid="cell-report-block-notice"
+                className="mt-2.5 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-2.5 text-xs text-[#5C3A00]"
+              >
                 {report.qualityAndBlocks.missingOrBlockReason && (
                   <div className="font-semibold">
-                    Motivo da ausência ou bloqueio:{' '}
-                    <span className="font-normal">{report.qualityAndBlocks.missingOrBlockReason}</span>
+                    Motivo da ausência ou impedimento:{' '}
+                    <span className="font-normal">
+                      {formatMatrixBlockHuman(report.qualityAndBlocks.missingOrBlockReason)}
+                    </span>
                   </div>
                 )}
                 {report.qualityAndBlocks.recommendedAction && (
                   <div className="mt-1 font-semibold">
-                    Ação recomendada:{' '}
-                    <span className="font-normal">{report.qualityAndBlocks.recommendedAction}</span>
+                    Orientação:{' '}
+                    <span className="font-normal">
+                      {formatRecommendedActionHuman(report.qualityAndBlocks.recommendedAction)}
+                    </span>
                   </div>
                 )}
               </div>
@@ -406,22 +429,34 @@ export const CellAnalysisReport: React.FC<CellAnalysisReportProps> = ({
               </div>
             </div>
             {report.metamatrixAndCrossings.compatR && (
-              <div className="mt-2.5 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                {report.metamatrixAndCrossings.compatR.factors.map((f) => (
-                  <div
-                    key={f.factorId}
-                    className={`rounded-sm border px-2 py-1.5 text-[11px] ${
-                      f.pass === 1
-                        ? 'border-[#9EC6B0] bg-[#EFF8F3] text-[#185C37]'
-                        : 'border-[#E2A6A6] bg-[#FDF2F2] text-[#7A2020]'
-                    }`}
-                  >
-                    <div className="font-bold">
-                      {f.factorId} — {f.name}: {f.pass === 1 ? '1 (Aprovado)' : '0 (Bloqueado)'}
+              <div
+                data-testid="cell-report-compat-factors"
+                className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4"
+              >
+                {report.metamatrixAndCrossings.compatR.factors.map((f) => {
+                  const human = formatCompatFactorHuman(f);
+                  const cardCls =
+                    human.tone === 'emerald'
+                      ? 'border-[#9EC6B0] bg-[#EFF8F3] text-[#185C37]'
+                      : human.tone === 'slate'
+                        ? 'border-[#CBD8E4] bg-[#F7FAFC] text-[#4F647A]'
+                        : 'border-[#E2A6A6] bg-[#FDF2F2] text-[#7A2020]';
+                  return (
+                    <div
+                      key={f.factorId}
+                      className={`rounded-sm border px-2.5 py-2 text-[11px] ${cardCls}`}
+                    >
+                      <div className="flex items-center justify-between gap-1 font-bold">
+                        <span>{human.title}</span>
+                        <span className="shrink-0 text-[10px] uppercase">{human.statusLabel}</span>
+                      </div>
+                      <div className="mt-1 text-[11px] leading-snug">{human.explanation}</div>
+                      {human.action && (
+                        <div className="mt-1 text-[10px] opacity-90">{human.action}</div>
+                      )}
                     </div>
-                    <div className="mt-0.5 text-[10px]">{f.witness}</div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -438,11 +473,11 @@ export const CellAnalysisReport: React.FC<CellAnalysisReportProps> = ({
             <div className="space-y-1.5 rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] p-2.5">
               <div>
                 <span className="font-semibold text-[#16324F]">Interpretação semântica: </span>
-                <span>{report.valueAndSemantics.semanticInterpretation}</span>
+                <span>{formatMatrixBlockHuman(report.valueAndSemantics.semanticInterpretation)}</span>
               </div>
               <div>
                 <span className="font-semibold text-[#16324F]">Explicação metodológica: </span>
-                <span>{report.formulaAndCalculation.plainLanguageExplanation}</span>
+                <span>{formatMatrixBlockHuman(report.formulaAndCalculation.plainLanguageExplanation)}</span>
               </div>
             </div>
           </section>
@@ -469,15 +504,15 @@ export const CellAnalysisReport: React.FC<CellAnalysisReportProps> = ({
                 ) : (
                   <ul className="mt-1 list-inside list-disc space-y-0.5 text-[11px] text-[#7A2020]">
                     {report.qualityAndBlocks.blockers.map((b, i) => (
-                      <li key={i}>{b}</li>
+                      <li key={i}>{formatMatrixBlockHuman(b)}</li>
                     ))}
                   </ul>
                 )}
               </div>
               <div className="rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[#185C37]">Gates de Qualidade Aprovados</div>
+                <div className="text-[10px] font-semibold uppercase text-[#185C37]">Critérios de Qualidade Atendidos</div>
                 {report.qualityAndBlocks.qualityGatesPassed.length === 0 ? (
-                  <div className="mt-1 text-[11px] text-[#52657A]">Nenhum gate registrado.</div>
+                  <div className="mt-1 text-[11px] text-[#52657A]">Nenhum critério registrado.</div>
                 ) : (
                   <ul className="mt-1 list-inside list-disc space-y-0.5 text-[11px] text-[#185C37]">
                     {report.qualityAndBlocks.qualityGatesPassed.map((g, i) => (
@@ -487,16 +522,44 @@ export const CellAnalysisReport: React.FC<CellAnalysisReportProps> = ({
                 )}
               </div>
               <div className="rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] p-2.5">
-                <div className="text-[10px] font-semibold uppercase text-[#52657A]">Grafo de Dependências F23</div>
+                <div className="text-[10px] font-semibold uppercase text-[#52657A]">Dependências e Atualizações</div>
                 <div className="mt-1 text-[11px] text-[#25364A]">
-                  Nó DAG: <span className="font-mono">{report.revocationAndDependencies.nodeId ?? 'N/A'}</span>
+                  Nó de rastreabilidade: <span className="font-mono">{report.revocationAndDependencies.nodeId ?? 'Não vinculado'}</span>
                 </div>
                 <div className="mt-0.5 text-[11px] text-[#52657A]">
-                  Montante: {report.revocationAndDependencies.upstreamNodeIds.length} · Jusante:{' '}
+                  Origens vinculadas: {report.revocationAndDependencies.upstreamNodeIds.length} · Resultados dependentes:{' '}
                   {report.revocationAndDependencies.downstreamNodeIds.length}
                 </div>
               </div>
             </div>
+            <details
+              data-testid="cell-report-technical-audit"
+              className="mt-2.5 rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-2.5 text-[11px] text-[#31465B]"
+            >
+              <summary className="cursor-pointer font-semibold text-[#1D4E7A]">
+                Detalhes técnicos de auditoria (códigos internos, máscaras e testemunhos)
+              </summary>
+              <div className="mt-2 space-y-1.5 font-mono text-[10px] text-[#25364A]">
+                <div>
+                  status={report.originAndProvenance.operationalStatus} · satya={report.originAndProvenance.satyaOperationalStatus} · masks(O/V/A)={report.valueAndSemantics.observationMask}/{report.valueAndSemantics.valueDefinedMask}/{report.valueAndSemantics.admissibilityMask}
+                </div>
+                {report.qualityAndBlocks.missingOrBlockReason && (
+                  <div>raw_block_reason: {report.qualityAndBlocks.missingOrBlockReason}</div>
+                )}
+                {report.qualityAndBlocks.blockers.length > 0 && (
+                  <div>raw_blockers: {report.qualityAndBlocks.blockers.join(' | ')}</div>
+                )}
+                {report.metamatrixAndCrossings.compatR && (
+                  <div className="space-y-0.5">
+                    {report.metamatrixAndCrossings.compatR.factors.map((f) => (
+                      <div key={f.factorId}>
+                        {f.factorId} ({f.name}): applicable={String(f.applicable)}, pass={f.pass} — {f.witness}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </details>
           </section>
 
           {/* SEÇÃO 8 — GOVERNANÇA SATYA, USOS PERMITIDOS/PROIBIDOS E AVISO SUS */}

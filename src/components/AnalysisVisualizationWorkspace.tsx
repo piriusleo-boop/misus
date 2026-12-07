@@ -9,7 +9,7 @@
  * - MetaMatrixGrid: metamatriz direcionada 20×20 K completa com K01–K08 e diagonal SELF_TRANSFORM (P07)
  * - AnalysisVisualizationWorkspace: roteador visual determinístico (P10) + relatório de célula clicável (P09)
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Eye,
@@ -31,19 +31,27 @@ import type {
   ElementaryOperationSpec,
   MatrixId,
   MatrixViewSpec,
-  OrchestrationPolicy,
   ProfileId,
   RouteId,
   Territory,
   VisualizationKind,
 } from '../../shared/contracts/misus.ts';
-import { MATRIX_IDS, PROFILE_IDS, ROUTE_IDS } from '../../shared/contracts/misus.ts';
+import {
+  MATRIX_IDS,
+  MISUS_ANALYSIS_POLICY,
+  PROFILE_IDS,
+  ROUTE_IDS,
+} from '../../shared/contracts/misus.ts';
 import { MATRICES_MI, ROUTES_METAMATRIX } from '../../shared/registry/catalogs.ts';
 import { misusApi } from '../lib/api.ts';
 import {
   cleanInternalCodes,
+  formatDataNatureShort,
+  formatEpistemicStateShort,
+  formatMatrixBlockHuman,
   formatMatrixNameHuman,
   formatProfileNameHuman,
+  MANDATORY_HYBRID_POLICY_LABEL,
   sanitizeUserError,
 } from '../lib/naturalLanguage.ts';
 import { CellAnalysisReport } from './CellAnalysisReport.tsx';
@@ -166,7 +174,7 @@ export const AnalysisSelectionSummary: React.FC<{
         <div>
           <span className="font-semibold text-[#52657A]">Política e acesso: </span>
           <span>
-            {selection.orchestrationPolicy} · {selection.dataAccess}
+            Modo híbrido automático · {selection.dataAccess === 'AUTHORIZED_REFRESH' ? 'Consulta online autorizada' : 'Base local verificada'}
           </span>
         </div>
       </div>
@@ -334,7 +342,7 @@ export const AnalysisSelectionPanel: React.FC<{
   const [selectedFieldIds, setSelectedFieldIds] = useState<string[]>([]);
   const [selectedOps, setSelectedOps] = useState<ElementaryOperationId[]>(['ABS_DIFF', 'REL_DIFF']);
   const [dataAccess] = useState<DataAccessMode>('LOCAL_SNAPSHOT');
-  const [orchestrationPolicy] = useState<OrchestrationPolicy>('STRICT_REAL');
+  const orchestrationPolicy = MISUS_ANALYSIS_POLICY;
   const [omega0Only] = useState<boolean>(false);
   const [question] = useState<string>('');
 
@@ -342,6 +350,8 @@ export const AnalysisSelectionPanel: React.FC<{
   const [loadingPreview, setLoadingPreview] = useState<boolean>(false);
   const [executing, setExecuting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const previewSeqRef = useRef(0);
+  const execSeqRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -457,33 +467,50 @@ export const AnalysisSelectionPanel: React.FC<{
     question,
   ]);
 
+  useEffect(() => {
+    previewSeqRef.current += 1;
+    execSeqRef.current += 1;
+    setPreview(null);
+  }, [selectionObject]);
+
   const handlePreviewPlan = async () => {
+    const seq = ++previewSeqRef.current;
     setLoadingPreview(true);
     setErrorMsg(null);
     try {
       const res = await misusApi.previewAnalysisPlan(selectionObject);
-      setPreview(res);
+      if (seq === previewSeqRef.current) {
+        setPreview(res);
+      }
     } catch (err: unknown) {
-      setErrorMsg(sanitizeUserError(err, 'Não foi possível gerar a pré-visualização do plano.'));
+      if (seq === previewSeqRef.current) {
+        setErrorMsg(sanitizeUserError(err, 'Não foi possível gerar a pré-visualização do plano.'));
+      }
     } finally {
-      setLoadingPreview(false);
+      if (seq === previewSeqRef.current) {
+        setLoadingPreview(false);
+      }
     }
   };
 
   const handleExecuteSelection = async () => {
+    const seq = ++execSeqRef.current;
     setErrorMsg(null);
     setExecuting(true);
     try {
       let currentPreview = preview;
       if (!currentPreview) {
         currentPreview = await misusApi.previewAnalysisPlan(selectionObject);
+        if (seq !== execSeqRef.current) return;
         setPreview(currentPreview);
       }
       if (!currentPreview.canExecute) {
-        setErrorMsg(
-          currentPreview.blockers?.join(' ') ||
-            'O plano possui bloqueios obrigatórios (ex.: selecione ao menos um território e um período).',
-        );
+        if (seq === execSeqRef.current) {
+          setErrorMsg(
+            currentPreview.blockers?.join(' ') ||
+              'O plano possui bloqueios obrigatórios (ex.: selecione ao menos um território e um período).',
+          );
+        }
         return;
       }
       const res = await misusApi.runAutomatedAnalysis({
@@ -502,13 +529,17 @@ export const AnalysisSelectionPanel: React.FC<{
           selectionObject.question ??
           `Análise granular (${selectionObject.matrixIds.join(', ')}) para ${selectionObject.scope.territoryIds.join(', ')}`,
       });
-      if (onTaskExecuted) {
+      if (seq === execSeqRef.current && onTaskExecuted) {
         onTaskExecuted(res.task);
       }
     } catch (err: unknown) {
-      setErrorMsg(sanitizeUserError(err, 'Não foi possível executar o plano granular selecionado.'));
+      if (seq === execSeqRef.current) {
+        setErrorMsg(sanitizeUserError(err, 'Não foi possível executar o plano granular selecionado.'));
+      }
     } finally {
-      setExecuting(false);
+      if (seq === execSeqRef.current) {
+        setExecuting(false);
+      }
     }
   };
 
@@ -533,6 +564,12 @@ export const AnalysisSelectionPanel: React.FC<{
           Selecione múltiplos territórios, múltiplos períodos, matrizes específicas (MI01–MI20), variáveis executáveis ou
           contratuais e operações elementares. A pré-visualização calcula o escopo exato sem disparar consultas externas.
         </p>
+        <div
+          data-testid="granular-fixed-hybrid-notice"
+          className="mt-2 rounded-sm border border-[#BBD5EE] bg-[#E8F2FC]/60 px-2.5 py-1.5 text-[11px] font-medium text-[#163D61]"
+        >
+          {MANDATORY_HYBRID_POLICY_LABEL}
+        </div>
       </div>
 
       {/* 1. Seleção Multi-Território (sem pré-seleção silenciosa) */}
@@ -931,24 +968,30 @@ export const MatrixDataGrid: React.FC<{
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#E2E8F0] bg-[#F7FAFC] px-3 py-2 text-[11px]">
             <div>
               <span className="font-bold text-[#16324F]">{activeView.title}</span>
-              <span className="ml-2 text-[#52657A]">{activeView.subtitle}</span>
+              <span className="ml-2 text-[#52657A]">{formatMatrixBlockHuman(activeView.subtitle)}</span>
             </div>
             <div className="flex flex-wrap gap-2">
               <span className="rounded-sm border border-[#9EC6B0] bg-[#EFF8F3] px-2 py-0.5 font-semibold text-[#185C37]">
-                Q_real: {activeView.provenanceSummary.realCount}
+                Oficiais: {activeView.provenanceSummary.realCount}
               </span>
               <span className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] px-2 py-0.5 font-semibold text-[#7A4B00]">
-                Q_synth: {activeView.provenanceSummary.syntheticCount}
+                Simulados: {activeView.provenanceSummary.syntheticCount}
               </span>
               <span className="rounded-sm border border-[#E2A6A6] bg-[#FDF2F2] px-2 py-0.5 font-semibold text-[#7A2020]">
-                Q_block: {activeView.provenanceSummary.blockedCount}
+                Lacunas: {activeView.provenanceSummary.blockedCount}
               </span>
             </div>
           </div>
 
+          {activeView.provenanceSummary.realCount === 0 && activeView.provenanceSummary.syntheticCount > 0 && (
+            <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-2.5 text-xs text-[#5C3A00]">
+              <strong>Atenção sobre a origem:</strong> Não foram obtidas informações oficiais válidas para este recorte. A análise apresenta valores simulados — utilize para exploração metodológica, não como diagnóstico oficial.
+            </div>
+          )}
+
           {activeView.emptyOrBlockReason && (
             <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-2.5 text-xs text-[#5C3A00]">
-              <strong>Nota de estado da matriz:</strong> {activeView.emptyOrBlockReason}
+              <strong>Nota de estado da matriz:</strong> {formatMatrixBlockHuman(activeView.emptyOrBlockReason)}
             </div>
           )}
 
@@ -1011,7 +1054,11 @@ export const MatrixDataGrid: React.FC<{
                             >
                               <span className="font-mono text-xs font-bold">{cell.formattedValue}</span>
                               <span className="mt-0.5 text-[10px]">
-                                {cell.epistemicState} · {cell.dataNature}
+                                {col.role === 'DIMENSION'
+                                  ? 'Identificador do recorte'
+                                  : cell.operationalStatus !== 'PASS' && cell.formattedValue === 'Sem dado disponível'
+                                    ? 'Lacuna explícita (sem dado oficial)'
+                                    : `${formatEpistemicStateShort(cell.epistemicState)} · ${formatDataNatureShort(cell.dataNature)}`}
                               </span>
                             </button>
                           </td>
@@ -1195,7 +1242,7 @@ const VIZ_KIND_TABS: Array<{ kind: VisualizationKind; label: string }> = [
   { kind: 'METAMATRIX_K_GRAPH', label: 'Metamatriz Direcionada 20×20 K' },
   { kind: 'BAR_COMPARISON', label: 'Gráfico de Comparação Territorial / Indicadores' },
   { kind: 'TIME_SERIES_LINE', label: 'Série Temporal e Variação' },
-  { kind: 'STACKED_COMPOSITION', label: 'Decomposição de Cobertura (Q_real / Q_synth / Q_block)' },
+  { kind: 'STACKED_COMPOSITION', label: 'Cobertura (Oficiais, Simulados e Lacunas)' },
   { kind: 'MATRIX_HEATMAP', label: 'Ranking de Cenários e Hiperarestas H1–H5' },
 ];
 
@@ -1234,6 +1281,8 @@ export const AnalysisVisualizationWorkspace: React.FC<{
       (c) =>
         typeof c.value === 'number' &&
         Number.isFinite(c.value) &&
+        c.value_defined_mask !== 0 &&
+        c.admissibility_mask !== 0 &&
         (selectedUnitFilter === 'ALL' || c.unit === selectedUnitFilter),
     );
   }, [task.cells, selectedUnitFilter]);
@@ -1333,10 +1382,15 @@ export const AnalysisVisualizationWorkspace: React.FC<{
 
           {numericCellsForSelectedUnit.length === 0 ? (
             <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs text-[#5C3A00]">
-              Nenhuma célula numérica observada para a unidade selecionada neste recorte.
+              Não há valores numéricos válidos para construir o gráfico na unidade selecionada neste recorte.
             </div>
           ) : (
             <div className="space-y-2">
+              {numericCellsForSelectedUnit.every((c) => c.data_nature !== 'REAL') && (
+                <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-2.5 text-xs text-[#5C3A00]">
+                  <strong>Aviso de origem:</strong> nenhum registro oficial válido foi utilizado neste gráfico; todas as barras representam valores simulados para apoio metodológico.
+                </div>
+              )}
               {numericCellsForSelectedUnit.map((c) => {
                 const val = Number(c.value);
                 const widthPct = Math.max(4, Math.min(100, Math.round((Math.abs(val) / maxAbsVal) * 100)));
@@ -1420,29 +1474,29 @@ export const AnalysisVisualizationWorkspace: React.FC<{
           className="space-y-3 rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-4 text-xs text-[#1E2F42]"
         >
           <h4 className="font-bold text-[#16324F]">
-            Decomposição Exata de Cobertura por Chave Planejada (required = Q_real + Q_synth + Q_block)
+            Decomposição de Cobertura por Item Planejado (Oficiais, Simulados e Lacunas)
           </h4>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] p-2.5">
-              <div className="text-[10px] font-bold uppercase text-[#52657A]">Total Planejado (Q_req)</div>
+              <div className="text-[10px] font-bold uppercase text-[#52657A]">Total Planejado</div>
               <div className="text-base font-bold text-[#16324F]">
                 {task.coverageBreakdown?.total_required_keys ?? task.requiredCellSpecs?.length ?? 0}
               </div>
             </div>
             <div className="rounded-sm border border-[#9EC6B0] bg-[#EFF8F3] p-2.5">
-              <div className="text-[10px] font-bold uppercase text-[#185C37]">Oficial Verificado (Q_real)</div>
+              <div className="text-[10px] font-bold uppercase text-[#185C37]">Oficial Verificado</div>
               <div className="text-base font-bold text-[#185C37]">
                 {task.coverageBreakdown?.real_keys_count ?? 0}
               </div>
             </div>
             <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-2.5">
-              <div className="text-[10px] font-bold uppercase text-[#7A4B00]">Sintético Rotulado (Q_synth)</div>
+              <div className="text-[10px] font-bold uppercase text-[#7A4B00]">Simulado Rotulado</div>
               <div className="text-base font-bold text-[#7A4B00]">
                 {task.coverageBreakdown?.synthetic_keys_count ?? 0}
               </div>
             </div>
             <div className="rounded-sm border border-[#E2A6A6] bg-[#FDF2F2] p-2.5">
-              <div className="text-[10px] font-bold uppercase text-[#7A2020]">Bloqueado / Lacuna (Q_block)</div>
+              <div className="text-[10px] font-bold uppercase text-[#7A2020]">Lacuna sem Informação</div>
               <div className="text-base font-bold text-[#7A2020]">
                 {task.coverageBreakdown?.blocked_keys_count ?? 0}
               </div>
@@ -1508,7 +1562,9 @@ export const AnalysisVisualizationWorkspace: React.FC<{
                   {h.missingMatrices.join(', ') || 'Nenhuma'}
                 </div>
                 {h.blockers.length > 0 && (
-                  <div className="mt-1 text-[11px]">{h.blockers.join(' | ')}</div>
+                  <div className="mt-1 text-[11px]">
+                    {h.blockers.map((b) => formatMatrixBlockHuman(b)).join(' · ')}
+                  </div>
                 )}
               </button>
             ))}

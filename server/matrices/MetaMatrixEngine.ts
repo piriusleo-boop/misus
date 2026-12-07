@@ -357,33 +357,93 @@ function hasVerifiedScopeBinding(
   return true;
 }
 
+function hasVerifiedSyntheticSpecMeta(cell: MISUSDataCell): boolean {
+  if (cell.data_nature !== 'SINTÉTICO') return false;
+  const m = cell.syntheticSpecMeta;
+  if (!m) return false;
+  if (
+    typeof m.spec_key !== 'string' ||
+    m.spec_key.trim().length === 0 ||
+    typeof m.territory_id !== 'string' ||
+    m.territory_id.trim().length === 0 ||
+    typeof m.reference_period !== 'string' ||
+    m.reference_period.trim().length === 0 ||
+    typeof m.grain !== 'string' ||
+    m.grain.trim().length === 0 ||
+    typeof m.stratum_id !== 'string' ||
+    m.stratum_id.trim().length === 0 ||
+    typeof m.measure_definition_version !== 'string' ||
+    m.measure_definition_version.trim().length === 0
+  ) {
+    return false;
+  }
+  if (cell.entity_id !== m.territory_id || cell.period !== m.reference_period || cell.stratum !== m.stratum_id) {
+    return false;
+  }
+  if (!Array.isArray(cell.lineage_ids) || !cell.lineage_ids.includes(m.spec_key)) {
+    return false;
+  }
+  if (!cell.provenance?.syntheticRunId || !cell.provenance?.syntheticSpecSha256) {
+    return false;
+  }
+  return true;
+}
+
 /**
- * Extracts a canonical relational row key from a cell NEVER falling back to cell_id (P07.2 / WV19).
+ * Extracts a canonical relational row key from a cell NEVER falling back to cell_id (P05 / P07.2 / WV19).
+ * - REAL cells derive key strictly from verified `scopeBinding`.
+ * - SINTÉTICO cells derive key strictly from verified `syntheticSpecMeta` / `RequiredCellSpec` lineage (never forging `scopeBinding`).
+ * - Both origins produce the exact same canonical key shape: `${territoryId}::${period}::${grain}::${stratum}`.
  */
 export function extractRelationalKeyFromCell(
   cell: MISUSDataCell,
   strictFactualMode: boolean,
   verifyScopeReceipt?: (cell: MISUSDataCell) => boolean,
 ): string {
-  if (strictFactualMode) {
-    if (cell.data_nature === 'REAL' && !hasVerifiedScopeBinding(cell, verifyScopeReceipt)) {
-      return '';
+  if (cell.data_nature === 'REAL') {
+    if (strictFactualMode) {
+      if (!hasVerifiedScopeBinding(cell, verifyScopeReceipt)) {
+        return '';
+      }
+      const sb = cell.scopeBinding!;
+      return `${sb.territoryId.trim()}::${sb.period.trim()}::${sb.grain.trim()}::${(cell.stratum || 'GERAL').trim()}`;
     }
     if (cell.scopeBinding && cell.scopeBinding.territoryId && cell.scopeBinding.period && cell.scopeBinding.grain) {
       return `${cell.scopeBinding.territoryId.trim()}::${cell.scopeBinding.period.trim()}::${cell.scopeBinding.grain.trim()}::${(cell.stratum || 'GERAL').trim()}`;
     }
-    const entityKey = (cell.entity_id || '').trim();
-    if (entityKey.length > 0 && cell.territory && cell.period) {
-      return entityKey;
+    const explicitEntity = (cell.entity_id || '').trim();
+    if (explicitEntity.length > 0 && explicitEntity !== cell.cell_id) {
+      return explicitEntity;
     }
     return '';
   }
-  const explicitEntity = (cell.entity_id || '').trim();
-  if (explicitEntity.length > 0) {
-    return explicitEntity;
+
+  if (cell.data_nature === 'SINTÉTICO') {
+    if (hasVerifiedSyntheticSpecMeta(cell)) {
+      const m = cell.syntheticSpecMeta!;
+      return `${m.territory_id.trim()}::${m.reference_period.trim()}::${m.grain.trim()}::${m.stratum_id.trim()}`;
+    }
+    if (strictFactualMode) {
+      return '';
+    }
+    const explicitEntity = (cell.entity_id || '').trim();
+    if (explicitEntity.length > 0 && explicitEntity !== cell.cell_id) {
+      return explicitEntity;
+    }
+    return '';
   }
+
   if (cell.scopeBinding && cell.scopeBinding.territoryId && cell.scopeBinding.period && cell.scopeBinding.grain) {
+    if (strictFactualMode && !hasVerifiedScopeBinding(cell, verifyScopeReceipt)) {
+      return '';
+    }
     return `${cell.scopeBinding.territoryId.trim()}::${cell.scopeBinding.period.trim()}::${cell.scopeBinding.grain.trim()}::${(cell.stratum || 'GERAL').trim()}`;
+  }
+  if (!strictFactualMode) {
+    const explicitEntity = (cell.entity_id || '').trim();
+    if (explicitEntity.length > 0 && explicitEntity !== cell.cell_id) {
+      return explicitEntity;
+    }
   }
   return '';
 }
@@ -420,11 +480,11 @@ function inferDistinctMeta(cells: MISUSDataCell[] | undefined, field: 'period' |
     new Set(
       cells
         .map((c) => {
-          if (field === 'territory' && c.scopeBinding?.territoryId) {
-            return c.scopeBinding.territoryId;
+          if (field === 'territory') {
+            return c.scopeBinding?.territoryId ?? c.syntheticSpecMeta?.territory_id ?? c.territory;
           }
-          if (field === 'period' && c.scopeBinding?.period) {
-            return c.scopeBinding.period;
+          if (field === 'period') {
+            return c.scopeBinding?.period ?? c.syntheticSpecMeta?.reference_period ?? c.period;
           }
           return c[field];
         })
@@ -439,7 +499,7 @@ function inferDistinctGrain(cells: MISUSDataCell[] | undefined): string | undefi
   const vals = Array.from(
     new Set(
       cells
-        .map((c) => c.scopeBinding?.grain ?? c.stratum)
+        .map((c) => c.scopeBinding?.grain ?? c.syntheticSpecMeta?.grain)
         .filter((v): v is string => typeof v === 'string' && v.trim().length > 0),
     ),
   );
@@ -715,6 +775,9 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
   const unverifiedRealScopeCells = strictFactual
     ? suppliedCells.filter((c) => c.data_nature === 'REAL' && !hasVerifiedScopeBinding(c, params.verifyScopeReceipt))
     : [];
+  const unverifiedSyntheticSpecCells = strictFactual
+    ? suppliedCells.filter((c) => c.data_nature === 'SINTÉTICO' && !hasVerifiedSyntheticSpecMeta(c))
+    : [];
 
   const k08Pass: 0 | 1 =
     duplicateCellIds.length === 0 &&
@@ -723,7 +786,8 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
     revokedCells.length === 0 &&
     inadmissibleCells.length === 0 &&
     undefinedCells.length === 0 &&
-    unverifiedRealScopeCells.length === 0
+    unverifiedRealScopeCells.length === 0 &&
+    unverifiedSyntheticSpecCells.length === 0
       ? 1
       : 0;
 
@@ -747,6 +811,9 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
   }
   if (unverifiedRealScopeCells.length > 0) {
     k08FailureReasons.push(`REAL sem scopeBinding criptográfico verificável=${unverifiedRealScopeCells.length}`);
+  }
+  if (unverifiedSyntheticSpecCells.length > 0) {
+    k08FailureReasons.push(`SINTÉTICO sem especificação vinculada verificável=${unverifiedSyntheticSpecCells.length}`);
   }
 
   const k08Witness = !epistemicApplicable
@@ -916,11 +983,14 @@ export function evaluateHyperedge(params: {
   hyperedgeId: string;
   inputsByMatrix: Partial<Record<MatrixId, HyperedgeMatrixInput>>;
   bridgeWeights?: BridgeWeightEntry[];
+  strictFactualMode?: boolean;
+  verifyScopeReceipt?: (cell: MISUSDataCell) => boolean;
 }): HyperedgeEvaluationResult {
   const spec = getHyperedgeSpec(params.hyperedgeId);
   const hid = spec.id as HyperedgeId;
   const meta = HYPEREDGE_METADATA[hid];
   const requiredMatrices = spec.matrices.filter(isValidMatrixId);
+  const strictFactual = Boolean(params.strictFactualMode);
 
   const presentMatrices: MatrixId[] = [];
   const missingMatrices: MatrixId[] = [];
@@ -955,7 +1025,7 @@ export function evaluateHyperedge(params: {
       const raw =
         Array.isArray(inp.keys) && inp.keys.length > 0
           ? inp.keys.map((k) => k.trim()).filter(Boolean)
-          : deriveRelationalKeysFromCells(inp.cells, false);
+          : deriveRelationalKeysFromCells(inp.cells, strictFactual, params.verifyScopeReceipt);
       return new Set(raw);
     });
     const first = Array.from(keySets[0] ?? []);
@@ -1004,8 +1074,8 @@ export function evaluateHyperedge(params: {
     const crossing = executeDirectedCrossing({
       fromMatrix: from,
       toMatrix: to,
-      leftKeys: inpFrom.keys,
-      rightKeys: inpTo.keys,
+      leftKeys: Array.isArray(inpFrom.keys) && inpFrom.keys.length > 0 ? inpFrom.keys : undefined,
+      rightKeys: Array.isArray(inpTo.keys) && inpTo.keys.length > 0 ? inpTo.keys : undefined,
       leftCells: inpFrom.cells,
       rightCells: inpTo.cells,
       periodFrom: inpFrom.period,
@@ -1017,6 +1087,8 @@ export function evaluateHyperedge(params: {
       universeFrom: inpFrom.universe,
       universeTo: inpTo.universe,
       bridgeWeights: params.bridgeWeights,
+      strictFactualMode: strictFactual,
+      verifyScopeReceipt: params.verifyScopeReceipt,
     });
     directedCrossingsChecked.push({
       from,

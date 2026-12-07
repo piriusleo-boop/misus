@@ -45,7 +45,15 @@ import type {
   VisualizationKind,
   VisualizationKindCatalogDescriptor,
 } from '../../shared/contracts/misus.ts';
-import { MATRIX_IDS, PROFILE_IDS, REQUIRED_MATRIX_CONTEXT_KEYS, ROUTE_IDS } from '../../shared/contracts/misus.ts';
+import {
+  MATRIX_IDS,
+  MISUS_ANALYSIS_POLICY,
+  MISUS_ANALYSIS_POLICY_VERSION,
+  normalizeAnalysisPolicy,
+  PROFILE_IDS,
+  REQUIRED_MATRIX_CONTEXT_KEYS,
+  ROUTE_IDS,
+} from '../../shared/contracts/misus.ts';
 import {
   CANDIDATE_INSTITUTIONS,
   CANDIDATE_SUS_SOURCES,
@@ -1418,13 +1426,13 @@ export function validateAnalysisSelectionV1(raw: unknown): {
   ) {
     errors.push(`Modo de acesso 'dataAccess' inválido: '${String(s.dataAccess)}'.`);
   }
-  if (
-    s.orchestrationPolicy !== 'STRICT_REAL' &&
-    s.orchestrationPolicy !== 'AUTO_REAL_FIRST' &&
-    s.orchestrationPolicy !== 'HYBRID_AUTHORIZED' &&
-    s.orchestrationPolicy !== 'SYNTHETIC_ISOLATED'
-  ) {
-    errors.push(`Política 'orchestrationPolicy' inválida: '${String(s.orchestrationPolicy)}'.`);
+  let canonicalPolicy = MISUS_ANALYSIS_POLICY;
+  try {
+    canonicalPolicy = normalizeAnalysisPolicy(s.orchestrationPolicy);
+  } catch (err: unknown) {
+    errors.push(
+      err instanceof Error ? err.message : `Política 'orchestrationPolicy' inválida: '${String(s.orchestrationPolicy)}'.`,
+    );
   }
   if (typeof s.seed !== 'number' || !Number.isSafeInteger(s.seed)) {
     errors.push("Campo 'seed' deve ser inteiro seguro.");
@@ -1679,7 +1687,7 @@ export function validateAnalysisSelectionV1(raw: unknown): {
     transformationRoutineIds,
     visualizationSpecs,
     dataAccess: s.dataAccess as AnalysisSelectionV1['dataAccess'],
-    orchestrationPolicy: s.orchestrationPolicy as AnalysisSelectionV1['orchestrationPolicy'],
+    orchestrationPolicy: canonicalPolicy,
     omega0Only: s.omega0Only as boolean,
     seed: s.seed as number,
     question: typeof s.question === 'string' ? s.question : undefined,
@@ -1929,7 +1937,6 @@ export function buildAnalysisPlanPreview(
   ).map((ds) => {
     const willQueryLive =
       sel.dataAccess === 'AUTHORIZED_REFRESH' &&
-      sel.orchestrationPolicy !== 'SYNTHETIC_ISOLATED' &&
       ds.adapter_status === 'IMPLEMENTADO_LIVE';
     return {
       datasetId: ds.dataset_id,
@@ -1942,9 +1949,7 @@ export function buildAnalysisPlanPreview(
         ? 'Conector oficial ao vivo autorizado para sincronização sob demanda na execução.'
         : sel.dataAccess === 'LOCAL_SNAPSHOT'
           ? 'Modo LOCAL_SNAPSHOT: leitura restrita ao armazenamento local verificado (zero requisição externa).'
-          : ds.adapter_status !== 'IMPLEMENTADO_LIVE'
-            ? `Fonte catalogada com status ${ds.adapter_status} (não simula acesso ao vivo).`
-            : 'Modo SINTÉTICO isolado: consulta externa bloqueada.',
+          : `Fonte catalogada com status ${ds.adapter_status} (não simula acesso ao vivo).`,
     };
   });
 
@@ -2068,6 +2073,7 @@ export function buildAnalysisPlanPreview(
 
   const selectionDigest = sha256Canonical({
     schemaVersion: sel.schemaVersion,
+    policyVersion: MISUS_ANALYSIS_POLICY_VERSION,
     purpose: sel.purpose,
     profileIds: sel.profileIds,
     routeIds: sel.routeIds,
@@ -2084,13 +2090,15 @@ export function buildAnalysisPlanPreview(
     scientificMethodIds: sel.scientificMethodIds,
     transformationRoutineIds: sel.transformationRoutineIds,
     dataAccess: sel.dataAccess,
-    orchestrationPolicy: sel.orchestrationPolicy,
+    orchestrationPolicy: MISUS_ANALYSIS_POLICY,
     omega0Only: sel.omega0Only,
     seed: sel.seed,
   });
 
   const planDigest = sha256Canonical({
     selectionDigest,
+    policyVersion: MISUS_ANALYSIS_POLICY_VERSION,
+    orchestrationPolicy: MISUS_ANALYSIS_POLICY,
     catalogVersion,
     corpusSnapshotHash,
     userSelectedMatrices,
@@ -2226,9 +2234,15 @@ export function executeElementaryOperation(params: {
       : activeCells;
 
   const numericCells = targetCells.filter(
-    (c): c is MISUSDataCell & { value: number } => typeof c.value === 'number' && Number.isFinite(c.value),
+    (c): c is MISUSDataCell & { value: number } =>
+      typeof c.value === 'number' &&
+      Number.isFinite(c.value) &&
+      c.value_defined_mask !== 0 &&
+      c.admissibility_mask !== 0,
   );
-  const missingCells = targetCells.filter((c) => c.value === null || c.value === undefined);
+  const missingCells = targetCells.filter(
+    (c) => c.value === null || c.value === undefined || c.value_defined_mask === 0,
+  );
 
   const fmtNum = (n: number, u?: string | null): string =>
     `${n.toLocaleString('pt-BR', { maximumFractionDigits: 4 })}${u ? ` ${u}` : ''}`;
@@ -2299,19 +2313,27 @@ export function executeElementaryOperation(params: {
     }
 
     case 'COUNT_ROWS': {
-      const nObs = numericCells.length;
+      const nDefined = numericCells.length;
+      const nObservedReal = numericCells.filter(
+        (c) => c.data_nature === 'REAL' && c.observation_mask !== 0,
+      ).length;
+      const nSimulated = numericCells.filter((c) => c.data_nature !== 'REAL').length;
       const nMiss = missingCells.length;
+      const countSummary =
+        nSimulated > 0
+          ? `${nDefined} valor(es) definido(s) (${nObservedReal} oficial(is), ${nSimulated} simulado(s)) · ${nMiss} lacuna(s)`
+          : `${nObservedReal} registro(s) oficial(is) · ${nMiss} lacuna(s)`;
       return wrapResult({
         admissible: true,
-        value: nObs,
-        formattedValue: `${nObs} observado(s) · ${nMiss} lacuna(s)`,
+        value: nDefined,
+        formattedValue: countSummary,
         unit: 'registros',
-        formulaExpression: 'n_obs = |{c : v(c) ≠ ⊥}|; n_missing = |{c : v(c) = ⊥}|',
-        substitutedExpression: `n_obs = ${nObs}; n_missing = ${nMiss}`,
+        formulaExpression: 'n_def = |{c : v(c) ≠ ⊥ ∧ adm(c) = 1}|; n_obs_real = |{c ∈ REAL : obs(c) = 1}|; n_missing = |{c : v(c) = ⊥}|',
+        substitutedExpression: `n_def = ${nDefined} (oficiais=${nObservedReal}, simulados=${nSimulated}); n_missing = ${nMiss}`,
         stepByStep: [
-          `Total de células avaliadas no escopo: ${targetCells.length}.`,
-          `Células com valor numérico definido (n_obs): ${nObs}.`,
-          `Células com ausência explícita (n_missing): ${nMiss}.`,
+          `Total de registros avaliados no recorte: ${targetCells.length}.`,
+          `Valores numéricos válidos e admissíveis: ${nDefined} (${nObservedReal} oficial(is) observado(s) e ${nSimulated} simulado(s)).`,
+          `Registros com ausência explícita: ${nMiss}.`,
         ],
         blockReason: null,
         inputCellsUsed: targetCells,
@@ -2431,8 +2453,8 @@ export function executeElementaryOperation(params: {
           unit: null,
           formulaExpression: 'x̄ = (1/n) ∑_{i=1}^n x_i',
           substitutedExpression: 'n = 0 → ⊥',
-          stepByStep: ['Nenhuma célula numérica observada para cálculo de média.'],
-          blockReason: 'n = 0 células numéricas observadas.',
+          stepByStep: ['Não há valores numéricos válidos para calcular a média no recorte escolhido.'],
+          blockReason: 'Não há valores numéricos válidos para calcular este resultado no recorte escolhido.',
           inputCellsUsed: [],
         });
       }
@@ -2479,8 +2501,8 @@ export function executeElementaryOperation(params: {
           unit: null,
           formulaExpression: 'Med(x)',
           substitutedExpression: 'n = 0 → ⊥',
-          stepByStep: ['Nenhuma célula numérica disponível para cálculo da mediana.'],
-          blockReason: 'n = 0 células numéricas observadas.',
+          stepByStep: ['Não há valores numéricos válidos para calcular a mediana no recorte escolhido.'],
+          blockReason: 'Não há valores numéricos válidos para calcular este resultado no recorte escolhido.',
           inputCellsUsed: [],
         });
       }

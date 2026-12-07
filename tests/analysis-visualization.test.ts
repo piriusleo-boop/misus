@@ -10,6 +10,17 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createMisusApiApp } from '../server.ts';
 import { autoDataOrchestrator } from '../server/data/AutoDataOrchestrator.ts';
+import {
+  CURRENT_MEASURE_DEFINITION_VERSION,
+  compileRequiredCellSpecs,
+  normalizePeriodInterval,
+  resolveRequiredCellsByKey,
+  resolveRequiredCellsByKeyOperational,
+  registerServerScopeBinding,
+  serverScopeReceiptVerifier,
+} from '../server/data/RequirementPlanner.ts';
+import { TERRITORY_CATALOG_VERSION, territoryCatalog } from '../server/data/TerritoryCatalogEngine.ts';
+import { evaluateHyperedge, executeDirectedCrossing } from '../server/matrices/MetaMatrixEngine.ts';
 import { metaMatrixOrchestrator } from '../server/matrices/MetaMatrixOrchestrator.ts';
 import {
   buildAnalysisCatalogBundle,
@@ -26,7 +37,14 @@ import type {
   MISUSDataCell,
   MatrixViewSpec,
 } from '../shared/contracts/misus.ts';
-import { MATRIX_IDS, PROFILE_IDS, ROUTE_IDS } from '../shared/contracts/misus.ts';
+import {
+  MANDATORY_SUS_DISCLAIMER,
+  MATRIX_IDS,
+  MISUS_ANALYSIS_MODE,
+  MISUS_ANALYSIS_POLICY,
+  PROFILE_IDS,
+  ROUTE_IDS,
+} from '../shared/contracts/misus.ts';
 import { buildProvenance24Fields } from '../src/lib/provenanceFields.ts';
 
 function makeBaseSelection(overrides?: Partial<AnalysisSelectionV1>): AnalysisSelectionV1 {
@@ -759,20 +777,39 @@ test('P12 (WV01–WV32) — Exploração Analítica e Web Data Visualization Aut
   // =========================================================================
   // WV27, WV28, WV29 — Isolamento REAL vs SINTÉTICO vs HÍBRIDO e Matrizes Não Sintetizáveis
   // =========================================================================
-  await t.test('WV27–WV29: STRICT_REAL jamais gera células sintéticas; matrizes não sintetizáveis (MI01, MI03, MI05, MI20) nunca recebem Q_SYNTH mesmo em HYBRID_AUTHORIZED', async () => {
+  await t.test('WV27–WV29: Rotas operacionais normalizam STRICT_REAL para política híbrida obrigatória; motor privado STRICT_REAL bloqueia síntese; MI01/MI03/MI05/MI20 nunca recebem Q_SYNTH', async () => {
     const strictSel = makeBaseSelection({
       selectionId: 'SEL-STRICT-REAL',
       orchestrationPolicy: 'STRICT_REAL',
       matrixIds: ['MI01', 'MI03', 'MI05', 'MI12', 'MI15', 'MI18', 'MI20'],
     });
     const strictPlan = buildAnalysisPlanPreview(strictSel);
-    const { task: strictTask } = await autoDataOrchestrator.runAutomatedAnalysis({
+    const { task: normalizedTask } = await autoDataOrchestrator.runAutomatedAnalysis({
       selection: strictSel,
       planDigest: strictPlan.planDigest,
       useGemini: false,
     });
-    assert.equal(strictTask.cells.filter((c) => c.data_nature === 'SINTÉTICO').length, 0);
-    assert.equal(strictTask.coverageBreakdown?.synthetic_keys_count, 0);
+    assert.equal(normalizedTask.orchestrationPolicy, MISUS_ANALYSIS_POLICY);
+    assert.equal(normalizedTask.mode, MISUS_ANALYSIS_MODE);
+    for (const nonSynthMatrix of ['MI01', 'MI03', 'MI05', 'MI20']) {
+      assert.equal(
+        normalizedTask.cells.filter((c) => c.matrix_id === nonSynthMatrix && c.data_nature === 'SINTÉTICO').length,
+        0,
+        `Matriz ${nonSynthMatrix} não sintetizável jamais pode receber célula SINTÉTICO`,
+      );
+    }
+
+    // Private engine STRICT_REAL isolation remains intact
+    const sp = territoryCatalog.getById('UF-35')!;
+    const p2024 = normalizePeriodInterval('2024');
+    const privateStrict = resolveRequiredCellsByKey({
+      specs: compileRequiredCellSpecs({ targetMatrices: ['MI14', 'MI15'], territory: sp, period: p2024 }),
+      period: p2024,
+      orchestrationPolicy: 'STRICT_REAL',
+      realCellsPool: [],
+      seed: 20260401,
+    });
+    assert.equal(privateStrict.syntheticCells.length, 0);
 
     const hybridSel = makeBaseSelection({
       selectionId: 'SEL-HYBRID-NONSYNTH',
@@ -853,4 +890,204 @@ test('P12 (WV01–WV32) — Exploração Analítica e Web Data Visualization Aut
       }
     }
   });
+
+  // =========================================================================
+  // MISUS_HYBRID_PATCH_ H13–H16 — Cruzamentos REAL×SINTÉTICO, Bloqueios K02/K08,
+  // Distinção na Grade 20×20 e Operações Elementares
+  // =========================================================================
+  await t.test('MISUS_HYBRID_PATCH_H13_H14_H15_H16: K02/K08 em REAL×SINTÉTICO, bloqueios adversariais, distinção em K e cálculos elementares com máscaras', () => {
+    const sp = territoryCatalog.getById('UF-35')!;
+    const p2024 = normalizePeriodInterval('2024');
+    const specs1415 = compileRequiredCellSpecs({ targetMatrices: ['MI14', 'MI15'], territory: sp, period: p2024 });
+
+    // Build a verified REAL MI14 cell matching the exact compiled MI14 spec
+    const mi14Spec = specs1415.find((s) => s.matrix_id === 'MI14');
+    assert.ok(mi14Spec, 'Spec MI14 deve existir');
+    const mi14Scope = registerServerScopeBinding({
+      territoryId: sp.territory_id,
+      scheme: sp.scheme,
+      code: sp.official_code,
+      catalogVersion: TERRITORY_CATALOG_VERSION,
+      period: p2024.canonical_period,
+      from: p2024.valid_from,
+      to: p2024.valid_to,
+      timeBasis: 'ANNUAL',
+      entityKey: mi14Spec.entity_key,
+      stratum: mi14Spec.stratum_id,
+      definitionVersion: mi14Spec.measure_definition_version,
+      grain: mi14Spec.grain,
+      universe: 'SUS_ORCAMENTO_ASPS',
+      unit: mi14Spec.unit_id,
+      sourceRef: 'DS-STN-SICONFI-RREO-SAUDE',
+      evidenceRef: 'EVID-H13-REAL-MI14',
+      receiptRef: `RCPT-H13-REAL-MI14-${Date.now()}`,
+    });
+    const realMi14: MISUSDataCell = {
+      cell_id: 'CELL-H13-REAL-MI14',
+      version: 1,
+      entity_id: mi14Spec.entity_key,
+      matrix_id: 'MI14',
+      variable_id: mi14Spec.variable_id,
+      variable_name: 'Despesa ASPS liquidada',
+      value: 150000000,
+      unit: mi14Spec.unit_id,
+      period: '2024',
+      territory: sp.name,
+      stratum: mi14Spec.stratum_id,
+      layer: 'ANALYSIS_READY',
+      valid_from: p2024.valid_from,
+      valid_to: p2024.valid_to,
+      system_from: '2026-01-01T00:00:00.000Z',
+      system_to: null,
+      epistemic_state: 'OBSERVADO',
+      operational_status: 'PASS',
+      satya_operational_status: 'PROCESSADO',
+      data_nature: 'REAL',
+      observation_mask: 1,
+      value_defined_mask: 1,
+      admissibility_mask: 1,
+      missing_reason: null,
+      scopeBinding: mi14Scope,
+      provenance: {
+        id: 'PROV-H13-REAL-MI14',
+        origin: 'REAL',
+        originLabel: 'REAL — OBSERVADO',
+        whyNotReal: 'N/A',
+        realSourceAttempted: 'SICONFI RREO',
+        realAccessStatus: 'ACCESS_DIRECT_STRUCTURED',
+        realAccessTimestamp: '2026-01-01T00:00:00.000Z',
+        generationOrImputationMethod: 'Ingestão oficial',
+        methodReference: 'SICONFI',
+        parametersAndSeed: 'none',
+        modelAssumptions: 'Nenhuma',
+        missingnessMechanism: 'UNASSESSED',
+        uncertaintyAndInterval: 'N/A',
+        imputationRatioPct: 0,
+        syntheticRatioPct: 0,
+        sensitivitySummary: 'N/A',
+        epistemicState: 'OBSERVADO',
+        operationalStatus: 'PASS',
+        versionAndTimestamp: '1.0',
+        lineagePath: ['DS-STN-SICONFI-RREO-SAUDE'],
+        allowedUses: ['Análise'],
+        prohibitedUses: ['Decisão'],
+        susDisclaimer: MANDATORY_SUS_DISCLAIMER,
+      },
+      lineage_ids: ['DS-STN-SICONFI-RREO-SAUDE'],
+    };
+
+    // Resolve MI15 synthetically via operational key-level resolver
+    const resolved = resolveRequiredCellsByKeyOperational({
+      specs: specs1415,
+      period: p2024,
+      realCellsPool: [realMi14],
+      seed: 20260401,
+      dataAccess: 'LOCAL_SNAPSHOT',
+    });
+    const synthMi15 = resolved.syntheticCells.find((c) => c.matrix_id === 'MI15');
+    assert.ok(synthMi15 && synthMi15.syntheticSpecMeta && !synthMi15.scopeBinding);
+
+    const verifyCellScope = (cell: MISUSDataCell) =>
+      Boolean(cell.scopeBinding && serverScopeReceiptVerifier(cell.scopeBinding, cell));
+
+    // H13: REAL MI14 × SYNTHETIC MI15 crossing passes K02 and K08 with strictFactualMode=true
+    const crossOk = executeDirectedCrossing({
+      fromMatrix: 'MI14',
+      toMatrix: 'MI15',
+      leftCells: [realMi14],
+      rightCells: [synthMi15],
+      strictFactualMode: true,
+      verifyScopeReceipt: verifyCellScope,
+    });
+    assert.equal(crossOk.compatR.compatValue, 1);
+    assert.equal(crossOk.compatR.factors.find((f) => f.factorId === 'K02_KEYS_EXPLICIT')?.pass, 1);
+    assert.equal(crossOk.compatR.factors.find((f) => f.factorId === 'K08_EPISTEMIC_ADMISSIBILITY')?.pass, 1);
+    assert.equal(crossOk.status, 'PASS');
+
+    // H13: Hyperedge evaluation forwards strictFactualMode + verifyScopeReceipt cleanly
+    const heCheck = evaluateHyperedge({
+      hyperedgeId: 'H2',
+      inputsByMatrix: {
+        MI14: { keys: [], cells: [realMi14] },
+        MI15: { keys: [], cells: [synthMi15] },
+      },
+      strictFactualMode: true,
+      verifyScopeReceipt: verifyCellScope,
+    });
+    assert.ok(heCheck.directedCrossingsChecked.some((p) => p.from === 'MI14' && p.to === 'MI15' && p.compatValue === 1));
+
+    // H14: Adversarial cases MUST remain blocked fail-closed
+    // 1) Forged receipt on real cell -> K08 = 0
+    const forgedReal: MISUSDataCell = {
+      ...realMi14,
+      scopeBinding: { ...realMi14.scopeBinding!, receiptRef: 'FORGED-RECEIPT-REF' },
+    };
+    const crossForged = executeDirectedCrossing({
+      fromMatrix: 'MI14',
+      toMatrix: 'MI15',
+      leftCells: [forgedReal],
+      rightCells: [synthMi15],
+      strictFactualMode: true,
+      verifyScopeReceipt: verifyCellScope,
+    });
+    assert.equal(crossForged.compatR.compatValue, 0);
+    assert.equal(crossForged.compatR.factors.find((f) => f.factorId === 'K08_EPISTEMIC_ADMISSIBILITY')?.pass, 0);
+
+    // 2) Synthetic cell stripped of syntheticSpecMeta -> K02/K08 fail closed
+    const unverifiedSynth: MISUSDataCell = { ...synthMi15, syntheticSpecMeta: undefined };
+    const crossUnverifiedSynth = executeDirectedCrossing({
+      fromMatrix: 'MI14',
+      toMatrix: 'MI15',
+      leftCells: [realMi14],
+      rightCells: [unverifiedSynth],
+      strictFactualMode: true,
+      verifyScopeReceipt: verifyCellScope,
+    });
+    assert.equal(crossUnverifiedSynth.compatR.compatValue, 0);
+
+    // 3) Revoked cell -> K08 fail closed
+    const revokedSynth: MISUSDataCell = { ...synthMi15, revoked: true };
+    const crossRevoked = executeDirectedCrossing({
+      fromMatrix: 'MI14',
+      toMatrix: 'MI15',
+      leftCells: [realMi14],
+      rightCells: [revokedSynth],
+      strictFactualMode: true,
+      verifyScopeReceipt: verifyCellScope,
+    });
+    assert.equal(crossRevoked.compatR.compatValue, 0);
+
+    // H16: Elementary operations (MEAN, MEDIAN, COUNT_ROWS) respect masks and never turn null into 0
+    const nullCell: MISUSDataCell = {
+      ...synthMi15,
+      cell_id: 'CELL-H16-NULL',
+      value: null,
+      value_defined_mask: 0,
+      admissibility_mask: 0,
+    };
+    const inadmissibleNumeric: MISUSDataCell = {
+      ...synthMi15,
+      cell_id: 'CELL-H16-INADM',
+      value: 999999,
+      value_defined_mask: 1,
+      admissibility_mask: 0,
+    };
+    const meanZeroValid = executeElementaryOperation({
+      operation: { id: 'MEAN', label: 'Média', formulaExpression: 'sum(x)/n', inputFieldIds: [], groupByFieldIds: [] },
+      cells: [nullCell, inadmissibleNumeric],
+    });
+    assert.equal(meanZeroValid.admissible, false);
+    assert.equal(meanZeroValid.value, null);
+    assert.match(meanZeroValid.blockReason ?? '', /Não há valores numéricos válidos/);
+
+    const countMixed = executeElementaryOperation({
+      operation: { id: 'COUNT_ROWS', label: 'Contagem', formulaExpression: 'count', inputFieldIds: [], groupByFieldIds: [] },
+      cells: [realMi14, synthMi15, nullCell, inadmissibleNumeric],
+    });
+    assert.equal(countMixed.admissible, true);
+    assert.equal(countMixed.value, 2, 'Somente 2 células válidas (1 real + 1 sintética); nula e inadmissível excluídas');
+    assert.match(countMixed.stepByStepSubstitution, /oficiais=1, simulados=1/);
+    assert.match(countMixed.stepByStep.join(' '), /1 oficial\(is\) observado\(s\) e 1 simulado\(s\)/);
+  });
 });
+

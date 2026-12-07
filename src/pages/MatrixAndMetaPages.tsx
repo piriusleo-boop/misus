@@ -29,6 +29,7 @@ import {
   cleanInternalCodes,
   formatDataNatureShort,
   formatEpistemicStateShort,
+  formatMatrixBlockHuman,
   formatMatrixNameHuman,
   formatNumberPtBr,
   formatPeriodHuman,
@@ -723,7 +724,8 @@ export const CruzamentosPage: React.FC<{ latestTask?: AnalysisTaskRecord | null 
     setLoading(true);
     setErrorMsg(null);
     try {
-      if (latestTask && fromTaskCells.length > 0 && toTaskCells.length > 0 && !leftKeysStr.trim() && !rightKeysStr.trim()) {
+      const hasManualKeys = Boolean(leftKeysStr.trim() || rightKeysStr.trim());
+      if (latestTask && !hasManualKeys) {
         const res = await misusApi.executeTaskCrossing({
           taskId: latestTask.taskId,
           fromMatrix,
@@ -738,7 +740,7 @@ export const CruzamentosPage: React.FC<{ latestTask?: AnalysisTaskRecord | null 
         if (leftKeys.length === 0 || rightKeys.length === 0) {
           if (seq === reqSeqRef.current) {
             setErrorMsg(
-              'Informe explicitamente os códigos territoriais de origem e destino (ou selecione uma análise ativa com células observadas nas duas dimensões).',
+              'Nenhuma análise ativa foi selecionada. Execute uma análise ou informe pares de códigos no exercício algébrico isolado abaixo.',
             );
           }
           return;
@@ -766,11 +768,11 @@ export const CruzamentosPage: React.FC<{ latestTask?: AnalysisTaskRecord | null 
   const blockedManyToMany = Boolean(joinAnalysis?.isFanoutManyToMany || blockers.length > 0);
   const summaryReason =
     blockers.length > 0
-      ? cleanInternalCodes(blockers.join(' '))
+      ? blockers.map((b) => formatMatrixBlockHuman(b)).join(' ')
       : typeof compatR?.reason === 'string'
-        ? cleanInternalCodes(compatR.reason)
+        ? formatMatrixBlockHuman(compatR.reason)
         : typeof joinAnalysis?.reason === 'string'
-          ? cleanInternalCodes(joinAnalysis.reason)
+          ? formatMatrixBlockHuman(joinAnalysis.reason)
           : compatible
             ? 'As dimensões escolhidas são compatíveis e os identificadores verificados permitem cruzamento seguro sem duplicação indevida.'
             : 'O cruzamento foi bloqueado para evitar duplicação indevida ou ligação entre dimensões sem compatibilidade verificada.';
@@ -782,8 +784,8 @@ export const CruzamentosPage: React.FC<{ latestTask?: AnalysisTaskRecord | null 
         purpose="Verifica se duas dimensões do SUS podem ser cruzadas com segurança e impede automaticamente combinações que duplicariam registros ou misturariam territórios/períodos distintos."
         howToUse={[
           'Escolha a dimensão de origem e a dimensão de destino.',
-          'Se houver uma análise ativa com células nas duas dimensões, o cruzamento usa diretamente as células auditadas no servidor.',
-          'Caso contrário, informe códigos territoriais explícitos para testar a cardinalidade e a compatibilidade.',
+          'Se houver uma análise ativa, o cruzamento avalia automaticamente as células auditadas dessa tarefa no servidor — sem exigir que você digite códigos manuais.',
+          'O bloco inferior de chaves manuais é apenas um exercício algébrico isolado (demonstração) e não substitui os dados da análise ativa.',
         ]}
       />
 
@@ -792,6 +794,11 @@ export const CruzamentosPage: React.FC<{ latestTask?: AnalysisTaskRecord | null 
           <div className="mb-4 rounded-sm border border-[#BBD5EE] bg-[#E8F2FC] px-3.5 py-2.5 text-xs text-[#163D61]">
             <strong>Análise ativa vinculada:</strong> {latestTask.territory} ({formatPeriodHuman(latestTask.period)}) —{' '}
             {fromTaskCells.length} célula(s) em {formatMatrixNameHuman(fromMatrix)} e {toTaskCells.length} célula(s) em {formatMatrixNameHuman(toMatrix)}.
+            {fromTaskCells.length === 0 || toTaskCells.length === 0 ? (
+              <span className="ml-1 text-[#7A4B00]">
+                Uma das dimensões selecionadas não possui dados no recorte; ao clicar em &quot;Verificar relação&quot;, o sistema exibirá o motivo estruturado da lacuna.
+              </span>
+            ) : null}
           </div>
         )}
 
@@ -824,29 +831,36 @@ export const CruzamentosPage: React.FC<{ latestTask?: AnalysisTaskRecord | null 
               ))}
             </select>
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">
-              Identificadores territoriais da origem (opcional se houver análise ativa)
-            </label>
-            <input
-              type="text"
-              value={leftKeysStr}
-              onChange={(e) => setLeftKeysStr(e.target.value)}
-              placeholder="Ex.: MUN-3550308, MUN-3304557"
-              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-2 text-xs text-[#1E2F42]"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">
-              Identificadores territoriais do destino (opcional se houver análise ativa)
-            </label>
-            <input
-              type="text"
-              value={rightKeysStr}
-              onChange={(e) => setRightKeysStr(e.target.value)}
-              placeholder="Ex.: MUN-3550308, MUN-3304557"
-              className="w-full rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-2 text-xs text-[#1E2F42]"
-            />
+          <div className="md:col-span-2 rounded-sm border border-[#E6C98B] bg-[#FFF8E6]/60 p-3">
+            <div className="mb-2 text-[11px] font-semibold text-[#5C3A00]">
+              Exercício algébrico isolado (demonstração de cardinalidade — não representa dados da análise ativa do SUS)
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">
+                  Códigos de demonstração da origem (deixe vazio para usar a análise ativa)
+                </label>
+                <input
+                  type="text"
+                  value={leftKeysStr}
+                  onChange={(e) => setLeftKeysStr(e.target.value)}
+                  placeholder="Deixe vazio para avaliar a análise ativa"
+                  className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-3 py-2 text-xs text-[#1E2F42]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#1E2F42]">
+                  Códigos de demonstração do destino (deixe vazio para usar a análise ativa)
+                </label>
+                <input
+                  type="text"
+                  value={rightKeysStr}
+                  onChange={(e) => setRightKeysStr(e.target.value)}
+                  placeholder="Deixe vazio para avaliar a análise ativa"
+                  className="w-full rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] px-3 py-2 text-xs text-[#1E2F42]"
+                />
+              </div>
+            </div>
           </div>
         </div>
 
@@ -867,7 +881,7 @@ export const CruzamentosPage: React.FC<{ latestTask?: AnalysisTaskRecord | null 
             }}
             className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] px-3 py-2 text-xs font-semibold text-[#5C3A00] hover:bg-[#FCEFC7]"
           >
-            Testar exemplo com duplicidade N:M
+            Demonstrar bloqueio de duplicidade N:M (exercício isolado)
           </button>
         </div>
 

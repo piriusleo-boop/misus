@@ -356,7 +356,7 @@ export function validateAndSanitizeLlmProposal(
       admissible: !blocked,
       backend_note: blocked
         ? `Rejeitada: ${mId} nunca pode ser sintetizada.`
-        : 'Admissível apenas para lacunas explícitas fora do modo REAL estrito.',
+        : 'Admissível apenas para lacunas explícitas na política híbrida automática (AUTO_REAL_FIRST), sob validação do motor determinístico.',
     });
   }
 

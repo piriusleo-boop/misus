@@ -1663,15 +1663,15 @@ export class SATYAKernel {
         id: 'OBL-07',
         version: 1,
         domain: 'GOVERNANCE',
-        description: 'Isolamento estrito REAL / SINTÉTICO / HÍBRIDO sem fallback silencioso (NC05, §13)',
+        description: 'Segregação de origens e conformidade do modo operacional sem contaminação entre real e simulado (NC05, §13)',
         status: !iso.isolationPassed ? 'FAIL' : isoBlockedMissingReal ? 'INSUFFICIENT' : 'PASS',
         applicability: 1,
         resultValue: !iso.isolationPassed ? 0 : isoBlockedMissingReal ? '⊥' : 1,
         witness: isoOk
-          ? `Isolamento ${iso.requestedMode} íntegro (real=${iso.realCellsCount}, sintético=${iso.syntheticCellsCount}, natureza=${iso.effectiveDataNature}).`
+          ? `Segregação ${iso.requestedMode} íntegra (real=${iso.realCellsCount}, sintético=${iso.syntheticCellsCount}, natureza=${iso.effectiveDataNature}).`
           : !iso.isolationPassed
             ? iso.violations.join(' | ')
-            : `Modo REAL estrito bloqueou fallback sintético por ausência de dados reais primários (real=${iso.realCellsCount}).`,
+            : `Verificação restrita em modo REAL sem registros oficiais primários bloqueou complementação sintética (real=${iso.realCellsCount}).`,
         witnessRecord: isoOk
           ? {
               witnessId: `WIT-${params.taskId}-OBL07`,
@@ -1686,7 +1686,7 @@ export class SATYAKernel {
           : null,
         refutationAttempted: true,
         refutationResult: isoOk
-          ? 'Sem contaminação entre modos REAL/SINTÉTICO/HÍBRIDO.'
+          ? 'Sem contaminação entre informações oficiais e simuladas.'
           : 'Bloqueio fail-closed acionado (NC05).',
         epistemicState: isoBlockedMissingReal ? 'INSUFICIENTE' : 'CALCULADO',
       });

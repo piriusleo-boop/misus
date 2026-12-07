@@ -23,11 +23,14 @@ import type {
   DataAccessMode,
   DatasetCatalogEntry,
   GeminiProposalBundle,
-  OrchestrationPolicy,
   SyncJobReport,
   Territory,
 } from '../../shared/contracts/misus.ts';
-import { MANDATORY_SUS_DISCLAIMER, type DataNature } from '../../shared/contracts/misus.ts';
+import {
+  MANDATORY_SUS_DISCLAIMER,
+  MISUS_ANALYSIS_POLICY,
+  type DataNature,
+} from '../../shared/contracts/misus.ts';
 import { PROFILES_MIS } from '../../shared/registry/catalogs.ts';
 import {
   AnalysisSelectionPanel,
@@ -47,6 +50,7 @@ import {
   formatDataNatureShort,
   formatEpistemicStateShort,
   formatLimitationHuman,
+  formatMatrixBlockHuman,
   formatMatrixNameHuman,
   formatNumberPtBr,
   formatOrchestrationPolicyHuman,
@@ -54,8 +58,9 @@ import {
   formatPeriodicityHuman,
   formatProfileNameHuman,
   formatProfileSubtitleHuman,
+  formatRecommendedActionHuman,
   formatSourceCategoryHuman,
-  ORCHESTRATION_POLICY_HUMAN,
+  MANDATORY_HYBRID_POLICY_LABEL,
   sanitizeUserError,
 } from '../lib/naturalLanguage.ts';
 
@@ -92,13 +97,6 @@ const PURPOSE_OPTIONS: Array<{ value: AnalysisPurpose; label: string }> = [
   { value: 'AVALIACAO_IMPACTO_EFETIVIDADE', label: 'Avaliação de impacto e efetividade' },
   { value: 'GESTAO_ALOCACAO_FINANCIAMENTO', label: 'Gestão, alocação e financiamento' },
   { value: 'REVISAO_REORGANIZACAO_REDE', label: 'Revisão e reorganização da rede' },
-];
-
-const POLICY_KEYS: OrchestrationPolicy[] = [
-  'STRICT_REAL',
-  'AUTO_REAL_FIRST',
-  'HYBRID_AUTHORIZED',
-  'SYNTHETIC_ISOLATED',
 ];
 
 const REPORT_FORMAT_LABELS: Record<'markdown' | 'html' | 'csv' | 'json', string> = {
@@ -139,7 +137,7 @@ export const AnalisarSusWorkspace: React.FC<{
   // Opções complementares recolhidas por padrão
   const [showOptions, setShowOptions] = useState(false);
   const [showGranularPanel, setShowGranularPanel] = useState(!compact);
-  const [orchestrationPolicy, setOrchestrationPolicy] = useState<OrchestrationPolicy>('STRICT_REAL');
+  const orchestrationPolicy = MISUS_ANALYSIS_POLICY;
   const [omega0Only, setOmega0Only] = useState(false);
 
   const [runningAnalyze, setRunningAnalyze] = useState(false);
@@ -511,33 +509,16 @@ export const AnalisarSusWorkspace: React.FC<{
             </div>
 
             <div className="space-y-2 border-t border-[#EDF2F7] pt-2.5">
-              <div className="font-semibold text-[#1E2F42]">Como tratar informações ausentes</div>
-              {POLICY_KEYS.map((key) => {
-                const opt = ORCHESTRATION_POLICY_HUMAN[key];
-                return (
-                  <label
-                    key={key}
-                    className={`flex cursor-pointer items-start gap-2.5 rounded-sm border p-2.5 transition-colors ${
-                      orchestrationPolicy === key
-                        ? 'border-[#1D4E7A] bg-[#E8F2FC]/60'
-                        : 'border-[#E7EDF2] bg-[#F7FAFC] hover:bg-[#EDF2F7]/50'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="orchestrationPolicy"
-                      value={key}
-                      checked={orchestrationPolicy === key}
-                      onChange={() => setOrchestrationPolicy(key)}
-                      className="mt-0.5"
-                    />
-                    <div>
-                      <div className="font-semibold text-[#1E2F42]">{opt.label}</div>
-                      <div className="mt-0.5 text-[11px] leading-relaxed text-[#52657A]">{opt.description}</div>
-                    </div>
-                  </label>
-                );
-              })}
+              <div className="font-semibold text-[#1E2F42]">Política de composição de dados (fixa)</div>
+              <div
+                data-testid="analisar-sus-fixed-hybrid-policy"
+                className="rounded-sm border border-[#BBD5EE] bg-[#E8F2FC]/60 p-2.5 text-xs text-[#163D61]"
+              >
+                <div className="font-semibold">{MANDATORY_HYBRID_POLICY_LABEL}</div>
+                <div className="mt-1 text-[11px] leading-relaxed text-[#25364A]">
+                  Registros oficiais validados têm sempre prioridade e nunca são sobrescritos. Lacunas com método interno admissível recebem complemento simulado claramente rotulado; itens que dependem de documento ou evidência oficial permanecem como lacuna explícita.
+                </div>
+              </div>
             </div>
 
             <div className="border-t border-[#EDF2F7] pt-2.5">
@@ -555,8 +536,12 @@ export const AnalisarSusWorkspace: React.FC<{
       </div>
 
       {/* Nota de transparência antes da execução */}
-      <div className="rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] px-3.5 py-2.5 text-xs leading-relaxed text-[#4F647A]">
-        <strong className="font-semibold text-[#1E2F42]">Como os dados são tratados:</strong> por padrão, a ferramenta exige dados oficiais verificados para o território e período exatos selecionados e registra qualquer ausência como lacuna explícita, sem substituir silenciosamente por Brasil ou por outro ano.
+      <div
+        data-testid="analisar-sus-hybrid-transparency-note"
+        className="rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] px-3.5 py-2.5 text-xs leading-relaxed text-[#4F647A]"
+      >
+        <strong className="font-semibold text-[#1E2F42]">Como os dados são tratados:</strong>{' '}
+        {MANDATORY_HYBRID_POLICY_LABEL} No modo de base local, nenhuma consulta externa é realizada automaticamente; qualquer ausência sem método de simulação autorizado permanece registrada como lacuna explícita.
       </div>
 
       {errorMsg && (
@@ -721,9 +706,12 @@ export const ResultadosUnificadosPage: React.FC<{
   }
 
   const cov = task.coverageBreakdown;
+  const hasCoverageDenom = cov ? cov.total_required_keys > 0 : (task.isolationReport ? (task.isolationReport.realCellsCount + task.isolationReport.syntheticCellsCount) > 0 : false);
   const realPct = cov ? cov.cobertura_real_pct : (task.isolationReport?.realRatioPct ?? 0);
   const synthPct = cov ? cov.cobertura_sintetica_pct : (task.isolationReport?.syntheticRatioPct ?? 0);
   const blockPct = cov ? cov.lacunas_pct : 0;
+  const isSyntheticOnly =
+    (cov ? cov.real_keys_count === 0 && cov.synthetic_keys_count > 0 : (task.isolationReport?.realCellsCount ?? 0) === 0 && (task.isolationReport?.syntheticCellsCount ?? 0) > 0);
 
   return (
     <div className="space-y-5">
@@ -779,7 +767,9 @@ export const ResultadosUnificadosPage: React.FC<{
           </div>
           <div className="rounded-sm border border-[#CDE6D6] bg-[#EFF8F2] p-3">
             <div className="text-[11px] text-[#185C37]">Dados de fontes oficiais</div>
-            <div className="mt-1 text-base font-bold tabular-nums text-[#185C37]">{realPct}%</div>
+            <div className="mt-1 text-base font-bold tabular-nums text-[#185C37]">
+              {hasCoverageDenom ? `${realPct}%` : 'Não aplicável'}
+            </div>
             <div className="text-[11px] text-[#185C37]">
               {cov
                 ? `${cov.real_keys_count} de ${cov.total_required_keys} itens`
@@ -788,7 +778,9 @@ export const ResultadosUnificadosPage: React.FC<{
           </div>
           <div className="rounded-sm border border-[#EBD5A7] bg-[#FFF8E6] p-3">
             <div className="text-[11px] text-[#7A4B00]">Dados simulados ou estimados</div>
-            <div className="mt-1 text-base font-bold tabular-nums text-[#7A4B00]">{synthPct}%</div>
+            <div className="mt-1 text-base font-bold tabular-nums text-[#7A4B00]">
+              {hasCoverageDenom ? `${synthPct}%` : 'Não aplicável'}
+            </div>
             <div className="text-[11px] text-[#7A4B00]">
               {cov
                 ? `${cov.synthetic_keys_count} de ${cov.total_required_keys} itens`
@@ -797,12 +789,23 @@ export const ResultadosUnificadosPage: React.FC<{
           </div>
           <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
             <div className="text-[11px] text-[#52657A]">Lacunas sem informação</div>
-            <div className="mt-1 text-base font-bold tabular-nums text-[#1E2F42]">{blockPct}%</div>
+            <div className="mt-1 text-base font-bold tabular-nums text-[#1E2F42]">
+              {hasCoverageDenom ? `${blockPct}%` : 'Não aplicável'}
+            </div>
             <div className="text-[11px] text-[#52657A]">
               {cov ? `${cov.blocked_keys_count} de ${cov.total_required_keys} itens` : 'Nenhuma lacuna registrada'}
             </div>
           </div>
         </div>
+
+        {isSyntheticOnly && (
+          <div
+            data-testid="synthetic-only-origin-alert"
+            className="mt-4 rounded-sm border border-[#E6C98B] bg-[#FFF8E6] px-3.5 py-2.5 text-xs leading-relaxed text-[#5C3A00]"
+          >
+            <strong className="font-semibold">Atenção:</strong> Não foram obtidas informações oficiais válidas para este recorte. A análise apresenta valores simulados — utilize os resultados para exploração metodológica, não como diagnóstico oficial.
+          </div>
+        )}
 
         <p className="mt-4 rounded-sm border border-[#E3ECF3] bg-[#F7FAFC] px-3.5 py-2.5 text-xs leading-relaxed text-[#25364A]">
           <strong className="font-semibold text-[#1E2F42]">Sobre a origem destes resultados:</strong>{' '}
@@ -928,7 +931,7 @@ export const ResultadosUnificadosPage: React.FC<{
                                 : 'Sem dados suficientes'}
                           </span>
                         </td>
-                        <td className="px-3 py-2 text-[#4F647A]">{cleanInternalCodes(rel.reason)}</td>
+                        <td className="px-3 py-2 text-[#4F647A]">{formatMatrixBlockHuman(rel.reason)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -948,7 +951,7 @@ export const ResultadosUnificadosPage: React.FC<{
                     <div className="font-semibold text-[#1E2F42]">
                       {cleanInternalCodes(cmp.variableName)} ({cmp.kind === 'TEMPORAL' ? 'Série temporal' : 'Comparação territorial'})
                     </div>
-                    <p className="mt-1 text-[#4F647A]">{cleanInternalCodes(cmp.reason ?? '')}</p>
+                    <p className="mt-1 text-[#4F647A]">{formatMatrixBlockHuman(cmp.reason ?? '')}</p>
                   </div>
                 ))}
               </div>
@@ -977,8 +980,8 @@ export const ResultadosUnificadosPage: React.FC<{
                           {formatMatrixNameHuman(gap.matrixId)}
                         </td>
                         <td className="px-3 py-2 text-[#1E2F42]">{cleanInternalCodes(gap.variableName)}</td>
-                        <td className="px-3 py-2 text-[#7A4B00]">{cleanInternalCodes(gap.reason)}</td>
-                        <td className="px-3 py-2 text-[#4F647A]">{cleanInternalCodes(gap.recommendedAction)}</td>
+                        <td className="px-3 py-2 text-[#7A4B00]">{formatMatrixBlockHuman(gap.reason)}</td>
+                        <td className="px-3 py-2 text-[#4F647A]">{formatRecommendedActionHuman(gap.recommendedAction)}</td>
                       </tr>
                     ))}
                   </tbody>
