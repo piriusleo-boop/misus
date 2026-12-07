@@ -33,7 +33,7 @@ import {
   SELF_INSTRUCTIONAL_GLOSSARY,
   TRANSFORMATION_ROUTINES_TR,
 } from './shared/registry/catalogs.ts';
-import type { AnalysisPurpose, MISUSDataCell, OECDCompositeInput, TernaryValue } from './shared/contracts/misus.ts';
+import type { AnalysisPurpose, AnalysisSelectionV1, MISUSDataCell, OECDCompositeInput, TernaryValue } from './shared/contracts/misus.ts';
 import { validateMISUSDataCell } from './shared/contracts/misus.ts';
 import {
   auditGeneratedSynthesis,
@@ -71,7 +71,12 @@ import {
   buildMetamatrixGrid20x20,
   evaluateHyperedge,
 } from './server/matrices/MetaMatrixEngine.ts';
-import { planSelectiveExecution } from './server/matrices/SelectiveExecutionPlanner.ts';
+import {
+  buildAnalysisCatalogBundle,
+  buildAnalysisPlanPreview,
+  getAnalysisFacetPage,
+  planSelectiveExecution,
+} from './server/matrices/SelectiveExecutionPlanner.ts';
 import {
   analyzeLinearSystemConsistency,
   analyzeRelationalJoin,
@@ -1230,16 +1235,32 @@ export function createMisusApiApp(): express.Express {
 
   // 16. MISUS-AUTO-DATA-1.0 — Versioned Territorial Catalog, Dataset-Level Sync, Automated Analysis & Gemini Proposals
   app.get('/api/territories', (req, res) => {
-    const q = typeof req.query.q === 'string' ? req.query.q : undefined;
-    const type = typeof req.query.type === 'string' ? (req.query.type as never) : undefined;
-    const ufCode = typeof req.query.ufCode === 'string' ? req.query.ufCode : undefined;
-    const parentId = typeof req.query.parentId === 'string' ? req.query.parentId : undefined;
-    const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 80;
-    const limit = Number.isInteger(limitRaw) ? Math.min(200, Math.max(1, limitRaw)) : 80;
-    res.json({
-      stats: territoryCatalog.getStats(),
-      territories: territoryCatalog.search({ q, type, ufCode, parentId, limit }),
-    });
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const type = typeof req.query.type === 'string' ? (req.query.type as never) : undefined;
+      const ufCode = typeof req.query.ufCode === 'string' ? req.query.ufCode : undefined;
+      const parentId = typeof req.query.parentId === 'string' ? req.query.parentId : undefined;
+      const competenceDate = typeof req.query.competenceDate === 'string' ? req.query.competenceDate : undefined;
+      const cursor = typeof req.query.cursor === 'string' && req.query.cursor.trim() ? req.query.cursor.trim() : null;
+      const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 80;
+      const limit = Number.isInteger(limitRaw) ? Math.min(200, Math.max(1, limitRaw)) : 80;
+      const page = territoryCatalog.searchPaginated({
+        q,
+        type,
+        ufCode,
+        parentId,
+        competenceDate,
+        cursor,
+        limit,
+      });
+      res.json({
+        stats: territoryCatalog.getStats(),
+        territories: page.items,
+        page,
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Parâmetros ou cursor de paginação territorial inválidos.' });
+    }
   });
 
   app.post('/api/territories/sync', async (req, res) => {
@@ -1278,10 +1299,12 @@ export function createMisusApiApp(): express.Express {
       const forceRefresh = parseOptionalStrictBoolean(b.forceRefresh, 'forceRefresh') ?? false;
       const reopenedCompetence = parseOptionalStrictBoolean(b.reopenedCompetence, 'reopenedCompetence') ?? false;
       const result = await autoDataOrchestrator.runSyncOnlyJob({
+        selection: b.selection && typeof b.selection === 'object' ? (b.selection as AnalysisSelectionV1) : undefined,
         territoryId: typeof b.territoryId === 'string' ? b.territoryId : undefined,
         territoryQuery: typeof b.territoryQuery === 'string' ? b.territoryQuery : undefined,
         period: typeof b.period === 'string' ? b.period : undefined,
         profileId: typeof b.profileId === 'string' ? b.profileId : undefined,
+        explicitMatrices: Array.isArray(b.explicitMatrices) ? b.explicitMatrices.map(String) : undefined,
         datasetIds: Array.isArray(b.datasetIds) ? b.datasetIds.map(String) : undefined,
         forceRefresh,
         reopenedCompetence,
@@ -1313,8 +1336,12 @@ export function createMisusApiApp(): express.Express {
       const enableSearchGrounding = parseOptionalStrictBoolean(b.enableSearchGrounding, 'enableSearchGrounding') ?? false;
       const forceRefresh = parseOptionalStrictBoolean(b.forceRefresh, 'forceRefresh') ?? false;
       const seed = parseOptionalStrictSafeInteger(b.seed, 'seed') ?? 20260401;
+      const receipts = corpusReader.getReceiptBundle();
 
       const result = await autoDataOrchestrator.runAutomatedAnalysis({
+        selection: b.selection && typeof b.selection === 'object' ? (b.selection as AnalysisSelectionV1) : undefined,
+        planDigest: typeof b.planDigest === 'string' ? b.planDigest : undefined,
+        corpusSnapshotHash: receipts.ingestionReceipt?.corpusSnapshotHash ?? null,
         purpose,
         dataAccess,
         profileId: typeof b.profileId === 'string' ? b.profileId : undefined,
@@ -1375,6 +1402,90 @@ export function createMisusApiApp(): express.Express {
       res.json(proposal);
     } catch (err: unknown) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao gerar proposta estruturada.' });
+    }
+  });
+
+  // 17. P04–P10 Analytical Exploration & Web Data Visualization Passive Catalog, Facet Pagination, Plan Preview & Cell Reports
+  app.get('/api/analysis/catalog', (_req, res) => {
+    const receipts = corpusReader.getReceiptBundle();
+    res.json(
+      buildAnalysisCatalogBundle({
+        corpusSnapshotHash: receipts.ingestionReceipt?.corpusSnapshotHash ?? null,
+      }),
+    );
+  });
+
+  app.get('/api/analysis/facets', (req, res) => {
+    try {
+      const facetKey =
+        typeof req.query.facetKey === 'string' && req.query.facetKey.trim()
+          ? req.query.facetKey.trim()
+          : typeof req.query.facet === 'string'
+            ? req.query.facet.trim()
+            : '';
+      const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const matrixId = typeof req.query.matrixId === 'string' ? req.query.matrixId : undefined;
+      const cursor = typeof req.query.cursor === 'string' && req.query.cursor.trim() ? req.query.cursor.trim() : null;
+      const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 80;
+      const limit = Number.isInteger(limitRaw) ? Math.min(200, Math.max(1, limitRaw)) : 80;
+      const page = getAnalysisFacetPage({
+        facetKey,
+        matrixId,
+        q,
+        cursor,
+        limit,
+      });
+      res.json(page);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao paginar faceta analítica.' });
+    }
+  });
+
+  app.post('/api/analysis/plan', (req, res) => {
+    try {
+      const rawSelection = (req.body?.selection ?? req.body) as AnalysisSelectionV1;
+      const receipts = corpusReader.getReceiptBundle();
+      const preview = buildAnalysisPlanPreview(rawSelection, {
+        corpusSnapshotHash: receipts.ingestionReceipt?.corpusSnapshotHash ?? null,
+      });
+      res.status(preview.canExecute ? 200 : 422).json(preview);
+    } catch (err: unknown) {
+      res.status(422).json({
+        canExecute: false,
+        blockers: [err instanceof Error ? err.message : 'Erro ao compilar plano de análise.'],
+        error: err instanceof Error ? err.message : 'Erro ao compilar plano de análise.',
+      });
+    }
+  });
+
+  app.get('/api/analysis/tasks/:taskId/matrices/:matrixId', (req, res) => {
+    try {
+      const view = metaMatrixOrchestrator.getTaskMatrixView(req.params.taskId, req.params.matrixId);
+      res.json(view);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao obter visão da matriz.';
+      res.status(msg.includes('não encontrada') ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/analysis/tasks/:taskId/metamatrix', (req, res) => {
+    try {
+      const payload = metaMatrixOrchestrator.getTaskMetamatrix(req.params.taskId);
+      res.json(payload);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao obter metamatriz da tarefa.';
+      res.status(msg.includes('não encontrada') ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.get('/api/analysis/tasks/:taskId/cells/:reportKey', (req, res) => {
+    try {
+      const reportKey = decodeURIComponent(req.params.reportKey);
+      const report = metaMatrixOrchestrator.getCellAnalysisReport(req.params.taskId, reportKey);
+      res.json(report);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Erro ao obter relatório de célula.';
+      res.status(msg.includes('não encontrad') ? 404 : 400).json({ error: msg });
     }
   });
 

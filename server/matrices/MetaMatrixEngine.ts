@@ -330,11 +330,107 @@ export interface DirectedCrossingInput {
   allowPeriodBridge?: boolean;
   allowTerritoryBridge?: boolean;
   strictFactualMode?: boolean;
+  verifyScopeReceipt?: (cell: MISUSDataCell) => boolean;
+}
+
+function hasVerifiedScopeBinding(
+  cell: MISUSDataCell,
+  verifyScopeReceipt?: (cell: MISUSDataCell) => boolean,
+): boolean {
+  const sb = cell.scopeBinding;
+  if (!sb) return false;
+  if (
+    typeof sb.territoryId !== 'string' ||
+    sb.territoryId.trim().length === 0 ||
+    typeof sb.period !== 'string' ||
+    sb.period.trim().length === 0 ||
+    typeof sb.grain !== 'string' ||
+    sb.grain.trim().length === 0 ||
+    typeof sb.receiptRef !== 'string' ||
+    sb.receiptRef.trim().length < 8
+  ) {
+    return false;
+  }
+  if (verifyScopeReceipt && !verifyScopeReceipt(cell)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Extracts a canonical relational row key from a cell NEVER falling back to cell_id (P07.2 / WV19).
+ */
+export function extractRelationalKeyFromCell(
+  cell: MISUSDataCell,
+  strictFactualMode: boolean,
+  verifyScopeReceipt?: (cell: MISUSDataCell) => boolean,
+): string {
+  if (strictFactualMode) {
+    if (cell.data_nature === 'REAL' && !hasVerifiedScopeBinding(cell, verifyScopeReceipt)) {
+      return '';
+    }
+    if (cell.scopeBinding && cell.scopeBinding.territoryId && cell.scopeBinding.period && cell.scopeBinding.grain) {
+      return `${cell.scopeBinding.territoryId.trim()}::${cell.scopeBinding.period.trim()}::${cell.scopeBinding.grain.trim()}::${(cell.stratum || 'GERAL').trim()}`;
+    }
+    const entityKey = (cell.entity_id || '').trim();
+    if (entityKey.length > 0 && cell.territory && cell.period) {
+      return entityKey;
+    }
+    return '';
+  }
+  const explicitEntity = (cell.entity_id || '').trim();
+  if (explicitEntity.length > 0) {
+    return explicitEntity;
+  }
+  if (cell.scopeBinding && cell.scopeBinding.territoryId && cell.scopeBinding.period && cell.scopeBinding.grain) {
+    return `${cell.scopeBinding.territoryId.trim()}::${cell.scopeBinding.period.trim()}::${cell.scopeBinding.grain.trim()}::${(cell.stratum || 'GERAL').trim()}`;
+  }
+  return '';
+}
+
+function deriveRelationalKeysFromCells(
+  cells: MISUSDataCell[] | undefined,
+  strictFactualMode: boolean,
+  verifyScopeReceipt?: (cell: MISUSDataCell) => boolean,
+): string[] {
+  if (!Array.isArray(cells) || cells.length === 0) return [];
+  const seenVarKey = new Set<string>();
+  const distinctWideRowKeys = new Set<string>();
+  const extraFanoutKeys: string[] = [];
+
+  for (const c of cells) {
+    const key = extractRelationalKeyFromCell(c, strictFactualMode, verifyScopeReceipt);
+    if (!key) continue;
+    const varId = (c.variable_id || 'VAR').trim();
+    const vk = `${varId}::${key}`;
+    if (seenVarKey.has(vk)) {
+      extraFanoutKeys.push(key);
+    } else {
+      seenVarKey.add(vk);
+      distinctWideRowKeys.add(key);
+    }
+  }
+
+  return [...Array.from(distinctWideRowKeys), ...extraFanoutKeys];
 }
 
 function inferDistinctMeta(cells: MISUSDataCell[] | undefined, field: 'period' | 'territory' | 'unit'): string | undefined {
   if (!Array.isArray(cells) || cells.length === 0) return undefined;
-  const vals = Array.from(new Set(cells.map((c) => c[field]).filter((v): v is string => typeof v === 'string' && v.trim().length > 0)));
+  const vals = Array.from(
+    new Set(
+      cells
+        .map((c) => {
+          if (field === 'territory' && c.scopeBinding?.territoryId) {
+            return c.scopeBinding.territoryId;
+          }
+          if (field === 'period' && c.scopeBinding?.period) {
+            return c.scopeBinding.period;
+          }
+          return c[field];
+        })
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0),
+    ),
+  );
   return vals.length === 1 ? vals[0] : vals.length > 1 ? vals.sort().join('|') : undefined;
 }
 
@@ -352,7 +448,10 @@ function inferDistinctGrain(cells: MISUSDataCell[] | undefined): string | undefi
 
 /**
  * Evaluates full factorized Compat_r(a, b) = ∧_{k ∈ J_r} pass_k(a, b) and executes a directed crossing K(from -> to).
- * Strict NC07 & D14 compliance: ZERO default demo keys are ever invented, and factual crossings fail closed on missing scope metadata.
+ * Strict NC07, D14 & P07.2 compliance:
+ *  - ZERO default demo keys are ever invented.
+ *  - cell_id is NEVER used as a fallback relational join key.
+ *  - Factual crossings fail closed on missing scope metadata, unverified REAL scopeBinding, duplicate cell_ids, or matrix_id mismatch.
  */
 export function executeDirectedCrossing(params: DirectedCrossingInput): MetamatrixCrossingResult {
   const blockers: string[] = [];
@@ -373,19 +472,13 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
     (h) => h.matrices.includes(params.fromMatrix) && h.matrices.includes(params.toMatrix),
   );
 
-  // Extract explicit keys ONLY (from leftKeys/rightKeys or supplied cells — NEVER default demo keys!)
-  const leftKeys =
-    Array.isArray(params.leftKeys)
-      ? params.leftKeys.map((k) => String(k).trim()).filter(Boolean)
-      : Array.isArray(params.leftCells)
-        ? params.leftCells.map((c) => (c.entity_id || c.cell_id || '').trim()).filter(Boolean)
-        : [];
-  const rightKeys =
-    Array.isArray(params.rightKeys)
-      ? params.rightKeys.map((k) => String(k).trim()).filter(Boolean)
-      : Array.isArray(params.rightCells)
-        ? params.rightCells.map((c) => (c.entity_id || c.cell_id || '').trim()).filter(Boolean)
-        : [];
+  // Extract explicit keys ONLY (from leftKeys/rightKeys or supplied cells via contract/scopeBinding — NEVER cell_id or default demo keys!)
+  const leftKeys = Array.isArray(params.leftKeys)
+    ? params.leftKeys.map((k) => String(k).trim()).filter(Boolean)
+    : deriveRelationalKeysFromCells(params.leftCells, strictFactual, params.verifyScopeReceipt);
+  const rightKeys = Array.isArray(params.rightKeys)
+    ? params.rightKeys.map((k) => String(k).trim()).filter(Boolean)
+    : deriveRelationalKeysFromCells(params.rightCells, strictFactual, params.verifyScopeReceipt);
 
   // Factor K01: Valid matrix IDs & executable directed contract in 20×20 K
   const k01Pass: 0 | 1 = fromValid && toValid && Boolean(gridCell?.executable && contract) ? 1 : 0;
@@ -403,15 +496,15 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
   });
   if (k01Pass === 0) blockers.push(k01Witness);
 
-  // Factor K02: Explicit keys provided (NC07 — zero fabricated default demo keys!)
+  // Factor K02: Explicit keys provided (NC07 & P07.2 — zero fabricated default demo keys, zero cell_id fallback!)
   const k02Pass: 0 | 1 = leftKeys.length > 0 && rightKeys.length > 0 ? 1 : 0;
   const k02Witness =
     k02Pass === 1
-      ? `Chaves explícitas fornecidas: esquerda=${leftKeys.length}, direita=${rightKeys.length}.`
-      : `NC07 fail-closed: chaves explícitas ausentes (esquerda=${leftKeys.length}, direita=${rightKeys.length}); chaves demonstrativas padrão são proibidas.`;
+      ? `Chaves relacionais explícitas verificadas: esquerda=${leftKeys.length}, direita=${rightKeys.length}.`
+      : `NC07/P07 fail-closed: chaves relacionais explícitas ausentes (esquerda=${leftKeys.length}, direita=${rightKeys.length}); fallback para cell_id e chaves demonstrativas padrão são proibidos.`;
   factors.push({
     factorId: 'K02_KEYS_EXPLICIT',
-    name: 'Chaves explícitas fornecidas (zero default demo keys — NC07)',
+    name: 'Chaves explícitas fornecidas (zero default demo keys / zero fallback cell_id — NC07/P07)',
     pass: k02Pass,
     applicable: true,
     witness: k02Witness,
@@ -590,22 +683,80 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
   });
   if (k07Pass === 0) blockers.push(k07Witness);
 
-  // Factor K08: Epistemic & F23 revocation admissibility of supplied cells
-  const suppliedCells = [...(params.leftCells ?? []), ...(params.rightCells ?? [])];
+  // Factor K08: Epistemic & F23 revocation admissibility + P07.2 input integrity (duplicate cell_id, matrix_id match, REAL scopeBinding)
+  const leftList = params.leftCells ?? [];
+  const rightList = params.rightCells ?? [];
+  const suppliedCells = [...leftList, ...rightList];
   const epistemicApplicable = suppliedCells.length > 0;
+
+  // Check duplicate cell_id within leftCells or within rightCells
+  const leftCellIdCounts = new Map<string, number>();
+  for (const c of leftList) {
+    leftCellIdCounts.set(c.cell_id, (leftCellIdCounts.get(c.cell_id) ?? 0) + 1);
+  }
+  const rightCellIdCounts = new Map<string, number>();
+  for (const c of rightList) {
+    rightCellIdCounts.set(c.cell_id, (rightCellIdCounts.get(c.cell_id) ?? 0) + 1);
+  }
+  const duplicateCellIds = [
+    ...Array.from(leftCellIdCounts.entries()).filter(([, cnt]) => cnt > 1).map(([id]) => id),
+    ...Array.from(rightCellIdCounts.entries()).filter(([, cnt]) => cnt > 1).map(([id]) => id),
+  ];
+
+  // Check matrix_id alignment
+  const mismatchedLeftMatrixCells = leftList.filter((c) => c.matrix_id !== params.fromMatrix);
+  const mismatchedRightMatrixCells = rightList.filter((c) => c.matrix_id !== params.toMatrix);
+
   const revokedCells = suppliedCells.filter((c) => Boolean(c.revoked));
   const inadmissibleCells = suppliedCells.filter((c) => c.admissibility_mask === 0);
-  const undefinedCells = suppliedCells.filter((c) => c.value_defined_mask === 0);
+  const undefinedCells = suppliedCells.filter(
+    (c) => c.value_defined_mask === 0 || c.value === null || (typeof c.value === 'number' && !Number.isFinite(c.value)),
+  );
+  const unverifiedRealScopeCells = strictFactual
+    ? suppliedCells.filter((c) => c.data_nature === 'REAL' && !hasVerifiedScopeBinding(c, params.verifyScopeReceipt))
+    : [];
+
   const k08Pass: 0 | 1 =
-    revokedCells.length === 0 && inadmissibleCells.length === 0 && undefinedCells.length === 0 ? 1 : 0;
+    duplicateCellIds.length === 0 &&
+    mismatchedLeftMatrixCells.length === 0 &&
+    mismatchedRightMatrixCells.length === 0 &&
+    revokedCells.length === 0 &&
+    inadmissibleCells.length === 0 &&
+    undefinedCells.length === 0 &&
+    unverifiedRealScopeCells.length === 0
+      ? 1
+      : 0;
+
+  const k08FailureReasons: string[] = [];
+  if (duplicateCellIds.length > 0) {
+    k08FailureReasons.push(`cell_id duplicado=[${Array.from(new Set(duplicateCellIds)).join(', ')}]`);
+  }
+  if (mismatchedLeftMatrixCells.length > 0 || mismatchedRightMatrixCells.length > 0) {
+    k08FailureReasons.push(
+      `matrix_id divergente (esq=${mismatchedLeftMatrixCells.length}, dir=${mismatchedRightMatrixCells.length})`,
+    );
+  }
+  if (revokedCells.length > 0) {
+    k08FailureReasons.push(`revogadas=${revokedCells.length}`);
+  }
+  if (inadmissibleCells.length > 0) {
+    k08FailureReasons.push(`inadmissíveis=${inadmissibleCells.length}`);
+  }
+  if (undefinedCells.length > 0) {
+    k08FailureReasons.push(`indefinidas/nulas=${undefinedCells.length}`);
+  }
+  if (unverifiedRealScopeCells.length > 0) {
+    k08FailureReasons.push(`REAL sem scopeBinding criptográfico verificável=${unverifiedRealScopeCells.length}`);
+  }
+
   const k08Witness = !epistemicApplicable
     ? 'Nenhuma célula material passada; admissibilidade epistêmica diferida às células.'
     : k08Pass === 1
-      ? `${suppliedCells.length} célula(s) admissíveis, definidas e não revogadas.`
-      : `Bloqueio epistêmico/F23: revogadas=${revokedCells.length}, inadmissíveis=${inadmissibleCells.length}, indefinidas=${undefinedCells.length}.`;
+      ? `${suppliedCells.length} célula(s) admissíveis, definidas, com matrix_id íntegro e não revogadas.`
+      : `Bloqueio epistêmico/F23/P07: ${k08FailureReasons.join(', ')}.`;
   factors.push({
     factorId: 'K08_EPISTEMIC_ADMISSIBILITY',
-    name: 'Admissibilidade epistêmica, máscaras e ausência de revogação F23',
+    name: 'Admissibilidade epistêmica, máscaras, integridade de célula e ausência de revogação F23',
     pass: k08Pass,
     applicable: epistemicApplicable,
     witness: k08Witness,
@@ -618,7 +769,7 @@ export function executeDirectedCrossing(params: DirectedCrossingInput): Metamatr
   const status: OperationalStatus =
     compatValue === 1
       ? 'PASS'
-      : failedFactors.includes('K02_KEYS_EXPLICIT')
+      : failedFactors.includes('K02_KEYS_EXPLICIT') && !failedFactors.includes('K08_EPISTEMIC_ADMISSIBILITY')
         ? 'INSUFFICIENT'
         : 'FAIL';
 
@@ -804,7 +955,7 @@ export function evaluateHyperedge(params: {
       const raw =
         Array.isArray(inp.keys) && inp.keys.length > 0
           ? inp.keys.map((k) => k.trim()).filter(Boolean)
-          : (inp.cells ?? []).map((c) => (c.entity_id || c.cell_id || '').trim()).filter(Boolean);
+          : deriveRelationalKeysFromCells(inp.cells, false);
       return new Set(raw);
     });
     const first = Array.from(keySets[0] ?? []);

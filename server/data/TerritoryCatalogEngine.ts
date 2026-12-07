@@ -15,6 +15,7 @@
  * - NEVER synthesizes official territorial identity, IBGE codes, or vigência (AUTO-06 / AUTO-14).
  */
 import type {
+  CatalogPage,
   Territory,
   TerritoryCrosswalk,
   TerritoryMembership,
@@ -807,22 +808,26 @@ export class TerritoryCatalogEngine {
     );
   }
 
-  public search(params?: {
+  public searchAllMatching(params?: {
     q?: string;
     type?: TerritoryType | 'ALL';
     ufCode?: string;
     parentId?: string;
-    limit?: number;
+    competenceDate?: string;
   }): Territory[] {
-    const limit = Math.min(200, Math.max(1, params?.limit ?? 60));
     const qNorm = params?.q ? normalizeSearchText(params.q) : '';
+    const competence = params?.competenceDate?.trim() || '';
     const list: Territory[] = [];
 
     for (const t of this.territories.values()) {
       if (!t.selectable_in_ui) continue;
       if (params?.type && params.type !== 'ALL' && t.type !== params.type) continue;
-      if (params?.ufCode && t.uf_code !== params.ufCode && t.official_code !== params.ufCode) continue;
+      if (params?.ufCode && t.uf_code !== params.ufCode && t.official_code !== params.ufCode && t.uf_sigla !== params.ufCode) continue;
       if (params?.parentId && t.parent_id !== params.parentId) continue;
+      if (competence) {
+        if (t.valid_from > competence) continue;
+        if (t.valid_to !== null && t.valid_to < competence) continue;
+      }
 
       if (qNorm) {
         const hay = normalizeSearchText(
@@ -862,10 +867,113 @@ export class TerritoryCatalogEngine {
       const ra = rankType(a.type);
       const rb = rankType(b.type);
       if (ra !== rb) return ra - rb;
-      return a.name.localeCompare(b.name, 'pt-BR');
+      const cmpName = normalizeSearchText(a.name).localeCompare(normalizeSearchText(b.name), 'pt-BR');
+      if (cmpName !== 0) return cmpName;
+      return a.territory_id.localeCompare(b.territory_id);
     });
 
-    return list.slice(0, limit);
+    return list;
+  }
+
+  public searchPaginated(params?: {
+    q?: string;
+    type?: TerritoryType | 'ALL';
+    ufCode?: string;
+    parentId?: string;
+    competenceDate?: string;
+    cursor?: string | null;
+    limit?: number;
+  }): CatalogPage<Territory> {
+    const limit = Math.min(200, Math.max(1, params?.limit ?? 80));
+    const qClean = (params?.q ?? '').trim();
+    const typeClean = params?.type && params.type !== 'ALL' ? params.type : 'ALL';
+    const ufClean = (params?.ufCode ?? '').trim();
+    const parentClean = (params?.parentId ?? '').trim();
+    const compClean = (params?.competenceDate ?? '').trim();
+    const filterSignature = `${typeClean}|${ufClean}|${parentClean}|${compClean}|${normalizeSearchText(qClean)}`;
+    const catalogVersion = `${TERRITORY_CATALOG_VERSION}:N=${this.territories.size}`;
+
+    let offset = 0;
+    if (params?.cursor && params.cursor.trim().length > 0) {
+      let decoded: { sig?: string; ver?: string; off?: number; lastId?: string } | null = null;
+      try {
+        const json = Buffer.from(params.cursor.trim(), 'base64url').toString('utf8');
+        decoded = JSON.parse(json) as { sig?: string; ver?: string; off?: number; lastId?: string };
+      } catch {
+        throw new Error('Cursor de paginação territorial malformado ou inválido.');
+      }
+      if (
+        !decoded ||
+        decoded.sig !== filterSignature ||
+        decoded.ver !== catalogVersion ||
+        typeof decoded.off !== 'number' ||
+        !Number.isInteger(decoded.off) ||
+        decoded.off < 0
+      ) {
+        throw new Error(
+          'Cursor de paginação territorial inválido ou desatualizado para o filtro ou versão atual do catálogo.',
+        );
+      }
+      offset = decoded.off;
+    }
+
+    const allMatched = this.searchAllMatching({
+      q: qClean || undefined,
+      type: typeClean,
+      ufCode: ufClean || undefined,
+      parentId: parentClean || undefined,
+      competenceDate: compClean || undefined,
+    });
+
+    const items = allMatched.slice(offset, offset + limit);
+    const nextOffset = offset + items.length;
+    const hasMore = nextOffset < allMatched.length;
+    const encodeCursor = (off: number, lastId: string): string =>
+      Buffer.from(
+        JSON.stringify({ sig: filterSignature, ver: catalogVersion, off, lastId }),
+        'utf8',
+      ).toString('base64url');
+
+    const nextCursor =
+      hasMore && items.length > 0
+        ? encodeCursor(nextOffset, items[items.length - 1].territory_id)
+        : null;
+    const prevCursor =
+      offset > 0
+        ? encodeCursor(Math.max(0, offset - limit), allMatched[Math.max(0, offset - 1)]?.territory_id ?? '')
+        : null;
+
+    return {
+      items,
+      totalAvailable: allMatched.length,
+      returnedCount: items.length,
+      nextCursor,
+      prevCursor,
+      hasMore,
+      truncated: false,
+      catalogVersion,
+      filterEcho: {
+        q: qClean || null,
+        type: typeClean,
+        ufCode: ufClean || null,
+        parentId: parentClean || null,
+        competenceDate: compClean || null,
+        limit,
+      },
+    };
+  }
+
+  public search(params?: {
+    q?: string;
+    type?: TerritoryType | 'ALL';
+    ufCode?: string;
+    parentId?: string;
+    competenceDate?: string;
+    limit?: number;
+  }): Territory[] {
+    const limit = Math.min(200, Math.max(1, params?.limit ?? 60));
+    const allMatched = this.searchAllMatching(params);
+    return allMatched.slice(0, limit);
   }
 
   public getStats(): {

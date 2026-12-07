@@ -652,58 +652,96 @@ export function makeSpecKey(
 }
 
 /**
- * Compiles key-level RequiredCellSpec[] from selected targetMatrices, Territory, and PeriodNormalization.
- * Every requested matrix in MI01..MI20 produces at least one explicit RequiredCellSpec (§06.1 / D10).
+ * Compiles key-level RequiredCellSpec[] from selected targetMatrices, territories, periods, strata, and optional variableIds.
+ * Every requested matrix in MI01..MI20 produces at least one explicit RequiredCellSpec (§06.1 / D10 / P05).
  */
 export function compileRequiredCellSpecs(params: {
   targetMatrices: MatrixId[];
-  territory: Territory;
-  period: PeriodNormalization;
+  territory?: Territory;
+  period?: PeriodNormalization;
+  territories?: Territory[];
+  periods?: PeriodNormalization[];
+  strata?: string[];
+  variableIds?: string[];
 }): RequiredCellSpec[] {
   const matrixSet = new Set<MatrixId>(params.targetMatrices);
-  const specs: RequiredCellSpec[] = [];
+  const variableFilter =
+    params.variableIds && params.variableIds.length > 0 ? new Set(params.variableIds) : null;
+  const territoriesList =
+    params.territories && params.territories.length > 0
+      ? params.territories
+      : params.territory
+        ? [params.territory]
+        : [];
+  const periodsList =
+    params.periods && params.periods.length > 0
+      ? params.periods
+      : params.period
+        ? [params.period]
+        : [];
+  const strataList =
+    params.strata && params.strata.length > 0 ? params.strata : ['DEFAULT'];
 
-  for (const tpl of MATRIX_REQUIRED_VARIABLES) {
-    if (!matrixSet.has(tpl.matrix_id)) continue;
-    const nonSynth = NON_SYNTHESIZABLE_MATRICES.has(tpl.matrix_id) || !tpl.synthesizable;
-    const stratumId = `${params.territory.scheme}:${params.territory.official_code}`;
-    const defVer = CURRENT_MEASURE_DEFINITION_VERSION;
-    const key = logicalKey({
-      matrix_id: tpl.matrix_id,
-      variable_id: tpl.variable_id,
-      territory_id: params.territory.territory_id,
-      territory_scheme: params.territory.scheme,
-      territory_code: params.territory.official_code,
-      reference_period: params.period.canonical_period,
-      entity_key: params.territory.territory_id,
-      stratum_id: stratumId,
-      measure_definition_version: defVer,
-      unit_id: tpl.unit_id,
-      grain: tpl.grain,
-    });
-    specs.push({
-      spec_key: key,
-      matrix_id: tpl.matrix_id,
-      variable_id: tpl.variable_id,
-      variable_name: tpl.variable_name,
-      territory_scheme: params.territory.scheme,
-      territory_id: params.territory.territory_id,
-      territory_code: params.territory.official_code,
-      territory_name: params.territory.name,
-      reference_period: params.period.canonical_period,
-      stratum_id: stratumId,
-      entity_key: params.territory.territory_id,
-      measure_definition_version: defVer,
-      unit_id: tpl.unit_id,
-      grain: tpl.grain,
-      variable_kind: tpl.variable_kind,
-      synthesizable: !nonSynth,
-      non_synthesizable_reason: nonSynth
-        ? (tpl.non_synthesizable_reason ?? `Matriz ${tpl.matrix_id} não admite síntese (AUTO-14).`)
-        : null,
-      formula_consumers: [...tpl.formula_consumers],
-      dataset_priority: [...tpl.dataset_priority],
-    });
+  const specs: RequiredCellSpec[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const terr of territoriesList) {
+    for (const per of periodsList) {
+      for (const rawStratum of strataList) {
+        const baseStratum = `${terr.scheme}:${terr.official_code}`;
+        const stratumId =
+          rawStratum === 'DEFAULT' || rawStratum === baseStratum || rawStratum === 'GERAL'
+            ? baseStratum
+            : `${baseStratum}:${rawStratum}`;
+
+        for (const tpl of MATRIX_REQUIRED_VARIABLES) {
+          if (!matrixSet.has(tpl.matrix_id)) continue;
+          if (variableFilter && !variableFilter.has(tpl.variable_id)) continue;
+
+          const nonSynth = NON_SYNTHESIZABLE_MATRICES.has(tpl.matrix_id) || !tpl.synthesizable;
+          const defVer = CURRENT_MEASURE_DEFINITION_VERSION;
+          const key = logicalKey({
+            matrix_id: tpl.matrix_id,
+            variable_id: tpl.variable_id,
+            territory_id: terr.territory_id,
+            territory_scheme: terr.scheme,
+            territory_code: terr.official_code,
+            reference_period: per.canonical_period,
+            entity_key: terr.territory_id,
+            stratum_id: stratumId,
+            measure_definition_version: defVer,
+            unit_id: tpl.unit_id,
+            grain: tpl.grain,
+          });
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+
+          specs.push({
+            spec_key: key,
+            matrix_id: tpl.matrix_id,
+            variable_id: tpl.variable_id,
+            variable_name: tpl.variable_name,
+            territory_scheme: terr.scheme,
+            territory_id: terr.territory_id,
+            territory_code: terr.official_code,
+            territory_name: terr.name,
+            reference_period: per.canonical_period,
+            stratum_id: stratumId,
+            entity_key: terr.territory_id,
+            measure_definition_version: defVer,
+            unit_id: tpl.unit_id,
+            grain: tpl.grain,
+            variable_kind: tpl.variable_kind,
+            synthesizable: !nonSynth,
+            non_synthesizable_reason: nonSynth
+              ? (tpl.non_synthesizable_reason ?? `Matriz ${tpl.matrix_id} não admite síntese (AUTO-14).`)
+              : null,
+            formula_consumers: [...tpl.formula_consumers],
+            dataset_priority: [...tpl.dataset_priority],
+          });
+        }
+      }
+    }
   }
 
   return specs;
@@ -1018,34 +1056,48 @@ export function resolveRequiredCellsByKey(params: {
   const verifier = params.receiptVerifier ?? serverScopeReceiptVerifier;
   const catalogVersion = params.catalogVersion ?? TERRITORY_CATALOG_VERSION;
 
-  const firstSpec = params.specs[0];
-  const scopeContext: ScopeContext = firstSpec
-    ? {
-        territoryId: firstSpec.territory_id,
-        catalogVersion,
-        period: params.period.canonical_period,
-        from: params.period.valid_from,
-        to: params.period.valid_to,
-      }
-    : {
-        territoryId: '',
-        catalogVersion,
-        period: params.period.canonical_period,
-        from: params.period.valid_from,
-        to: params.period.valid_to,
-      };
-
-  const scopeKeys: ScopeKey[] = params.specs.map(specToScopeKey);
-
-  const observedResolution =
-    params.orchestrationPolicy === 'SYNTHETIC_ISOLATED'
-      ? { rows: [], rejected: [] }
-      : resolveObserved(scopeKeys, params.realCellsPool, scopeContext, verifier);
-
   const realByLogicalKey = new Map<string, MISUSDataCell>();
-  for (const row of observedResolution.rows) {
-    if (row.cell) {
-      realByLogicalKey.set(row.specKey, row.cell);
+  const periodByCanonical = new Map<string, PeriodNormalization>();
+  periodByCanonical.set(params.period.canonical_period, params.period);
+
+  const getPeriodNorm = (refPeriod: string): PeriodNormalization => {
+    const existing = periodByCanonical.get(refPeriod);
+    if (existing) return existing;
+    try {
+      const norm = normalizePeriodInterval(refPeriod);
+      periodByCanonical.set(refPeriod, norm);
+      return norm;
+    } catch {
+      return params.period;
+    }
+  };
+
+  if (params.orchestrationPolicy !== 'SYNTHETIC_ISOLATED') {
+    const specsByPartition = new Map<string, RequiredCellSpec[]>();
+    for (const s of params.specs) {
+      const partKey = `${s.territory_id}::${s.reference_period}`;
+      const list = specsByPartition.get(partKey) ?? [];
+      list.push(s);
+      specsByPartition.set(partKey, list);
+    }
+
+    for (const partSpecs of specsByPartition.values()) {
+      const s0 = partSpecs[0];
+      const pNorm = getPeriodNorm(s0.reference_period);
+      const scopeContext: ScopeContext = {
+        territoryId: s0.territory_id,
+        catalogVersion,
+        period: pNorm.canonical_period,
+        from: pNorm.valid_from,
+        to: pNorm.valid_to,
+      };
+      const partKeys = partSpecs.map(specToScopeKey);
+      const partObs = resolveObserved(partKeys, params.realCellsPool, scopeContext, verifier);
+      for (const row of partObs.rows) {
+        if (row.cell) {
+          realByLogicalKey.set(row.specKey, row.cell);
+        }
+      }
     }
   }
 
@@ -1067,11 +1119,6 @@ export function resolveRequiredCellsByKey(params: {
       priorSynthByLogicalKey.set(k, matchPrior);
     }
   }
-
-  // Extract real population context ONLY if matched for the exact current territory/period logicalKey (§08.2)
-  const popSpec = params.specs.find((s) => s.matrix_id === 'MI06' && s.variable_id === 'POP_TOTAL');
-  const popCell = popSpec ? realByLogicalKey.get(logicalKey(specToScopeKey(popSpec))) : undefined;
-  const realPopContext = typeof popCell?.value === 'number' && popCell.value > 0 ? popCell.value : null;
 
   const realCells: MISUSDataCell[] = [];
   const syntheticCells: MISUSDataCell[] = [];
@@ -1106,6 +1153,14 @@ export function resolveRequiredCellsByKey(params: {
     }
 
     // Check if a candidate cell existed for this matrix+variable in realCellsPool but was rejected for scope mismatch
+    const pNormForSpec = getPeriodNorm(spec.reference_period);
+    const specScopeContext: ScopeContext = {
+      territoryId: spec.territory_id,
+      catalogVersion,
+      period: pNormForSpec.canonical_period,
+      from: pNormForSpec.valid_from,
+      to: pNormForSpec.valid_to,
+    };
     const candidateMismatch = params.realCellsPool.find(
       (c) => c.matrix_id === spec.matrix_id && c.variable_id === spec.variable_id,
     );
@@ -1114,7 +1169,7 @@ export function resolveRequiredCellsByKey(params: {
       if (!candidateMismatch.scopeBinding) {
         scopeRejectionNote = ` (candidata ${candidateMismatch.cell_id} rejeitada: MISSING_SCOPE_BINDING)`;
       } else {
-        const issue = cellIssue(candidateMismatch, scopeContext, verifier);
+        const issue = cellIssue(candidateMismatch, specScopeContext, verifier);
         scopeRejectionNote = ` (candidata ${candidateMismatch.cell_id} rejeitada por escopo: ${issue ?? 'SCOPE_KEY_MISMATCH'})`;
       }
     }
@@ -1147,6 +1202,22 @@ export function resolveRequiredCellsByKey(params: {
       continue;
     }
 
+    // Extract real population context ONLY if matched for the exact current territory/period logicalKey (§08.2)
+    const popSpecForPartition = params.specs.find(
+      (s) =>
+        s.matrix_id === 'MI06' &&
+        s.variable_id === 'POP_TOTAL' &&
+        s.territory_id === spec.territory_id &&
+        s.reference_period === spec.reference_period,
+    );
+    const popCellForPartition = popSpecForPartition
+      ? realByLogicalKey.get(logicalKey(specToScopeKey(popSpecForPartition)))
+      : undefined;
+    const realPopContext =
+      typeof popCellForPartition?.value === 'number' && popCellForPartition.value > 0
+        ? popCellForPartition.value
+        : null;
+
     const reasonNotReal =
       params.orchestrationPolicy === 'SYNTHETIC_ISOLATED'
         ? 'Execução em modo SINTÉTICO isolado solicitado explicitamente pelo usuário (sem acesso externo).'
@@ -1156,7 +1227,7 @@ export function resolveRequiredCellsByKey(params: {
 
     const synthCell = synthesizeCellForSpec({
       spec,
-      period: params.period,
+      period: pNormForSpec,
       seed: params.seed,
       realPopulationContext: realPopContext,
       reasonNotReal,

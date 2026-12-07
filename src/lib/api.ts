@@ -5,15 +5,23 @@
  */
 import type {
   AccessRecord,
+  AnalysisCatalogBundle,
+  AnalysisPlanPreview,
+  AnalysisSelectionV1,
   AnalysisTaskRecord,
   AutoJobProgress,
+  CatalogPage,
+  CellAnalysisReportRecord,
   CorpusReadReport,
   CrossAuditDossierReport,
   DataLayer,
   DatasetCatalogEntry,
+  DirectedRelationExecutionRecord,
   FinalAcceptanceReport,
   FullVerificationSuiteReport,
   GeminiProposalBundle,
+  HyperedgeEvaluationResult,
+  MatrixViewSpec,
   MISUSDataCell,
   OECDCompositeInput,
   OECDCompositeResult,
@@ -22,6 +30,7 @@ import type {
   ScenarioEvaluationResult,
   ScientificMethodCatalogSummary,
   SyncJobReport,
+  TaskRelationshipSummary,
   Territory,
   TokenBudgetState,
   TokenCheckpoint,
@@ -225,12 +234,22 @@ export const misusApi = {
     return resp.text();
   },
   // MISUS-AUTO-DATA-1.0 endpoints
-  getTerritories: (params?: { q?: string; type?: string; ufCode?: string; parentId?: string; limit?: number }) => {
+  getTerritories: (params?: {
+    q?: string;
+    type?: string;
+    ufCode?: string;
+    parentId?: string;
+    competenceDate?: string;
+    cursor?: string | null;
+    limit?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
     if (params?.type && params.type !== 'ALL') qs.set('type', params.type);
     if (params?.ufCode) qs.set('ufCode', params.ufCode);
     if (params?.parentId) qs.set('parentId', params.parentId);
+    if (params?.competenceDate) qs.set('competenceDate', params.competenceDate);
+    if (params?.cursor) qs.set('cursor', params.cursor);
     if (params?.limit) qs.set('limit', String(params.limit));
     return requestJson<{
       stats: {
@@ -243,6 +262,7 @@ export const misusApi = {
         lastSyncedAt: string | null;
       };
       territories: Territory[];
+      page?: CatalogPage<Territory>;
     }>(`/api/territories?${qs.toString()}`);
   },
   syncTerritories: (body?: { territoryId?: string; forceRefresh?: boolean }) =>
@@ -265,6 +285,7 @@ export const misusApi = {
       syncHistory: SyncJobReport[];
     }>('/api/datasets'),
   syncOfficialData: (body: {
+    selection?: AnalysisSelectionV1;
     territoryId?: string;
     territoryQuery?: string;
     period?: string;
@@ -279,13 +300,17 @@ export const misusApi = {
       body: JSON.stringify(body),
     }),
   runAutomatedAnalysis: (body: {
+    selection?: AnalysisSelectionV1;
+    planDigest?: string;
     purpose?: string;
     dataAccess?: 'LOCAL_SNAPSHOT' | 'AUTHORIZED_REFRESH';
     profileId?: string;
+    routeId?: string;
     territoryId?: string;
     territoryQuery?: string;
     period?: string;
     question?: string;
+    title?: string;
     orchestrationPolicy?: OrchestrationPolicy;
     explicitMatrices?: string[];
     omega0Only?: boolean;
@@ -320,4 +345,71 @@ export const misusApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  // P04–P10 Analytical Exploration & Web Data Visualization endpoints
+  getAnalysisCatalog: () => requestJson<AnalysisCatalogBundle>('/api/analysis/catalog'),
+  getAnalysisFacetPage: <T = unknown>(params: {
+    facet: string;
+    q?: string;
+    type?: string;
+    ufCode?: string;
+    parentId?: string;
+    competenceDate?: string;
+    matrixId?: string;
+    role?: string;
+    bindingState?: string;
+    cursor?: string | null;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    qs.set('facet', params.facet);
+    if (params.q) qs.set('q', params.q);
+    if (params.type && params.type !== 'ALL') qs.set('type', params.type);
+    if (params.ufCode) qs.set('ufCode', params.ufCode);
+    if (params.parentId) qs.set('parentId', params.parentId);
+    if (params.competenceDate) qs.set('competenceDate', params.competenceDate);
+    if (params.matrixId) qs.set('matrixId', params.matrixId);
+    if (params.role) qs.set('role', params.role);
+    if (params.bindingState) qs.set('bindingState', params.bindingState);
+    if (params.cursor) qs.set('cursor', params.cursor);
+    if (params.limit !== undefined) qs.set('limit', String(params.limit));
+    return requestJson<CatalogPage<T>>(`/api/analysis/facets?${qs.toString()}`);
+  },
+  previewAnalysisPlan: async (selection: AnalysisSelectionV1): Promise<AnalysisPlanPreview> => {
+    const resp = await fetch('/api/analysis/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ selection }),
+    });
+    const text = await resp.text();
+    let parsed: unknown;
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error(`Resposta inválida ao compilar plano (${resp.status}).`);
+    }
+    if (!resp.ok && resp.status !== 422) {
+      const errMsg =
+        parsed && typeof parsed === 'object' && 'error' in parsed
+          ? String((parsed as { error: unknown }).error)
+          : `Erro HTTP ${resp.status}`;
+      throw new Error(errMsg);
+    }
+    return parsed as AnalysisPlanPreview;
+  },
+  getTaskMatrixView: (taskId: string, matrixId: string) =>
+    requestJson<MatrixViewSpec>(
+      `/api/analysis/tasks/${encodeURIComponent(taskId)}/matrices/${encodeURIComponent(matrixId)}`,
+    ),
+  getTaskMetamatrix: (taskId: string) =>
+    requestJson<{
+      taskId: string;
+      metamatrixGrid: ReturnType<any>;
+      directedRelations: DirectedRelationExecutionRecord[];
+      relationships: TaskRelationshipSummary[];
+      hyperedgeEvaluations: HyperedgeEvaluationResult[];
+    }>(`/api/analysis/tasks/${encodeURIComponent(taskId)}/metamatrix`),
+  getCellAnalysisReport: (taskId: string, reportKey: string) =>
+    requestJson<CellAnalysisReportRecord>(
+      `/api/analysis/tasks/${encodeURIComponent(taskId)}/cells/${encodeURIComponent(reportKey)}`,
+    ),
 };

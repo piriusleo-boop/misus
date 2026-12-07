@@ -16,6 +16,12 @@ import {
   PROFILES_MIS,
   ROUTES_METAMATRIX,
 } from '../../shared/registry/catalogs.ts';
+import {
+  MatrixDataGrid,
+  MetaMatrixGrid,
+  useCellReportInspector,
+} from '../components/AnalysisVisualizationWorkspace.tsx';
+import { CellAnalysisReport } from '../components/CellAnalysisReport.tsx';
 import { ContextualGuide, HonestEmptyState, InstitutionalBarChart } from '../components/ContextualGuide.tsx';
 import { ProvenanceTooltip } from '../components/ProvenanceTooltip.tsx';
 import { misusApi } from '../lib/api.ts';
@@ -47,6 +53,13 @@ export const MatrizesPage: React.FC<{
 }) => {
   const [selectedId, setSelectedId] = useState(initialMatrixId);
   const [filterText, setFilterText] = useState('');
+  const {
+    activeReport,
+    loadingReport,
+    reportError,
+    openReportKey,
+    closeReport,
+  } = useCellReportInspector(latestTask);
 
   useEffect(() => {
     setSelectedId(initialMatrixId);
@@ -225,18 +238,44 @@ export const MatrizesPage: React.FC<{
                         {c.territory} · {formatPeriodHuman(c.period)}
                       </td>
                       <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[#1E2F42]">
-                        {formatNumberPtBr(c.value, c.unit)}
+                        <button
+                          type="button"
+                          onClick={() => void openReportKey(`CELL::${c.cell_id}`)}
+                          className="font-mono font-bold text-[#1D4E7A] underline hover:text-[#16293D]"
+                        >
+                          {formatNumberPtBr(c.value, c.unit)}
+                        </button>
                       </td>
                       <td className="px-3 py-2.5 text-[#4F647A]">
                         {formatEpistemicStateShort(c.epistemic_state)}
                       </td>
                       <td className="px-3 py-2.5">
-                        <ProvenanceTooltip provenance={c.provenance} compact />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ProvenanceTooltip provenance={c.provenance} compact />
+                          <button
+                            type="button"
+                            onClick={() => void openReportKey(`CELL::${c.cell_id}`)}
+                            className="rounded-sm border border-[#9EC0DE] bg-[#E8F2FC] px-2 py-0.5 text-[11px] font-semibold text-[#163D61] hover:bg-[#D5E7F8]"
+                          >
+                            Relatório (24 campos)
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {latestTask && (
+            <div className="pt-2">
+              <MatrixDataGrid
+                task={latestTask}
+                selectedMatrixId={selectedId}
+                onSelectMatrixId={setSelectedId}
+                onOpenCellReport={(rk) => void openReportKey(rk)}
+              />
             </div>
           )}
 
@@ -401,6 +440,14 @@ export const MatrizesPage: React.FC<{
           )}
         </div>
       </section>
+
+      <CellAnalysisReport
+        report={activeReport}
+        loading={loadingReport}
+        error={reportError}
+        onClose={closeReport}
+        onInspectRelatedReportKey={(rk) => void openReportKey(rk)}
+      />
     </div>
   );
 };
@@ -460,6 +507,13 @@ export const PerfisPage: React.FC<{ onOpenMatrix: (matrixId: string) => void }> 
 /* ========================= VISÃO INTEGRADA ========================= */
 export const MetamatrizPage: React.FC<{ latestTask?: AnalysisTaskRecord | null }> = ({ latestTask = null }) => {
   const [selectedPair, setSelectedPair] = useState<{ from: string; to: string }>({ from: 'MI14', to: 'MI15' });
+  const {
+    activeReport,
+    loadingReport,
+    reportError,
+    openReportKey,
+    closeReport,
+  } = useCellReportInspector(latestTask);
 
   const contractMap = new Map(INTERFACE_CONTRACTS_K.map((c) => [`${c.from}->${c.to}`, c]));
   const activeContract = contractMap.get(`${selectedPair.from}->${selectedPair.to}`) ?? null;
@@ -629,6 +683,23 @@ export const MetamatrizPage: React.FC<{ latestTask?: AnalysisTaskRecord | null }
           </div>
         </div>
       </section>
+
+      {latestTask && (
+        <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+          <MetaMatrixGrid
+            task={latestTask}
+            onOpenCellReport={(rk) => void openReportKey(rk)}
+          />
+        </section>
+      )}
+
+      <CellAnalysisReport
+        report={activeReport}
+        loading={loadingReport}
+        error={reportError}
+        onClose={closeReport}
+        onInspectRelatedReportKey={(rk) => void openReportKey(rk)}
+      />
     </div>
   );
 };

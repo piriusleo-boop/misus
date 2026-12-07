@@ -15,7 +15,9 @@
  */
 import crypto from 'node:crypto';
 import type {
+  AnalysisPlanPreview,
   AnalysisPurpose,
+  AnalysisSelectionV1,
   AnalysisTaskRecord,
   AutoJobProgress,
   CoverageBreakdown,
@@ -37,8 +39,14 @@ import type {
 } from '../../shared/contracts/misus.ts';
 import { MANDATORY_SUS_DISCLAIMER, MATRIX_IDS, PROFILE_IDS } from '../../shared/contracts/misus.ts';
 import { PROFILES_MIS } from '../../shared/registry/catalogs.ts';
+import { corpusReader } from '../corpus/CorpusReader.ts';
 import { getProfileContract } from '../matrices/MatrixContractEngine.ts';
 import { metaMatrixOrchestrator } from '../matrices/MetaMatrixOrchestrator.ts';
+import {
+  buildAnalysisPlanPreview,
+  resolvePeriodsFromScopeSelection,
+  resolveTerritoriesFromScopeSelection,
+} from '../matrices/SelectiveExecutionPlanner.ts';
 import type { AllowedGeminiModel } from '../ai/TokenBudgetManager.ts';
 import { geminiAutomationAgent } from '../ai/GeminiAutomationAgent.ts';
 import { misusDataStore } from './MISUSDataEngine.ts';
@@ -46,7 +54,6 @@ import { officialDatasetConnectors } from './OfficialDatasetConnectors.ts';
 import {
   compileRequiredCellSpecs,
   normalizePeriodInterval,
-  resolveLatestVerifiedPeriodFromMetadata,
   resolveRequiredCellsByKey,
   selectPriorityDatasetsForSpecs,
 } from './RequirementPlanner.ts';
@@ -58,6 +65,10 @@ export interface SyncOnlyParams {
   period?: string;
   profileId?: string;
   datasetIds?: string[];
+  explicitMatrices?: string[];
+  selection?: AnalysisSelectionV1;
+  planDigest?: string;
+  corpusSnapshotHash?: string | null;
   forceRefresh?: boolean;
   reopenedCompetence?: boolean;
   jobKey?: string;
@@ -86,6 +97,9 @@ export interface AutomatedAnalysisParams {
   jobKey?: string;
   explicitMatrices?: MatrixId[];
   userRealCells?: MISUSDataCell[];
+  selection?: AnalysisSelectionV1;
+  planDigest?: string;
+  corpusSnapshotHash?: string | null;
   fetchOverride?: typeof fetch;
   lookupOverride?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
   maxPages?: number;
@@ -247,6 +261,67 @@ function buildEngineBindingsFromCells(params: {
   return { bindings, economicInput: undefined, oecdInput: undefined };
 }
 
+function buildPartitionsBreakdown(params: {
+  territories: Territory[];
+  periods: PeriodNormalization[];
+  strata: string[];
+  globalCoverage: CoverageBreakdown;
+}): Array<{
+  territoryId: string;
+  territoryName: string;
+  period: string;
+  stratumId: string;
+  coverage: CoverageBreakdown;
+}> {
+  const partitions: Array<{
+    territoryId: string;
+    territoryName: string;
+    period: string;
+    stratumId: string;
+    coverage: CoverageBreakdown;
+  }> = [];
+
+  for (const t of params.territories) {
+    for (const p of params.periods) {
+      for (const s of params.strata) {
+        const partEntries = params.globalCoverage.entries.filter((e) => {
+          const parts = e.spec_key.split('::');
+          if (parts.length >= 5) {
+            return parts[2] === t.territory_id && parts[3] === p.canonical_period && parts[4] === s;
+          }
+          return true;
+        });
+        const total = partEntries.length;
+        const realCnt = partEntries.filter((e) => e.bucket === 'Q_REAL').length;
+        const synthCnt = partEntries.filter((e) => e.bucket === 'Q_SYNTH').length;
+        const blockCnt = partEntries.filter((e) => e.bucket === 'Q_BLOCK').length;
+        const realPct = total > 0 ? Number(((realCnt / total) * 100).toFixed(2)) : 0;
+        const synthPct = total > 0 ? Number(((synthCnt / total) * 100).toFixed(2)) : 0;
+        const blockPct = total > 0 ? Number(Math.max(0, 100 - realPct - synthPct).toFixed(2)) : 100;
+        partitions.push({
+          territoryId: t.territory_id,
+          territoryName: t.name,
+          period: p.canonical_period,
+          stratumId: s,
+          coverage: {
+            total_required_keys: total,
+            real_keys_count: realCnt,
+            synthetic_keys_count: synthCnt,
+            blocked_keys_count: blockCnt,
+            cobertura_real_pct: realPct,
+            cobertura_sintetica_pct: synthPct,
+            lacunas_pct: blockPct,
+            effective_data_nature: params.globalCoverage.effective_data_nature,
+            by_matrix: [],
+            entries: partEntries,
+          },
+        });
+      }
+    }
+  }
+  return partitions;
+}
+
 export class AutoDataOrchestrator {
   private jobs = new Map<string, TrackedJob>();
   private jobsByKey = new Map<string, string>();
@@ -338,7 +413,7 @@ export class AutoDataOrchestrator {
   }
 
   /**
-   * Explicit "Atualizar dados" sync-only job (AUTO-35):
+   * Explicit "Atualizar dados" sync-only job (AUTO-35, P05.4, WV10):
    * Updates official public datasets & territorial catalog WITHOUT executing or creating an analysis task.
    * Requires explicit territory and period (never falls back to BR or 2024 — D06, D08).
    */
@@ -347,16 +422,68 @@ export class AutoDataOrchestrator {
     report: SyncJobReport;
     reusedIdempotent: boolean;
   }> {
-    const territory = territoryCatalog.requireTerritory(params.territoryId, params.territoryQuery);
-    const period = resolvePeriodStrict(params.period, territory);
-    const profileId: ProfileId =
-      params.profileId && (PROFILE_IDS as readonly string[]).includes(params.profileId)
-        ? (params.profileId as ProfileId)
-        : 'MIS-12';
+    let territories: Territory[] = [];
+    let periods: PeriodNormalization[] = [];
+    let profileId: ProfileId = 'MIS-12';
+    let explicitDatasets: string[] | undefined = params.datasetIds;
+
+    if (params.selection) {
+      if (
+        params.territoryId &&
+        Array.isArray(params.selection.scope?.territoryIds) &&
+        params.selection.scope.territoryIds.length > 0 &&
+        !params.selection.scope.territoryIds.includes(params.territoryId)
+      ) {
+        throw new Error(
+          `Parâmetros contraditórios: territoryId singular ('${params.territoryId}') diverge de selection.scope.territoryIds.`,
+        );
+      }
+      if (
+        params.period &&
+        Array.isArray(params.selection.scope?.periods) &&
+        params.selection.scope.periods.length > 0 &&
+        !params.selection.scope.periods.includes(params.period)
+      ) {
+        throw new Error(
+          `Parâmetros contraditórios: period singular ('${params.period}') diverge de selection.scope.periods.`,
+        );
+      }
+      const corpusHash =
+        params.corpusSnapshotHash ?? corpusReader.getReceiptBundle().ingestionReceipt?.corpusSnapshotHash ?? null;
+      const preview = buildAnalysisPlanPreview(params.selection, { corpusSnapshotHash: corpusHash });
+      if (!preview.valid) {
+        throw new Error(preview.blockers.join(' | '));
+      }
+      if (params.planDigest !== undefined && params.planDigest.trim() !== preview.planDigest) {
+        throw new Error(
+          `Bloqueio fail-closed (P05/WV09): planDigest divergente ou desatualizado (esperado '${preview.planDigest}', recebido '${params.planDigest}').`,
+        );
+      }
+      territories = resolveTerritoriesFromScopeSelection(params.selection.scope);
+      periods = resolvePeriodsFromScopeSelection(params.selection.scope, territories);
+      profileId = preview.profileId;
+      if (!explicitDatasets || explicitDatasets.length === 0) {
+        explicitDatasets = preview.priorityDatasets;
+      }
+    } else {
+      const territory = territoryCatalog.requireTerritory(params.territoryId, params.territoryQuery);
+      const period = resolvePeriodStrict(params.period, territory);
+      territories = [territory];
+      periods = [period];
+      profileId =
+        params.profileId && (PROFILE_IDS as readonly string[]).includes(params.profileId)
+          ? (params.profileId as ProfileId)
+          : 'MIS-12';
+    }
+
+    const primaryTerritory = territories[0]!;
+    const primaryPeriod = periods[0]!;
+    const territoryKeyStr = territories.map((t) => t.territory_id).join('+');
+    const periodKeyStr = periods.map((p) => p.canonical_period).join('+');
 
     const jobKey =
       params.jobKey?.trim() ||
-      `SYNC::${territory.territory_id}::${period.canonical_period}::${(params.datasetIds ?? []).join(',') || profileId}`;
+      `SYNC::${territoryKeyStr}::${periodKeyStr}::${(explicitDatasets ?? []).join(',') || profileId}`;
 
     // Idempotency check (AUTO-33)
     if (!params.forceRefresh && params.jobKey) {
@@ -376,20 +503,27 @@ export class AutoDataOrchestrator {
 
     try {
       const contract = getProfileContract(profileId);
-      const matrices: MatrixId[] = contract
-        ? Array.from(new Set<MatrixId>(['MI01', ...contract.primaryMatrices, 'MI20']))
-        : ['MI01', 'MI06', 'MI09', 'MI14', 'MI15', 'MI20'];
+      const matrices: MatrixId[] =
+        params.selection?.matrixIds && params.selection.matrixIds.length > 0
+          ? Array.from(new Set<MatrixId>(['MI01', ...params.selection.matrixIds, 'MI20']))
+          : contract
+            ? Array.from(new Set<MatrixId>(['MI01', ...contract.primaryMatrices, 'MI20']))
+            : ['MI01', 'MI06', 'MI09', 'MI14', 'MI15', 'MI20'];
 
-      const specs = compileRequiredCellSpecs({ targetMatrices: matrices, territory, period });
+      const specs = compileRequiredCellSpecs({
+        targetMatrices: matrices,
+        territories,
+        periods,
+      });
       const datasetIds =
-        params.datasetIds && params.datasetIds.length > 0
-          ? params.datasetIds
+        explicitDatasets && explicitDatasets.length > 0
+          ? explicitDatasets
           : selectPriorityDatasetsForSpecs(specs);
 
       this.updateJob(tracked, {
         stage: 'SYNCING_OFFICIAL_DATASETS',
         progress_pct: 30,
-        message: `Sincronizando ${datasetIds.length} dataset(s) oficial(is) para ${territory.name} (${period.canonical_period})...`,
+        message: `Sincronizando ${datasetIds.length} dataset(s) oficial(is) para ${territories.map((t) => t.name).join(', ')} (${periodKeyStr})...`,
       });
 
       const outcomes: SyncDatasetOutcome[] = [];
@@ -398,55 +532,63 @@ export class AutoDataOrchestrator {
       let cacheCount = 0;
       let unavailableCount = 0;
 
-      for (let i = 0; i < datasetIds.length; i++) {
-        if (tracked.controller.signal.aborted) break;
-        const dsId = datasetIds[i];
-        const dsMeta = officialDatasetConnectors.getDataset(dsId);
-        if (!dsMeta) continue;
+      const totalSteps = Math.max(1, territories.length * periods.length * datasetIds.length);
+      let stepIdx = 0;
 
-        const { result, freshness } = await officialDatasetConnectors.syncDataset({
-          datasetId: dsId,
-          territory,
-          period,
-          forceRefresh: params.forceRefresh,
-          reopenedCompetence: params.reopenedCompetence,
-          signal: tracked.controller.signal,
-          fetchOverride: params.fetchOverride,
-          lookupOverride: params.lookupOverride,
-          maxPages: params.maxPages,
-        });
+      for (const territory of territories) {
+        for (const period of periods) {
+          for (let i = 0; i < datasetIds.length; i++) {
+            if (tracked.controller.signal.aborted) break;
+            stepIdx++;
+            const dsId = datasetIds[i];
+            const dsMeta = officialDatasetConnectors.getDataset(dsId);
+            if (!dsMeta) continue;
 
-        for (const cell of result.cells) {
-          misusDataStore.ingestCells([{ ...cell, layer: 'RAW' }], { supersedeExisting: true });
-          misusDataStore.ingestCells([{ ...cell, layer: 'ANALYSIS_READY' }], { supersedeExisting: true });
-          newlyIngestedRealCells.push(cell);
+            const { result, freshness } = await officialDatasetConnectors.syncDataset({
+              datasetId: dsId,
+              territory,
+              period,
+              forceRefresh: params.forceRefresh,
+              reopenedCompetence: params.reopenedCompetence,
+              signal: tracked.controller.signal,
+              fetchOverride: params.fetchOverride,
+              lookupOverride: params.lookupOverride,
+              maxPages: params.maxPages,
+            });
+
+            for (const cell of result.cells) {
+              misusDataStore.ingestCells([{ ...cell, layer: 'RAW' }], { supersedeExisting: true });
+              misusDataStore.ingestCells([{ ...cell, layer: 'ANALYSIS_READY' }], { supersedeExisting: true });
+              newlyIngestedRealCells.push(cell);
+            }
+
+            if (result.status === 'SYNCED_LIVE') liveCount++;
+            else if (result.status === 'FRESH_CACHE_REUSED') cacheCount++;
+            else unavailableCount++;
+
+            outcomes.push({
+              dataset_id: dsMeta.dataset_id,
+              source_id: dsMeta.source_id,
+              organ: dsMeta.organ,
+              status: result.status,
+              competence: period.canonical_period,
+              pages_fetched: result.pagesFetched,
+              records_parsed: result.recordsParsed,
+              cells_emitted: result.cells.length,
+              quarantined_count: result.quarantined.length,
+              superseded_synthetic_count: 0,
+              access_record: result.accessRecord,
+              freshness,
+              raw_sha256: result.rawSha256,
+              message: result.message,
+            });
+
+            this.updateJob(tracked, {
+              progress_pct: Math.min(88, 30 + Math.round((stepIdx / totalSteps) * 55)),
+              message: `Consultando informações de ${dsMeta.title} (${territory.name}, ${period.canonical_period})...`,
+            });
+          }
         }
-
-        if (result.status === 'SYNCED_LIVE') liveCount++;
-        else if (result.status === 'FRESH_CACHE_REUSED') cacheCount++;
-        else unavailableCount++;
-
-        outcomes.push({
-          dataset_id: dsMeta.dataset_id,
-          source_id: dsMeta.source_id,
-          organ: dsMeta.organ,
-          status: result.status,
-          competence: period.canonical_period,
-          pages_fetched: result.pagesFetched,
-          records_parsed: result.recordsParsed,
-          cells_emitted: result.cells.length,
-          quarantined_count: result.quarantined.length,
-          superseded_synthetic_count: 0,
-          access_record: result.accessRecord,
-          freshness,
-          raw_sha256: result.rawSha256,
-          message: result.message,
-        });
-
-        this.updateJob(tracked, {
-          progress_pct: Math.min(88, 30 + Math.round(((i + 1) / Math.max(1, datasetIds.length)) * 55)),
-          message: `Consultando informações de ${dsMeta.title}...`,
-        });
       }
 
       // Supersede prior synthetic cells & trigger F23 invalidation (AUTO-20)
@@ -456,9 +598,9 @@ export class AutoDataOrchestrator {
       const report: SyncJobReport = {
         sync_id: tracked.progress.job_id,
         job_key: jobKey,
-        territory_id: territory.territory_id,
-        territory_name: territory.name,
-        period,
+        territory_id: primaryTerritory.territory_id,
+        territory_name: territories.map((t) => t.name).join(' | '),
+        period: primaryPeriod,
         started_at: startedAt,
         completed_at: completedAt,
         sync_only: true,
@@ -485,7 +627,7 @@ export class AutoDataOrchestrator {
         sync_report: report,
         message: tracked.controller.signal.aborted
           ? 'Atualização de dados interrompida antes da conclusão.'
-          : `Atualização concluída: ${newlyIngestedRealCells.length} registro(s) atualizado(s) a partir de ${outcomes.length} fonte(s) pública(s).`,
+          : `Atualização concluída: ${newlyIngestedRealCells.length} registro(s) atualizado(s) a partir de ${outcomes.length} execução(ões) de conector.`,
       });
 
       return { job: { ...tracked.progress }, report, reusedIdempotent: false };
@@ -503,26 +645,85 @@ export class AutoDataOrchestrator {
   }
 
   /**
-   * Unified automated analysis pipeline (AUTO-02, AUTO-11..AUTO-22, AUTO-30, D02, D06, D08, D11, D12):
+   * Unified automated analysis pipeline (AUTO-02, AUTO-11..AUTO-22, AUTO-30, D02, D06, D08, D11, D12, P05):
    * Requires explicit territory and period (never defaults to BR or 2024; Gemini proposal never
-   * overwrites user scope without explicit confirmation). Defaults policy to STRICT_REAL.
+   * overwrites user scope without explicit confirmation).
+   * When `selection` (`AnalysisSelectionV1`) is provided, strictly validates `planDigest` against
+   * `buildAnalysisPlanPreview(selection)` (failing closed if missing or stale — WV09) and executes
+   * across all territories, periods, and strata in `selection` without collapsing partitions (WV11/WV12).
    */
   public async runAutomatedAnalysis(params: AutomatedAnalysisParams): Promise<{
     job: AutoJobProgress;
     task: AnalysisTaskRecord;
     reusedIdempotent: boolean;
   }> {
-    // Fail-closed validation of explicit territory and period BEFORE creating or running job (D06, D08)
-    const territory = territoryCatalog.requireTerritory(params.territoryId, params.territoryQuery);
-    const period = resolvePeriodStrict(params.period, territory);
-    const policy: OrchestrationPolicy = params.orchestrationPolicy ?? 'STRICT_REAL';
-    const dataAccess: DataAccessMode = params.dataAccess ?? 'AUTHORIZED_REFRESH';
-    const seed = typeof params.seed === 'number' && Number.isSafeInteger(params.seed) ? params.seed : 20260401;
-    const rawQuestion = (params.question ?? '').trim();
+    let preview: AnalysisPlanPreview | undefined;
+    let territories: Territory[] = [];
+    let periods: PeriodNormalization[] = [];
+    let strata: string[] = ['GERAL'];
+    let policy: OrchestrationPolicy = params.orchestrationPolicy ?? 'STRICT_REAL';
+    let dataAccess: DataAccessMode = params.dataAccess ?? 'AUTHORIZED_REFRESH';
+    let seed = typeof params.seed === 'number' && Number.isSafeInteger(params.seed) ? params.seed : 20260401;
+    let rawQuestion = (params.question ?? '').trim();
+
+    if (params.selection) {
+      // Reject contradictory singular + multi-selection parameters (P05.3 / WV11)
+      if (
+        params.territoryId &&
+        Array.isArray(params.selection.scope?.territoryIds) &&
+        params.selection.scope.territoryIds.length > 0 &&
+        !params.selection.scope.territoryIds.includes(params.territoryId)
+      ) {
+        throw new Error(
+          `Parâmetros contraditórios: territoryId singular ('${params.territoryId}') diverge de selection.scope.territoryIds.`,
+        );
+      }
+      if (
+        params.period &&
+        Array.isArray(params.selection.scope?.periods) &&
+        params.selection.scope.periods.length > 0 &&
+        !params.selection.scope.periods.includes(params.period)
+      ) {
+        throw new Error(
+          `Parâmetros contraditórios: period singular ('${params.period}') diverge de selection.scope.periods.`,
+        );
+      }
+
+      const corpusHash =
+        params.corpusSnapshotHash ?? corpusReader.getReceiptBundle().ingestionReceipt?.corpusSnapshotHash ?? null;
+      preview = buildAnalysisPlanPreview(params.selection, { corpusSnapshotHash: corpusHash });
+      if (!preview.valid) {
+        throw new Error(preview.blockers.join(' | '));
+      }
+      if (!params.planDigest || params.planDigest.trim() !== preview.planDigest) {
+        throw new Error(
+          `Bloqueio fail-closed (P05/WV09): planDigest ausente, divergente ou desatualizado (esperado '${preview.planDigest}', recebido '${params.planDigest ?? 'AUSENTE'}'). Gere um novo preview antes de executar.`,
+        );
+      }
+
+      territories = resolveTerritoriesFromScopeSelection(params.selection.scope);
+      periods = resolvePeriodsFromScopeSelection(params.selection.scope, territories);
+      strata = preview.resolvedScope.strata;
+      policy = params.selection.orchestrationPolicy;
+      dataAccess = params.selection.dataAccess;
+      seed = params.selection.seed ?? seed;
+      rawQuestion = (params.selection.question ?? rawQuestion).trim();
+    } else {
+      // Fail-closed validation of explicit single territory and period BEFORE creating or running job (D06, D08)
+      const territory = territoryCatalog.requireTerritory(params.territoryId, params.territoryQuery);
+      const period = resolvePeriodStrict(params.period, territory);
+      territories = [territory];
+      periods = [period];
+    }
+
+    const primaryTerritory = territories[0]!;
+    const primaryPeriod = periods[0]!;
+    const territoryDisplayLabel = territories.map((t) => t.name).join(' | ');
+    const periodDisplayLabel = periods.map((p) => p.canonical_period).join(' | ');
 
     const jobKey =
       params.jobKey?.trim() ||
-      `AUTO::${params.profileId ?? 'AUTO'}::${territory.territory_id}::${period.canonical_period}::${policy}::${dataAccess}::${seed}::${rawQuestion.slice(0, 80)}`;
+      `AUTO::${preview?.planDigest ?? `${params.profileId ?? 'AUTO'}::${territories.map((t) => t.territory_id).join('+')}::${periodDisplayLabel}::${policy}::${dataAccess}::${seed}::${rawQuestion.slice(0, 80)}`}`;
 
     // Idempotency protection (AUTO-33)
     if (!params.forceRefresh && params.jobKey) {
@@ -543,41 +744,45 @@ export class AutoDataOrchestrator {
     try {
       // 1. Optional Gemini structured intent & discovery proposal (strictly advisory; NEVER overwrites territory or period)
       let geminiProposal: GeminiProposalBundle | undefined;
-      if (rawQuestion.length > 0 || params.useGemini) {
+      const shouldUseGemini = params.selection ? Boolean(params.selection.useGemini) : (rawQuestion.length > 0 || Boolean(params.useGemini));
+      if (shouldUseGemini || (!params.selection && rawQuestion.length > 0)) {
         geminiProposal = await geminiAutomationAgent.generateStructuredProposal({
           question:
             rawQuestion ||
-            `Análise institucional do perfil ${params.profileId ?? 'MIS-12'} no recorte ${territory.name} (${period.canonical_period}).`,
-          profileId: params.profileId,
-          territoryQuery: territory.territory_id,
-          periodHint: period.canonical_period,
-          enableSearchGrounding: Boolean(params.enableSearchGrounding),
-          forceDeterministic: params.useGemini === false,
+            `Análise institucional do perfil ${params.profileId ?? preview?.profileId ?? 'MIS-12'} no recorte ${territoryDisplayLabel} (${periodDisplayLabel}).`,
+          profileId: preview?.profileId ?? params.profileId,
+          territoryQuery: primaryTerritory.territory_id,
+          periodHint: primaryPeriod.canonical_period,
+          enableSearchGrounding: Boolean(params.selection?.enableSearchGrounding ?? params.enableSearchGrounding),
+          forceDeterministic: params.selection ? !params.selection.useGemini : params.useGemini === false,
         });
       }
 
-      // 2. Resolve Profile & Route (preserving explicit user territory & period)
+      // 2. Resolve Profile & Route (preserving explicit user territories & periods)
       this.updateJob(tracked, {
         stage: 'RESOLVING_TERRITORY',
         progress_pct: 15,
-        message: 'Identificando o tema, o território e o período escolhidos...',
+        message: 'Identificando o tema, os territórios e os períodos escolhidos...',
       });
 
-      const resolvedProfileId: ProfileId =
-        params.profileId && (PROFILE_IDS as readonly string[]).includes(params.profileId)
+      const resolvedProfileId: ProfileId = preview
+        ? preview.profileId
+        : params.profileId && (PROFILE_IDS as readonly string[]).includes(params.profileId)
           ? (params.profileId as ProfileId)
           : (geminiProposal?.interpreted_intent.suggested_profile_id ?? 'MIS-12');
 
       const profileContract = getProfileContract(resolvedProfileId);
       const profileSpec = PROFILES_MIS.find((p) => p.id === resolvedProfileId);
-      const resolvedRouteId: RouteId =
-        (params.routeId as RouteId | undefined) ??
-        profileContract?.defaultRouteId ??
-        geminiProposal?.interpreted_intent.suggested_route_id ??
-        'R-E';
+      const resolvedRouteId: RouteId = preview
+        ? preview.routeId
+        : (params.routeId as RouteId | undefined) ??
+          profileContract?.defaultRouteId ??
+          geminiProposal?.interpreted_intent.suggested_route_id ??
+          'R-E';
 
-      const targetMatrices: MatrixId[] =
-        params.explicitMatrices && params.explicitMatrices.length > 0
+      const targetMatrices: MatrixId[] = preview
+        ? preview.selectedMatrices
+        : params.explicitMatrices && params.explicitMatrices.length > 0
           ? Array.from(new Set<MatrixId>(['MI01', ...params.explicitMatrices.filter((m) => (MATRIX_IDS as readonly string[]).includes(m)), 'MI20']))
           : profileContract
             ? Array.from(new Set<MatrixId>(['MI01', ...profileContract.primaryMatrices, 'MI20']))
@@ -585,26 +790,33 @@ export class AutoDataOrchestrator {
 
       const effectiveQuestion =
         rawQuestion ||
-        `Análise institucional (${profileSpec?.name ?? 'Visão integrada do SUS'}) para ${territory.name} (${period.canonical_period}).`;
+        `Análise institucional (${profileSpec?.name ?? 'Visão integrada do SUS'}) para ${territoryDisplayLabel} (${periodDisplayLabel}).`;
 
-      // 3. Compile key-level RequiredCellSpec[]
+      // 3. Compile key-level RequiredCellSpec[] across ALL selected territories, periods, and strata
       this.updateJob(tracked, {
         stage: 'PLANNING_REQUIREMENTS',
         progress_pct: 25,
-        message: 'Organizando as informações necessárias para a análise...',
+        message: 'Organizando as especificações por chave lógica e partição...',
       });
-      const requiredSpecs = compileRequiredCellSpecs({
-        targetMatrices,
-        territory,
-        period,
-      });
+      const requiredSpecs: RequiredCellSpec[] = preview
+        ? preview.requiredCellSpecs
+        : compileRequiredCellSpecs({
+            targetMatrices,
+            territories,
+            periods,
+            strata,
+          });
 
-      // 4. Acquire real cells: LOCAL_SNAPSHOT reads local store only; AUTHORIZED_REFRESH queries priority official datasets
+      // 4. Acquire real cells across all (territory, period) partitions
       const realCellsPool: MISUSDataCell[] = [...(params.userRealCells ?? [])];
       const syncOutcomes: SyncDatasetOutcome[] = [];
       let liveCount = 0;
       let cacheCount = 0;
       let unavailableCount = 0;
+
+      const allowedTerritoryIdSet = new Set(territories.map((t) => t.territory_id));
+      const allowedTerritoryNameSet = new Set(territories.map((t) => t.name));
+      const allowedPeriodSet = new Set(periods.map((p) => p.canonical_period));
 
       if (policy !== 'SYNTHETIC_ISOLATED') {
         if (dataAccess === 'LOCAL_SNAPSHOT') {
@@ -613,62 +825,69 @@ export class AutoDataOrchestrator {
               c.data_nature === 'REAL' &&
               !c.revoked &&
               (c.scopeBinding
-                ? c.scopeBinding.territoryId === territory.territory_id &&
-                  c.scopeBinding.period === period.canonical_period
-                : c.territory === territory.name && c.period === period.canonical_period),
+                ? allowedTerritoryIdSet.has(c.scopeBinding.territoryId) &&
+                  allowedPeriodSet.has(c.scopeBinding.period)
+                : allowedTerritoryNameSet.has(c.territory) && allowedPeriodSet.has(c.period)),
           );
           realCellsPool.push(...localReal);
         } else {
-          const priorityDatasets = selectPriorityDatasetsForSpecs(requiredSpecs);
+          const priorityDatasets =
+            preview && preview.priorityDatasets.length > 0
+              ? preview.priorityDatasets
+              : selectPriorityDatasetsForSpecs(requiredSpecs);
           this.updateJob(tracked, {
             stage: 'SYNCING_OFFICIAL_DATASETS',
             progress_pct: 40,
-            message: `Consultando ${priorityDatasets.length} fonte(s) pública(s) oficial(is) para ${territory.name}...`,
+            message: `Consultando ${priorityDatasets.length} fonte(s) pública(s) oficial(is) em ${territories.length} território(s) × ${periods.length} período(s)...`,
           });
 
-          for (let i = 0; i < priorityDatasets.length; i++) {
-            if (tracked.controller.signal.aborted) break;
-            const dsId = priorityDatasets[i];
-            const dsMeta = officialDatasetConnectors.getDataset(dsId);
-            if (!dsMeta) continue;
+          for (const territory of territories) {
+            for (const period of periods) {
+              for (let i = 0; i < priorityDatasets.length; i++) {
+                if (tracked.controller.signal.aborted) break;
+                const dsId = priorityDatasets[i];
+                const dsMeta = officialDatasetConnectors.getDataset(dsId);
+                if (!dsMeta) continue;
 
-            const { result, freshness } = await officialDatasetConnectors.syncDataset({
-              datasetId: dsId,
-              territory,
-              period,
-              forceRefresh: params.forceRefresh,
-              signal: tracked.controller.signal,
-              fetchOverride: params.fetchOverride,
-              lookupOverride: params.lookupOverride,
-              maxPages: params.maxPages,
-            });
+                const { result, freshness } = await officialDatasetConnectors.syncDataset({
+                  datasetId: dsId,
+                  territory,
+                  period,
+                  forceRefresh: params.forceRefresh,
+                  signal: tracked.controller.signal,
+                  fetchOverride: params.fetchOverride,
+                  lookupOverride: params.lookupOverride,
+                  maxPages: params.maxPages,
+                });
 
-            for (const c of result.cells) {
-              misusDataStore.ingestCells([{ ...c, layer: 'RAW' }], { supersedeExisting: true });
-              misusDataStore.ingestCells([{ ...c, layer: 'ANALYSIS_READY' }], { supersedeExisting: true });
-              realCellsPool.push(c);
+                for (const c of result.cells) {
+                  misusDataStore.ingestCells([{ ...c, layer: 'RAW' }], { supersedeExisting: true });
+                  misusDataStore.ingestCells([{ ...c, layer: 'ANALYSIS_READY' }], { supersedeExisting: true });
+                  realCellsPool.push(c);
+                }
+
+                if (result.status === 'SYNCED_LIVE') liveCount++;
+                else if (result.status === 'FRESH_CACHE_REUSED') cacheCount++;
+                else unavailableCount++;
+
+                syncOutcomes.push({
+                  dataset_id: dsMeta.dataset_id,
+                  source_id: dsMeta.source_id,
+                  organ: dsMeta.organ,
+                  status: result.status,
+                  competence: period.canonical_period,
+                  pages_fetched: result.pagesFetched,
+                  records_parsed: result.recordsParsed,
+                  cells_emitted: result.cells.length,
+                  quarantined_count: result.quarantined.length,
+                  superseded_synthetic_count: 0,
+                  access_record: result.accessRecord,
+                  freshness,
+                  raw_sha256: result.rawSha256,
+                  message: result.message,
+                });
+              }
             }
-
-            if (result.status === 'SYNCED_LIVE') liveCount++;
-            else if (result.status === 'FRESH_CACHE_REUSED') cacheCount++;
-            else unavailableCount++;
-
-            syncOutcomes.push({
-              dataset_id: dsMeta.dataset_id,
-              source_id: dsMeta.source_id,
-              organ: dsMeta.organ,
-              status: result.status,
-              competence: period.canonical_period,
-              pages_fetched: result.pagesFetched,
-              records_parsed: result.recordsParsed,
-              cells_emitted: result.cells.length,
-              quarantined_count: result.quarantined.length,
-              superseded_synthetic_count: 0,
-              access_record: result.accessRecord,
-              freshness,
-              raw_sha256: result.rawSha256,
-              message: result.message,
-            });
           }
         }
       }
@@ -689,9 +908,9 @@ export class AutoDataOrchestrator {
       const syncReport: SyncJobReport = {
         sync_id: `SYNC-${tracked.progress.job_id}`,
         job_key: jobKey,
-        territory_id: territory.territory_id,
-        territory_name: territory.name,
-        period,
+        territory_id: primaryTerritory.territory_id,
+        territory_name: territoryDisplayLabel,
+        period: primaryPeriod,
         started_at: startedAt,
         completed_at: new Date().toISOString(),
         sync_only: false,
@@ -707,19 +926,23 @@ export class AutoDataOrchestrator {
         sus_disclaimer: MANDATORY_SUS_DISCLAIMER,
       };
 
-      // 5. Key-level resolution Q = Q_real ⊔ Q_synth ⊔ Q_block (AUTO-12..AUTO-21)
+      // 5. Key-level resolution Q = Q_real ⊔ Q_synth ⊔ Q_block across all partitions (AUTO-12..AUTO-21, P05)
       this.updateJob(tracked, {
         stage: 'SELECTIVE_SYNTHETIC_FALLBACK',
         progress_pct: 65,
-        message: 'Organizando os dados disponíveis e sinalizando eventuais lacunas...',
+        message: 'Resolvendo cobertura por chave lógica e partição territorial/temporal...',
       });
 
-      const priorSynthInStore = (misusDataStore.getAllByLayer().ANALYSIS_READY ?? [])
-        .filter((c) => c.data_nature === 'SINTÉTICO' && c.territory === territory.name && c.period === period.canonical_period);
+      const priorSynthInStore = (misusDataStore.getAllByLayer().ANALYSIS_READY ?? []).filter(
+        (c) =>
+          c.data_nature === 'SINTÉTICO' &&
+          allowedTerritoryNameSet.has(c.territory) &&
+          allowedPeriodSet.has(c.period),
+      );
 
       const resolution = resolveRequiredCellsByKey({
         specs: requiredSpecs,
-        period,
+        period: primaryPeriod,
         orchestrationPolicy: policy,
         realCellsPool,
         priorSyntheticCells: priorSynthInStore,
@@ -730,36 +953,48 @@ export class AutoDataOrchestrator {
         misusDataStore.ingestCells(resolution.syntheticCells, { supersedeExisting: true });
       }
 
+      const partitions = buildPartitionsBreakdown({
+        territories,
+        periods,
+        strata,
+        globalCoverage: resolution.coverageBreakdown,
+      });
+
       // 6. Explicit EngineInputBinding -> Existing unmodified engines (AUTO-22, D11, D12)
       this.updateJob(tracked, {
         stage: 'RUNNING_ENGINES_AND_SATYA',
         progress_pct: 80,
-        message: 'Calculando os resultados e verificando a consistência das informações...',
+        message: 'Calculando matrizes, metamatriz 20×20 e verificando consistência SATYA...',
       });
 
       const { bindings, economicInput, oecdInput } = buildEngineBindingsFromCells({
         resolvedCells: resolution.resolvedCells,
-        territory,
+        territory: primaryTerritory,
         orchestrationPolicy: policy,
         seed,
       });
 
       const legacyMode = mapPolicyToExecutionMode(policy, resolution.coverageBreakdown);
+      const effectivePurpose = params.selection?.purpose ?? params.purpose;
 
       const task = await metaMatrixOrchestrator.runAnalysisTask({
-        title: params.title?.trim() || `${profileSpec?.name ?? resolvedProfileId} — ${territory.name} (${period.canonical_period})`,
+        title:
+          params.selection?.title?.trim() ||
+          params.title?.trim() ||
+          `${profileSpec?.name ?? resolvedProfileId} — ${territoryDisplayLabel} (${periodDisplayLabel})`,
         question: effectiveQuestion,
-        territory: territory.name,
-        period: period.canonical_period,
+        territory: territoryDisplayLabel,
+        period: periodDisplayLabel,
         profileId: resolvedProfileId,
         routeId: resolvedRouteId,
         mode: legacyMode,
         seed,
-        omega0Only: Boolean(params.omega0Only),
+        omega0Only: Boolean(params.selection?.omega0Only ?? params.omega0Only),
         tryLiveOfficialSource: false,
         model: params.model ?? 'gemini-4-hydrogen',
-        forceDemoMode: params.useGemini === false,
+        forceDemoMode: params.selection ? !params.selection.useGemini : params.useGemini === false,
         explicitMatrices: targetMatrices,
+        explicitModules: preview?.selectedMethods,
         realCells: resolution.realCells,
         preResolvedSyntheticCells: resolution.syntheticCells,
         preResolvedAccessRecords: syncOutcomes
@@ -768,32 +1003,38 @@ export class AutoDataOrchestrator {
         economicInput,
         oecdInput,
         useIsolatedDemoFixture: policy === 'SYNTHETIC_ISOLATED',
-        purpose: params.purpose,
+        purpose: effectivePurpose,
         dataAccess,
-        territoryRef: territory,
-        resolvedPeriod: period,
+        territoryRef: primaryTerritory,
+        resolvedPeriod: primaryPeriod,
         coverageBreakdown: resolution.coverageBreakdown,
         requiredCellSpecs: requiredSpecs,
         engineBindings: bindings,
         syncReport,
         geminiDiscovery: geminiProposal,
+        selection: params.selection,
+        planPreview: preview,
+        partitions,
         hybridAuthorizationReason:
           policy === 'AUTO_REAL_FIRST' || policy === 'HYBRID_AUTHORIZED'
             ? `Política ${policy}: dados oficiais reais priorizados (${resolution.coverageBreakdown.cobertura_real_pct}% real); fallback sintético controlado aplicado apenas às lacunas admissíveis (${resolution.coverageBreakdown.cobertura_sintetica_pct}% sintético, ${resolution.coverageBreakdown.lacunas_pct}% bloqueado/lacuna).`
             : undefined,
       });
 
-      // Ensure full MISUS-AUTO-DATA-1.0 metadata is attached to the stored task record
-      task.purpose = params.purpose;
+      // Ensure full MISUS-AUTO-DATA-1.0 & P05 metadata is attached to the stored task record
+      task.purpose = effectivePurpose;
       task.dataAccess = dataAccess;
       task.orchestrationPolicy = policy;
-      task.territoryRef = territory;
-      task.resolvedPeriod = period;
+      task.territoryRef = primaryTerritory;
+      task.resolvedPeriod = primaryPeriod;
       task.coverageBreakdown = resolution.coverageBreakdown;
       task.requiredCellSpecs = requiredSpecs;
       task.engineBindings = bindings;
       task.syncReport = syncReport;
       task.geminiDiscovery = geminiProposal;
+      task.selection = params.selection;
+      task.planPreview = preview;
+      task.partitions = partitions;
 
       tracked.taskResult = task;
       this.updateJob(tracked, {

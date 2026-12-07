@@ -29,6 +29,12 @@ import type {
 } from '../../shared/contracts/misus.ts';
 import { MANDATORY_SUS_DISCLAIMER, type DataNature } from '../../shared/contracts/misus.ts';
 import { PROFILES_MIS } from '../../shared/registry/catalogs.ts';
+import {
+  AnalysisSelectionPanel,
+  AnalysisVisualizationWorkspace,
+  useCellReportInspector,
+} from '../components/AnalysisVisualizationWorkspace.tsx';
+import { CellAnalysisReport } from '../components/CellAnalysisReport.tsx';
 import { HonestEmptyState } from '../components/ContextualGuide.tsx';
 import { ProvenanceTooltip } from '../components/ProvenanceTooltip.tsx';
 import { TerritorySelector } from '../components/TerritorySelector.tsx';
@@ -132,6 +138,7 @@ export const AnalisarSusWorkspace: React.FC<{
 
   // Opções complementares recolhidas por padrão
   const [showOptions, setShowOptions] = useState(false);
+  const [showGranularPanel, setShowGranularPanel] = useState(!compact);
   const [orchestrationPolicy, setOrchestrationPolicy] = useState<OrchestrationPolicy>('STRICT_REAL');
   const [omega0Only, setOmega0Only] = useState(false);
 
@@ -604,6 +611,32 @@ export const AnalisarSusWorkspace: React.FC<{
           )}
         </div>
       )}
+
+      {/* Construtor Granular Multidimensional e Pré-Visualização de Plano (P03–P05) */}
+      <div className="border-t border-[#D8E2EC] pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-[#1E2F42]">
+            Exploração Granular Multidimensional (Múltiplos Territórios, Séries Temporais, 20 Matrizes e Pré-Visualização Passiva do Plano)
+          </span>
+          <button
+            type="button"
+            data-testid="toggle-granular-selection-panel"
+            onClick={() => setShowGranularPanel((prev) => !prev)}
+            className="rounded-sm border border-[#1D4E7A] bg-[#F7FAFC] px-3 py-1 text-xs font-semibold text-[#1D4E7A] hover:bg-[#E8F2FC]"
+          >
+            {showGranularPanel ? 'Ocultar construtor granular' : 'Abrir construtor granular e pré-visualização'}
+          </button>
+        </div>
+        {showGranularPanel && (
+          <div className="mt-3">
+            <AnalysisSelectionPanel
+              initialProfileId={profileId}
+              initialPurpose={purpose}
+              onTaskExecuted={onTaskCreated}
+            />
+          </div>
+        )}
+      </div>
     </form>
   );
 };
@@ -616,12 +649,19 @@ export const ResultadosUnificadosPage: React.FC<{
   onGoNewAnalysis: () => void;
   onNavigateModule: (moduleKey: string) => void;
 }> = ({ tasks, selectedTask, onSelectTask, onGoNewAnalysis, onNavigateModule }) => {
-  const [tab, setTab] = useState<'RESUMO' | 'RESULTADOS' | 'ALTERNATIVAS' | 'RELATORIOS'>('RESUMO');
+  const [tab, setTab] = useState<'RESUMO' | 'VISUALIZACOES' | 'RESULTADOS' | 'ALTERNATIVAS' | 'RELATORIOS'>('RESUMO');
   const [exportText, setExportText] = useState<string | null>(null);
   const [exportFmt, setExportFmt] = useState<'markdown' | 'html' | 'csv' | 'json'>('markdown');
   const [exportError, setExportError] = useState<string | null>(null);
 
   const task = selectedTask;
+  const {
+    activeReport,
+    loadingReport,
+    reportError,
+    openReportKey,
+    closeReport,
+  } = useCellReportInspector(task);
 
   const handlePreviewExport = async (fmt: 'markdown' | 'html' | 'csv' | 'json') => {
     if (!task) return;
@@ -775,6 +815,7 @@ export const ResultadosUnificadosPage: React.FC<{
         {(
           [
             { id: 'RESUMO', label: 'Resposta direta e síntese' },
+            { id: 'VISUALIZACOES', label: 'Visualizações, Matrizes e Metamatriz 20×20' },
             { id: 'RESULTADOS', label: `Principais resultados (${task.cells.length})` },
             { id: 'ALTERNATIVAS', label: `Alternativas e indicadores (${task.scenarios.length})` },
             { id: 'RELATORIOS', label: 'Relatórios' },
@@ -997,6 +1038,19 @@ export const ResultadosUnificadosPage: React.FC<{
         </div>
       )}
 
+      {/* ABA VISUALIZAÇÕES, MATRIZES E METAMATRIZ 20×20 (P06–P11) */}
+      {tab === 'VISUALIZACOES' && (
+        <AnalysisVisualizationWorkspace
+          task={task}
+          onRevokeRoot={async (rootId, reason) => {
+            await misusApi.revokeInTask(task.taskId, rootId, reason);
+            const refreshed = await misusApi.listTasks();
+            const updated = refreshed.tasks.find((t) => t.taskId === task.taskId) ?? null;
+            if (updated) onSelectTask(updated);
+          }}
+        />
+      )}
+
       {/* ABA 2: PRINCIPAIS RESULTADOS */}
       {tab === 'RESULTADOS' && (
         <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
@@ -1006,16 +1060,25 @@ export const ResultadosUnificadosPage: React.FC<{
                 Principais informações e valores encontrados
               </h3>
               <p className="mt-0.5 text-xs text-[#52657A]">
-                Clique no selo de origem de qualquer linha para saber exatamente de onde veio o valor, como foi obtido e quais são suas limitações.
+                Clique em qualquer linha ou no botão &ldquo;Relatório da Célula (24 campos)&rdquo; para abrir o dossiê completo com origem, fórmula, substituição e limitações.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigateModule('matrizes')}
-              className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-1.5 text-xs font-medium text-[#1D4E7A] hover:bg-[#E8F2FC]"
-            >
-              Explorar quadros de análise
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setTab('VISUALIZACOES')}
+                className="rounded-sm border border-[#1D4E7A] bg-[#E8F2FC] px-3 py-1.5 text-xs font-semibold text-[#163D61] hover:bg-[#D5E7F8]"
+              >
+                Abrir gráficos, matrizes e metamatriz 20×20
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateModule('matrizes')}
+                className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-3 py-1.5 text-xs font-medium text-[#1D4E7A] hover:bg-[#E8F2FC]"
+              >
+                Explorar quadros de análise
+              </button>
+            </div>
           </div>
           {task.cells.length === 0 ? (
             <HonestEmptyState
@@ -1031,7 +1094,7 @@ export const ResultadosUnificadosPage: React.FC<{
                     <th className="px-3 py-2 font-semibold">Indicador</th>
                     <th className="px-3 py-2 text-right font-semibold">Valor</th>
                     <th className="px-3 py-2 font-semibold">Classificação</th>
-                    <th className="px-3 py-2 font-semibold">Origem e limitações</th>
+                    <th className="px-3 py-2 font-semibold">Origem e Relatório Analítico</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1047,13 +1110,29 @@ export const ResultadosUnificadosPage: React.FC<{
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[#1E2F42]">
-                        {formatNumberPtBr(c.value, c.unit)}
+                        <button
+                          type="button"
+                          data-testid={`result-cell-report-btn-${c.cell_id}`}
+                          onClick={() => void openReportKey(`CELL::${c.cell_id}`)}
+                          className="font-mono font-bold text-[#1D4E7A] underline hover:text-[#16293D]"
+                        >
+                          {formatNumberPtBr(c.value, c.unit)}
+                        </button>
                       </td>
                       <td className="px-3 py-2.5 text-[#4F647A]">
                         {formatEpistemicStateShort(c.epistemic_state)}
                       </td>
                       <td className="px-3 py-2.5">
-                        <ProvenanceTooltip provenance={c.provenance} compact />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ProvenanceTooltip provenance={c.provenance} compact />
+                          <button
+                            type="button"
+                            onClick={() => void openReportKey(`CELL::${c.cell_id}`)}
+                            className="rounded-sm border border-[#9EC0DE] bg-[#E8F2FC] px-2 py-0.5 text-[11px] font-semibold text-[#163D61] hover:bg-[#D5E7F8]"
+                          >
+                            Relatório (24 campos)
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1205,6 +1284,15 @@ export const ResultadosUnificadosPage: React.FC<{
           )}
         </section>
       )}
+
+      {/* Relatório Universal de Célula (P09) */}
+      <CellAnalysisReport
+        report={activeReport}
+        loading={loadingReport}
+        error={reportError}
+        onClose={closeReport}
+        onInspectRelatedReportKey={(rk) => void openReportKey(rk)}
+      />
     </div>
   );
 };

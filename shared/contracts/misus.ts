@@ -2458,6 +2458,20 @@ export interface AnalysisTaskRecord {
   relationships?: TaskRelationshipSummary[];
   comparisons?: TaskComparisonSummary[];
   dataGaps?: TaskDataGapSummary[];
+  /** Web Data Visualization & Analytical Exploration Patch (P03–P10) */
+  selection?: AnalysisSelectionV1;
+  planPreview?: AnalysisPlanPreview;
+  partitions?: Array<{
+    territoryId: string;
+    territoryName: string;
+    period: string;
+    stratumId: string;
+    coverage: CoverageBreakdown;
+  }>;
+  matrixViews?: MatrixViewSpec[];
+  directedRelations?: DirectedRelationExecutionRecord[];
+  hyperedgeEvaluations?: HyperedgeEvaluationResult[];
+  cellReportsByKey?: Record<string, CellAnalysisReportRecord>;
 }
 
 export type TestSuiteGroup =
@@ -3272,3 +3286,525 @@ export interface TaskDataGapSummary {
 }
 
 export type { ScopeBinding } from './territorialScope.ts';
+
+/* ============================================================================
+ * P03–P10: EXPLORAÇÃO ANALÍTICA E WEB DATA VISUALIZATION (AUTOCONTIDO)
+ * ============================================================================ */
+
+export type FieldRole = 'DIMENSION' | 'MEASURE' | 'CONTEXT' | 'DOCUMENT' | 'DERIVED';
+
+export type FieldBindingState =
+  | 'EXECUTABLE'
+  | 'CATALOG_ONLY'
+  | 'MISSING_BINDING'
+  | 'RESTRICTED';
+
+export interface AnalysisFieldDescriptor {
+  /** Chave única: `${matrixId}::${fieldId}::${definitionVersion}::${unitId ?? 'NONE'}::${grain}::${role}` */
+  id: string;
+  canonicalKey: string;
+  matrixId: MatrixId;
+  matrixName: string;
+  fieldId: string;
+  label: string;
+  description: string;
+  role: FieldRole;
+  valueType: 'NUMBER' | 'STRING' | 'BOOLEAN' | 'DATE' | 'INTERVAL' | 'ENUM';
+  unitId: string | null;
+  unit: string | null;
+  domain: string;
+  grain: string;
+  definitionVersion: string;
+  variableKind?: VariableDataKind;
+  bindingState: FieldBindingState;
+  datasetPriority: string[];
+  consumedByMethods: string[];
+  catalogOnlyReason: string | null;
+  requiredForMatrixContract: boolean;
+  synthesizable: boolean;
+  nonSynthesizableReason: string | null;
+  allowedOperations: ElementaryOperationId[];
+}
+
+export interface CatalogPage<T> {
+  items: T[];
+  totalAvailable: number;
+  returnedCount: number;
+  nextCursor: string | null;
+  prevCursor: string | null;
+  hasMore: boolean;
+  truncated: false;
+  catalogVersion: string;
+  filterEcho: Record<string, string | number | boolean | null>;
+}
+
+export interface AnalysisFacetSelection {
+  facetKey: string;
+  matrixId?: MatrixId;
+  selectionMode: 'EXPLICIT_VALUES' | 'ALL_MATCHING_FILTER';
+  selectedValues: string[];
+  filterQuery?: string;
+}
+
+export interface AnalysisScopeSelection {
+  territoryScheme: TerritoryScheme | 'MULTI_SCHEME' | string;
+  territorySelectionMode: 'SINGLE' | 'MULTIPLE' | 'ALL_OF_TYPE_AND_FILTER';
+  territoryIds: string[];
+  territoryFilter?: {
+    type?: TerritoryType;
+    ufCode?: string;
+    parentId?: string;
+    query?: string;
+    competenceDate?: string;
+  };
+  periodSelectionMode: 'SINGLE' | 'MULTIPLE' | 'RANGE' | 'LATEST_OFFICIAL';
+  periods: string[];
+  periodRange?: { from: string; to: string; granularity: 'ANNUAL' | 'QUARTERLY' | 'MONTHLY' | 'BIMONTHLY' };
+  strata: string[];
+  facetFilters: AnalysisFacetSelection[];
+}
+
+export type ElementaryOperationId =
+  | 'RAW_VALUE'
+  | 'COUNT_ROWS'
+  | 'COUNT_UNIQUE_ENTITIES'
+  | 'SUM_ADDITIVE'
+  | 'MEAN'
+  | 'MEDIAN'
+  | 'PROPORTION'
+  | 'RATE'
+  | 'ABS_DIFF'
+  | 'REL_DIFF'
+  | 'COVERAGE_RATIO'
+  | 'STOCK_BALANCE'
+  | 'ECONOMIC_COST'
+  | 'ICER_NMB';
+
+export interface ElementaryOperationSpec {
+  id: ElementaryOperationId;
+  label: string;
+  formulaExpression: string;
+  inputFieldIds: string[];
+  numeratorFieldId?: string;
+  denominatorFieldId?: string;
+  scaleFactor?: number;
+  groupByFieldIds: string[];
+  orderBy?: Array<{ fieldId: string; direction: 'ASC' | 'DESC' }>;
+}
+
+export type VisualizationKind =
+  | 'MATRIX_HEATMAP'
+  | 'DYNAMIC_TABLE'
+  | 'BAR_COMPARISON'
+  | 'TIME_SERIES_LINE'
+  | 'SCATTER_CORRELATION'
+  | 'DISTRIBUTION_HISTOGRAM'
+  | 'STACKED_COMPOSITION'
+  | 'METAMATRIX_K_GRAPH';
+
+export interface VisualizationRouteSpec {
+  id: string;
+  kind: VisualizationKind;
+  title: string;
+  xFieldId: string;
+  yFieldId: string;
+  seriesFieldId?: string;
+  colorFieldId?: string;
+  matrixId?: MatrixId;
+  fromMatrix?: MatrixId;
+  toMatrix?: MatrixId;
+}
+
+export interface AnalysisSelectionV1 {
+  schemaVersion: 'ANALYSIS-SELECTION-1.0';
+  selectionId: string;
+  createdAt: string;
+  title?: string;
+  purpose: AnalysisPurpose;
+  profileIds: ProfileId[];
+  routeIds: RouteId[];
+  matrixIds: MatrixId[];
+  includeMaterialDependencies: boolean;
+  scope: AnalysisScopeSelection;
+  datasetSelectionMode: 'AUTO_PRIORITY' | 'EXPLICIT_SUBSET' | 'ALL_COMPATIBLE';
+  datasetIds: string[];
+  sourceIds: string[];
+  institutionIds: string[];
+  selectedFieldIds: string[];
+  rowDimensionIds: string[];
+  colDimensionIds: string[];
+  measureFieldIds: string[];
+  elementaryOperations: ElementaryOperationSpec[];
+  scientificMethodIds: string[];
+  transformationRoutineIds: string[];
+  visualizationSpecs: VisualizationRouteSpec[];
+  dataAccess: DataAccessMode;
+  orchestrationPolicy: OrchestrationPolicy;
+  omega0Only: boolean;
+  seed: number;
+  question?: string;
+  useGemini?: boolean;
+  enableSearchGrounding?: boolean;
+  hyperedgeIds?: HyperedgeId[];
+  bridgeWeights?: BridgeWeightEntry[];
+  allowPeriodBridge?: boolean;
+  allowTerritoryBridge?: boolean;
+}
+
+export interface PurposeCatalogDescriptor {
+  id: AnalysisPurpose;
+  label: string;
+  canonicalCategory: 'FORMULACAO' | 'IMPLEMENTACAO' | 'MONITORAMENTO' | 'AVALIACAO' | 'GESTAO' | 'REVISAO';
+  description: string;
+  defaultProfileId: ProfileId;
+  defaultRouteId: RouteId;
+  primaryMatrices: MatrixId[];
+}
+
+export interface ElementaryOperationCatalogDescriptor {
+  id: ElementaryOperationId;
+  label: string;
+  formulaExpression: string;
+  description: string;
+  requiredPreconditions: string[];
+  forbiddenWhen: string[];
+}
+
+export interface VisualizationKindCatalogDescriptor {
+  kind: VisualizationKind;
+  label: string;
+  description: string;
+  requiredRoles: string[];
+  warnings: string[];
+}
+
+export interface AnalysisCatalogBundle {
+  catalogVersion: string;
+  corpusSnapshotHash: string | null;
+  generatedAt: string;
+  purposes: PurposeCatalogDescriptor[];
+  matrices: Array<
+    MatrixSpec & {
+      typedContract: MatrixTypedContract;
+      fieldsCount: number;
+      executableFieldsCount: number;
+      catalogOnlyFieldsCount: number;
+    }
+  >;
+  profiles: Array<
+    ProfileSpec & {
+      typedContract: ProfileTypedContract;
+    }
+  >;
+  routes: RouteSpec[];
+  hyperedges: HyperedgeSpec[];
+  interfaceContractsK: InterfaceContract[];
+  territoriesSummary: {
+    catalogVersion: string;
+    totalTerritories: number;
+    byType: Record<string, number>;
+    schemes: TerritoryScheme[];
+    types: TerritoryType[];
+    fullNationalMunicipalitiesLoaded: boolean;
+  };
+  datasets: DatasetCatalogEntry[];
+  candidateSources: CandidateSource[];
+  candidateInstitutions: CandidateInstitution[];
+  fields: AnalysisFieldDescriptor[];
+  scientificMethods: ScientificMethodSpec[];
+  transformationRoutines: Array<{ id: string; name: string; description: string; formula: string }>;
+  elementaryOperations: ElementaryOperationCatalogDescriptor[];
+  visualizationKinds: VisualizationKindCatalogDescriptor[];
+}
+
+export interface AnalysisPlanPreview {
+  planId: string;
+  planDigest: string;
+  selectionDigest: string;
+  catalogVersion: string;
+  corpusSnapshotHash: string | null;
+  valid: boolean;
+  canExecute: boolean;
+  profileId: ProfileId;
+  routeId: RouteId;
+  selectedMatrices: MatrixId[];
+  requiredCellSpecs: RequiredCellSpec[];
+  priorityDatasets: string[];
+  selectedMethods?: AnalyticalModuleId[];
+  resolvedScope: {
+    strata: string[];
+  };
+  userSelectedMatrices: MatrixId[];
+  dependencyMatricesAdded: Array<{
+    matrixId: MatrixId;
+    reason: 'MANDATORY_TRANSVERSAL_MI01' | 'MANDATORY_TRANSVERSAL_MI20' | 'ROUTE_DEPENDENCY' | 'CONTRACT_K_DEPENDENCY' | 'HYPEREDGE_DEPENDENCY';
+    requiredBy: string;
+  }>;
+  unconfirmedSuggestedMatrices: MatrixId[];
+  resolvedTerritories: Array<{
+    territoryId: string;
+    name: string;
+    type: TerritoryType;
+    scheme: TerritoryScheme;
+    officialCode: string;
+  }>;
+  resolvedPeriods: PeriodNormalization[];
+  resolvedStrata: string[];
+  plannedCellSpecsCount: number;
+  plannedCellSpecsSample: RequiredCellSpec[];
+  plannedCellSpecs: RequiredCellSpec[];
+  executableFieldsCount: number;
+  catalogOnlyFields: Array<{
+    fieldId: string;
+    matrixId: MatrixId;
+    reason: string;
+  }>;
+  candidateDatasets: Array<{
+    datasetId: string;
+    title: string;
+    organ: string;
+    adapterStatus: DatasetAdapterStatus;
+    targetMatrices: MatrixId[];
+    willQueryLive: boolean;
+    reason: string;
+  }>;
+  plannedDirectedCrossings: Array<{
+    fromMatrix: MatrixId;
+    toMatrix: MatrixId;
+    cellKind: MetamatrixCellStatus;
+    contractId: string | null;
+    inScope: boolean;
+    precheckStatus: 'CANDIDATE_CONTRACTED' | 'CANDIDATE_SELF_TRANSFORM' | 'CANDIDATE_TRANSVERSAL' | 'BLOCKED_UNCONTRACTED';
+    reason: string;
+  }>;
+  plannedHyperedges: Array<{
+    hyperedgeId: string;
+    name: string;
+    requiredMatrices: MatrixId[];
+    presentMatrices: MatrixId[];
+    missingMatrices: MatrixId[];
+    inScope: boolean;
+    reason: string;
+  }>;
+  plannedElementaryOperations: Array<{
+    operationId: ElementaryOperationId;
+    label: string;
+    admissibleInPreview: boolean;
+    blockReason: string | null;
+  }>;
+  plannedScientificMethods: Array<{
+    methodId: string;
+    name: string;
+    disposition: 'READY' | 'REQUIRES_DATA_AT_EXECUTION' | 'CATALOG_ONLY' | 'BLOCKED_PRECONDITION';
+    reason: string;
+  }>;
+  profileCoexistenceCheck: {
+    valid: boolean;
+    selectedProfiles: ProfileId[];
+    nonFusablePairsDetected: Array<{ left: ProfileId; right: ProfileId; reason: string }>;
+    errors: string[];
+  };
+  blockers: string[];
+  warnings: string[];
+}
+
+export interface MatrixViewCell {
+  cellKey: string;
+  rowKey: string;
+  colKey: string;
+  value: number | string | null;
+  formattedValue: string;
+  unit: string;
+  dataNature: DataNature;
+  epistemicState: EpistemicState;
+  operationalStatus: OperationalStatus;
+  revoked: boolean;
+  missingOrBlockReason?: string | null;
+  reportKey: string;
+}
+
+export interface MatrixViewSpec {
+  viewId: string;
+  matrixId: MatrixId;
+  matrixName: string;
+  viewKind:
+    | 'CANONICAL_CONTRACT'
+    | 'CANONICAL_CONTRACT_TABLE'
+    | 'PROJECTION_1D'
+    | 'PROJECTION_2D'
+    | 'TEMPORAL_COMPARISON'
+    | 'TERRITORIAL_COMPARISON'
+    | 'BLOCKED_OR_EMPTY';
+  title: string;
+  subtitle: string;
+  rowGrainKeys: string[];
+  columns: Array<{
+    key: string;
+    label: string;
+    unit?: string;
+    role: 'DIMENSION' | 'MEASURE' | 'DIFF' | 'CONTEXT';
+  }>;
+  rows: Array<{
+    rowKey: string;
+    rowLabel: string;
+    cells: Record<string, MatrixViewCell>;
+  }>;
+  totals?: Record<string, MatrixViewCell>;
+  status: OperationalStatus;
+  emptyOrBlockReason: string | null;
+  provenanceSummary: {
+    realCount: number;
+    syntheticCount: number;
+    blockedCount: number;
+  };
+}
+
+export interface DirectedRelationExecutionRecord {
+  from: MatrixId;
+  to: MatrixId;
+  gridStatus: MetamatrixCellStatus;
+  executableInCatalog: boolean;
+  isDiagonal: boolean;
+  diagonalIsIdentity: false;
+  contractId?: string | null;
+  route?: RouteId | string | null;
+  operatorType: MetamatrixGridCell['operatorType'];
+  reverseExists: boolean;
+  nonSymmetricConfirmed: boolean;
+  executionStatus:
+    | 'COMPATIBLE'
+    | 'BLOCKED_COMPAT_R'
+    | 'BLOCKED_CANDIDATE'
+    | 'FORBIDDEN_UNCONTRACTED'
+    | 'INSUFFICIENT_DATA';
+  compatR: CompatREvaluationResult | null;
+  joinAnalysis: MetamatrixCrossingResult['joinAnalysis'];
+  summary: string;
+  blockers: string[];
+  reportKey: string;
+}
+
+export interface CellReportRef {
+  reportKey: string;
+  kind:
+    | 'DATA_CELL'
+    | 'REQUIRED_SPEC'
+    | 'K_POSITION'
+    | 'CROSS_RESULT'
+    | 'PROJECTION_CELL'
+    | 'HYPEREDGE'
+    | 'CATALOG_FIELD';
+  taskId: string | null;
+  matrixId?: MatrixId;
+  fromMatrix?: MatrixId;
+  toMatrix?: MatrixId;
+  cellId?: string | null;
+  specKey?: string | null;
+  fieldId?: string | null;
+  hyperedgeId?: string | null;
+}
+
+export interface CellAnalysisReportRecord {
+  reportKey: string;
+  taskId: string;
+  targetKind:
+    | 'DATA_CELL'
+    | 'REQUIRED_SPEC'
+    | 'K_POSITION'
+    | 'CROSS_RESULT'
+    | 'PROJECTION_CELL'
+    | 'HYPEREDGE'
+    | 'CATALOG_FIELD';
+  identification: {
+    matrixId: MatrixId | null;
+    matrixName: string;
+    fieldId: string;
+    fieldLabel: string;
+    rowKey: string;
+    colKey: string;
+    territoryId: string;
+    territoryName: string;
+    period: string;
+    grain: string;
+    stratum: string;
+    version: number;
+  };
+  valueAndSemantics: {
+    rawValue: number | string | null;
+    formattedValue: string;
+    unit: string;
+    scale: string;
+    polarity: number;
+    domain: string;
+    observationMask: 0 | 1;
+    valueDefinedMask: 0 | 1;
+    admissibilityMask: 0 | 1;
+    semanticInterpretation: string;
+  };
+  originAndProvenance: {
+    dataNature: DataNature;
+    originLabel: string;
+    epistemicState: EpistemicState;
+    operationalStatus: OperationalStatus;
+    satyaOperationalStatus: SATYAOperationalStatus | undefined;
+    provenance24: ProvenanceRecord;
+    datasetId: string | null;
+    sourceId: string | null;
+    accessId: string | null;
+    sourceUrl: string | null;
+    sha256: string | null;
+    retrievedAt: string;
+    scopeReceiptSha256: string | null;
+    lineageIds: string[];
+  };
+  formulaAndCalculation: {
+    operationId: ElementaryOperationId | string | null;
+    operationLabel: string;
+    methodId: string | null;
+    symbolicFormula: string;
+    plainLanguageExplanation: string;
+    inputs: Array<{
+      symbol: string;
+      label: string;
+      value: number | string | null;
+      unit: string;
+      sourceRef: string;
+    }>;
+    stepByStepSubstitution: string;
+    resultFormatted: string;
+  };
+  metamatrixAndCrossings: {
+    matrixPositionInK: string;
+    relatedContracts: string[];
+    compatR: CompatREvaluationResult | null;
+    joinCardinality: string;
+    hyperedges: Array<HyperedgeId | string>;
+  };
+  qualityAndBlocks: {
+    missingnessClass: string;
+    missingOrBlockReason: string | null;
+    qualityGatesPassed: string[];
+    blockers: string[];
+    recommendedAction: string | null;
+    recommendedDatasetIds: string[];
+  };
+  revocationAndDependencies: {
+    nodeId: string;
+    revoked: boolean;
+    revocationReason: string | null;
+    upstreamNodeIds: string[];
+    downstreamNodeIds: string[];
+    exportBlocked: boolean;
+  };
+  governanceAndDisclaimers: {
+    releaseGlobal: false;
+    humanReviewRequired: true;
+    allowedUses: string[];
+    prohibitedUses: string[];
+    susDisclaimer: string;
+  };
+}
+
+export type Provenance24Fields = ProvenanceRecord;
+
+
