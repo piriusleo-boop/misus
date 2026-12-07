@@ -22,6 +22,7 @@ import type {
   AutoJobProgress,
   CoverageBreakdown,
   DataAccessMode,
+  DataNature,
   EngineInputBinding,
   ExecutionMode,
   GeminiProposalBundle,
@@ -271,6 +272,36 @@ function buildEngineBindingsFromCells(params: {
   return { bindings, economicInput: undefined, oecdInput: undefined };
 }
 
+function parseSpecKeyScopeParts(specKey: string): {
+  territoryId: string | null;
+  period: string | null;
+  stratumId: string | null;
+} {
+  if (specKey.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(specKey);
+      if (Array.isArray(parsed) && parsed.length >= 8) {
+        return {
+          territoryId: typeof parsed[3] === 'string' ? parsed[3] : null,
+          period: typeof parsed[5] === 'string' ? parsed[5] : null,
+          stratumId: typeof parsed[7] === 'string' ? parsed[7] : null,
+        };
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  const parts = specKey.split('::');
+  if (parts.length >= 5) {
+    return {
+      territoryId: parts[2] ?? null,
+      period: parts[3] ?? null,
+      stratumId: parts[4] ?? null,
+    };
+  }
+  return { territoryId: null, period: null, stratumId: null };
+}
+
 function buildPartitionsBreakdown(params: {
   territories: Territory[];
   periods: PeriodNormalization[];
@@ -295,11 +326,15 @@ function buildPartitionsBreakdown(params: {
     for (const p of params.periods) {
       for (const s of params.strata) {
         const partEntries = params.globalCoverage.entries.filter((e) => {
-          const parts = e.spec_key.split('::');
-          if (parts.length >= 5) {
-            return parts[2] === t.territory_id && parts[3] === p.canonical_period && parts[4] === s;
+          const parsed = parseSpecKeyScopeParts(e.spec_key);
+          if (parsed.territoryId !== null || parsed.period !== null || parsed.stratumId !== null) {
+            return (
+              parsed.territoryId === t.territory_id &&
+              parsed.period === p.canonical_period &&
+              parsed.stratumId === s
+            );
           }
-          return true;
+          return false;
         });
         const total = partEntries.length;
         const realCnt = partEntries.filter((e) => e.bucket === 'Q_REAL').length;
@@ -307,7 +342,10 @@ function buildPartitionsBreakdown(params: {
         const blockCnt = partEntries.filter((e) => e.bucket === 'Q_BLOCK').length;
         const realPct = total > 0 ? Number(((realCnt / total) * 100).toFixed(2)) : 0;
         const synthPct = total > 0 ? Number(((synthCnt / total) * 100).toFixed(2)) : 0;
-        const blockPct = total > 0 ? Number(Math.max(0, 100 - realPct - synthPct).toFixed(2)) : 100;
+        const blockPct = total > 0 ? Number(((blockCnt / total) * 100).toFixed(2)) : 0;
+        const hasAdmissible = realCnt + synthCnt > 0;
+        const partNature: DataNature =
+          realCnt > 0 && synthCnt > 0 ? 'HÍBRIDO' : realCnt === 0 && synthCnt > 0 ? 'SINTÉTICO' : 'REAL';
         partitions.push({
           territoryId: t.territory_id,
           territoryName: t.name,
@@ -321,7 +359,13 @@ function buildPartitionsBreakdown(params: {
             cobertura_real_pct: realPct,
             cobertura_sintetica_pct: synthPct,
             lacunas_pct: blockPct,
-            effective_data_nature: params.globalCoverage.effective_data_nature,
+            effective_data_nature: partNature,
+            denominator_known: total > 0,
+            has_admissible_data: hasAdmissible,
+            effective_origin_status: hasAdmissible ? partNature : 'SEM_BASE_ADMISSIVEL',
+            cobertura_real_pct_nullable: total > 0 ? realPct : null,
+            cobertura_sintetica_pct_nullable: total > 0 ? synthPct : null,
+            lacunas_pct_nullable: total > 0 ? blockPct : null,
             by_matrix: [],
             entries: partEntries,
           },

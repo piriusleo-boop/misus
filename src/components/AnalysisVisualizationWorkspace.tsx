@@ -1151,6 +1151,9 @@ export const MetaMatrixGrid: React.FC<{
         <span className="rounded-sm border border-[#9EC6B0] bg-[#EFF8F3] px-2 py-0.5 font-semibold text-[#185C37]">
           ■ OK: Compatível (Compat_r = 1)
         </span>
+        <span className="rounded-sm border border-[#9EC0DE] bg-[#E8F2FC] px-2 py-0.5 font-semibold text-[#163D61]">
+          ■ PARC: Executada parcialmente (partições válidas + quarentena)
+        </span>
         <span className="rounded-sm border border-[#C3B1E1] bg-[#F3EEFA] px-2 py-0.5 font-semibold text-[#4C2C7A]">
           ■ DIAG: Diagonal SELF_TRANSFORM (não-identidade)
         </span>
@@ -1161,7 +1164,7 @@ export const MetaMatrixGrid: React.FC<{
           ■ LAC: Dados insuficientes no recorte
         </span>
         <span className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2 py-0.5 text-[#52657A]">
-          ■ —: Sem contrato direto ou fora do escopo
+          ■ ∅ / ·: Sem contrato direto ou fora do recorte (não avaliada)
         </span>
       </div>
 
@@ -1200,12 +1203,18 @@ export const MetaMatrixGrid: React.FC<{
                         ? 'bg-[#F3EEFA] text-[#4C2C7A] font-bold'
                         : 'bg-[#EFF8F3] text-[#185C37] font-bold';
                       glyph = isDiag ? '⟳' : '→';
+                    } else if (rec.executionStatus === 'PARTIALLY_EXECUTED') {
+                      cls = 'bg-[#E8F2FC] text-[#163D61] font-bold';
+                      glyph = '◐';
                     } else if (rec.executionStatus === 'BLOCKED_COMPAT_R') {
                       cls = 'bg-[#FDF2F2] text-[#7A2020] font-bold';
                       glyph = '✕';
                     } else if (rec.executionStatus === 'INSUFFICIENT_DATA') {
                       cls = 'bg-[#FFF8E6] text-[#7A4B00] font-semibold';
                       glyph = '!';
+                    } else if (rec.executionStatus === 'NOT_EVALUATED') {
+                      cls = 'bg-[#FFFFFF] text-[#94A3B8]';
+                      glyph = '·';
                     } else {
                       cls = 'bg-[#F7FAFC] text-[#8FA2B5]';
                       glyph = isDiag ? '⟳' : '∅';
@@ -1518,8 +1527,13 @@ export const AnalysisVisualizationWorkspace: React.FC<{
                   <span className="font-semibold">{cleanInternalCodes(entry.variable_id)}</span>{' '}
                   <span className="text-[11px] text-[#52657A]">({entry.spec_key})</span>
                 </div>
-                <span className="font-mono text-[11px] font-bold">
-                  {entry.bucket} — Inspecionar relatório
+                <span className="text-[11px] font-semibold text-[#1D4E7A]">
+                  {entry.bucket === 'Q_REAL'
+                    ? 'Oficial verificado'
+                    : entry.bucket === 'Q_SYNTH'
+                      ? 'Simulado rotulado'
+                      : 'Lacuna sem informação'}{' '}
+                  — Inspecionar relatório
                 </span>
               </button>
             ))}

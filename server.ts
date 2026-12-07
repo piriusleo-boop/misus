@@ -1319,6 +1319,9 @@ export function createMisusApiApp(): express.Express {
     try {
       const b = req.body ?? {};
       const policy = normalizeAnalysisPolicy(b.orchestrationPolicy);
+      if (b.mode !== undefined) {
+        normalizeAnalysisMode(b.mode);
+      }
       const dataAccess =
         b.dataAccess === 'LOCAL_SNAPSHOT' || b.dataAccess === 'AUTHORIZED_REFRESH'
           ? b.dataAccess

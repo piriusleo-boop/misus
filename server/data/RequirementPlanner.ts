@@ -21,6 +21,7 @@ import crypto from 'node:crypto';
 import type {
   CoverageBreakdown,
   DataAccessMode,
+  DataAcquisitionOutcome,
   DataNature,
   KeyResolutionEntry,
   MISUSDataCell,
@@ -104,6 +105,67 @@ export const serverScopeReceiptVerifier: ReceiptVerifier = (
     stored.receiptRef === binding.receiptRef
   );
 };
+
+/**
+ * Server-side registry of verified synthetic cells produced by authorized generators.
+ * Rejects self-declared client/fixture syntheticSpecMeta without real server synthetic execution (T26).
+ */
+interface VerifiedSyntheticRecord {
+  cellId: string;
+  specKey: string;
+  territoryId: string;
+  referencePeriod: string;
+  stratumId: string;
+  grain: string;
+  unitId: string;
+  measureDefinitionVersion: string;
+  syntheticRunId: string;
+  syntheticSpecSha256: string;
+}
+
+const serverVerifiedSyntheticCells = new Map<string, VerifiedSyntheticRecord>();
+
+export function registerVerifiedSyntheticCell(cell: MISUSDataCell): void {
+  const m = cell.syntheticSpecMeta;
+  const runId = cell.provenance?.syntheticRunId;
+  const specSha = cell.provenance?.syntheticSpecSha256;
+  if (!m || !runId || !specSha || !cell.cell_id) return;
+  serverVerifiedSyntheticCells.set(cell.cell_id, {
+    cellId: cell.cell_id,
+    specKey: m.spec_key,
+    territoryId: m.territory_id,
+    referencePeriod: m.reference_period,
+    stratumId: m.stratum_id,
+    grain: m.grain,
+    unitId: m.unit_id,
+    measureDefinitionVersion: m.measure_definition_version,
+    syntheticRunId: runId,
+    syntheticSpecSha256: specSha,
+  });
+}
+
+export function verifySyntheticCellExecution(cell: MISUSDataCell): boolean {
+  if (!cell || cell.data_nature !== 'SINTÉTICO' || cell.observation_mask !== 0 || cell.revoked) {
+    return false;
+  }
+  const m = cell.syntheticSpecMeta;
+  const runId = cell.provenance?.syntheticRunId;
+  const specSha = cell.provenance?.syntheticSpecSha256;
+  if (!m || !runId || !specSha) return false;
+  const stored = serverVerifiedSyntheticCells.get(cell.cell_id);
+  if (!stored) return false;
+  return (
+    stored.specKey === m.spec_key &&
+    stored.territoryId === m.territory_id &&
+    stored.referencePeriod === m.reference_period &&
+    stored.stratumId === m.stratum_id &&
+    stored.grain === m.grain &&
+    stored.unitId === m.unit_id &&
+    stored.measureDefinitionVersion === m.measure_definition_version &&
+    stored.syntheticRunId === runId &&
+    stored.syntheticSpecSha256 === specSha
+  );
+}
 
 /**
  * Normalizes a user/system period expression into strict ISO `valid_from` / `valid_to` (§05.3 / D08).
@@ -797,6 +859,8 @@ export function synthesizeCellForSpec(params: {
   realAttempted?: boolean;
   realAccessStatus?: SourceAccessLevel;
   realSourceAttempted?: string;
+  realAccessTimestamp?: string | null;
+  acquisitionOutcome?: DataAcquisitionOutcome;
 }): MISUSDataCell | null {
   if (!params.spec.synthesizable || NON_SYNTHESIZABLE_MATRICES.has(params.spec.matrix_id)) {
     return null;
@@ -971,11 +1035,28 @@ export function synthesizeCellForSpec(params: {
   });
   const cellId = `SYN-${params.spec.matrix_id}-${params.spec.variable_id}-${logicalKeyHash.slice(0, 10)}-${specHash.slice(0, 8)}`;
 
-  const effectiveRealAttempted =
-    params.realAttempted ?? (params.dataAccess === 'AUTHORIZED_REFRESH');
+  const effectiveRealAttempted = Boolean(params.realAttempted);
+  const effectiveOutcome: DataAcquisitionOutcome =
+    params.acquisitionOutcome ??
+    (params.dataAccess === 'LOCAL_SNAPSHOT'
+      ? 'LOCAL_NO_MATCH'
+      : effectiveRealAttempted
+        ? 'ACCESS_FAILED'
+        : 'NOT_QUERIED');
   const effectiveRealAccessStatus: SourceAccessLevel =
     params.realAccessStatus ??
-    (params.dataAccess === 'LOCAL_SNAPSHOT' || !effectiveRealAttempted ? 'INDIRECT' : 'ACCESS_FAILED');
+    (effectiveOutcome === 'ACCESS_FAILED' ? 'ACCESS_FAILED' : 'INDIRECT');
+  const effectiveRealAccessTimestamp = effectiveRealAttempted
+    ? (params.realAccessTimestamp && params.realAccessTimestamp.trim().length > 0
+        ? params.realAccessTimestamp
+        : 'SEM_TIMESTAMP_EXTERNO_VERIFICADO')
+    : 'NÃO_CONSULTADO';
+  const effectiveSatyaSourceAccess =
+    effectiveOutcome === 'ACCESS_FAILED'
+      ? ('INACESSÍVEL' as const)
+      : effectiveOutcome === 'QUERIED_ZERO_MATCHES' || effectiveOutcome === 'PARTIAL'
+        ? ('ABERTA_PARCIAL' as const)
+        : ('NÃO_ACESSADA' as const);
   const effectiveRealSourceAttempted =
     params.realSourceAttempted ??
     (params.dataAccess === 'LOCAL_SNAPSHOT'
@@ -984,7 +1065,7 @@ export function synthesizeCellForSpec(params: {
         ? 'Nenhuma consulta externa realizada para esta chave'
         : params.spec.dataset_priority.join(', ') || 'Sem API pública aberta cadastrada para esta variável');
 
-  return {
+  const syntheticCell: MISUSDataCell = {
     cell_id: cellId,
     version: 1,
     entity_id: params.spec.entity_key,
@@ -1022,7 +1103,7 @@ export function synthesizeCellForSpec(params: {
     satya_axes: {
       epistemic_state: 'ESTIMADO',
       operational_status: 'PROCESSADO',
-      source_access: effectiveRealAttempted ? 'INACESSÍVEL' : 'NÃO_ACESSADA',
+      source_access: effectiveSatyaSourceAccess,
       origin: 'INFORMAÇÃO_INFERIDA_PELO_SISTEMA',
       semantics: 'SEMANTICAMENTE_VALIDADO',
       consistency: 'CONSISTENTE',
@@ -1034,7 +1115,7 @@ export function synthesizeCellForSpec(params: {
       whyNotReal: params.reasonNotReal,
       realSourceAttempted: effectiveRealSourceAttempted,
       realAccessStatus: effectiveRealAccessStatus,
-      realAccessTimestamp: now,
+      realAccessTimestamp: effectiveRealAccessTimestamp,
       generationOrImputationMethod: `Simulação paramétrica determinística (${params.spec.variable_kind}) — ${methodNote}`,
       methodReference: 'MISUS-AUTO-DATA-1.0 §09 / UNECE-ONS Synthetic Protocol (reprodutível por SHA-256 + seed)',
       parametersAndSeed: `seed=${params.seed}; spec_key=${params.spec.spec_key}; grain=${params.spec.grain}; stratum=${params.spec.stratum_id}; def_ver=${params.spec.measure_definition_version}; pop_context=${popScale} (${hasRealPop ? 'oficial' : 'premissa_simulacao'})`,
@@ -1082,6 +1163,8 @@ export function synthesizeCellForSpec(params: {
     uncertainty_low: low,
     uncertainty_high: high,
   };
+  registerVerifiedSyntheticCell(syntheticCell);
+  return syntheticCell;
 }
 
 /**
@@ -1189,11 +1272,41 @@ export function resolveRequiredCellsByKey(params: {
     const matchedReal =
       params.orchestrationPolicy === 'SYNTHETIC_ISOLATED' ? null : (realByLogicalKey.get(specKey) ?? null);
 
+    const pNormForSpec = getPeriodNorm(spec.reference_period);
+    const matchingOutcomes = (params.syncOutcomes ?? []).filter(
+      (o) =>
+        spec.dataset_priority.includes(o.dataset_id) &&
+        (!o.competence ||
+          o.competence === spec.reference_period ||
+          o.competence === pNormForSpec.canonical_period),
+    );
+    const executedExternalOutcomes = matchingOutcomes.filter(
+      (o) =>
+        o.status !== 'CANCELLED' &&
+        o.status !== 'CATALOG_PORTAL_ONLY' &&
+        o.status !== 'RESTRICTED_NOT_PACTUATED',
+    );
+    const attemptedExternalForSpec =
+      params.dataAccess === 'AUTHORIZED_REFRESH' &&
+      spec.dataset_priority.length > 0 &&
+      executedExternalOutcomes.length > 0;
+    const latestExternalTimestamp =
+      executedExternalOutcomes
+        .map((o) => o.access_record?.timestamp ?? null)
+        .filter((ts): ts is string => Boolean(ts))
+        .sort()
+        .pop() ?? null;
+
     if (matchedReal) {
       const priorSynth = priorSynthByLogicalKey.get(specKey);
       if (priorSynth) {
         supersededPriorSyntheticIds.push(priorSynth.cell_id);
       }
+      const realOutcome: DataAcquisitionOutcome = executedExternalOutcomes.some(
+        (o) => o.status === 'FRESH_CACHE_REUSED',
+      )
+        ? 'FRESH_CACHE_REAL'
+        : 'VERIFIED_REAL';
       realCells.push(matchedReal);
       entries.push({
         spec_key: specKey,
@@ -1206,12 +1319,14 @@ export function resolveRequiredCellsByKey(params: {
           ? `Célula real oficial observada com escopo verificado substituiu estimativa sintética anterior (${priorSynth.cell_id}).`
           : 'Célula real oficial observada com escopo territorial e temporal verificado.',
         superseded_prior_synthetic_id: priorSynth?.cell_id ?? null,
+        acquisition_outcome: realOutcome,
+        external_attempted: attemptedExternalForSpec,
+        external_attempt_timestamp: latestExternalTimestamp,
       });
       continue;
     }
 
     // Check if a candidate cell existed for this matrix+variable in realCellsPool but was rejected for scope mismatch
-    const pNormForSpec = getPeriodNorm(spec.reference_period);
     const specScopeContext: ScopeContext = {
       territoryId: spec.territory_id,
       catalogVersion,
@@ -1232,6 +1347,34 @@ export function resolveRequiredCellsByKey(params: {
       }
     }
 
+    // Classify exact acquisition outcome without ever falsely claiming external attempt or ACCESS_FAILED on 0-row success (T21, T22)
+    let acquisitionOutcome: DataAcquisitionOutcome;
+    if (candidateMismatch) {
+      acquisitionOutcome = 'REJECTED_SCOPE_MISMATCH';
+    } else if (params.dataAccess === 'LOCAL_SNAPSHOT') {
+      acquisitionOutcome = 'LOCAL_NO_MATCH';
+    } else if (matchingOutcomes.length === 0) {
+      acquisitionOutcome = 'NOT_QUERIED';
+    } else if (
+      executedExternalOutcomes.some(
+        (o) => o.status === 'SYNCED_LIVE' || o.status === 'FRESH_CACHE_REUSED',
+      )
+    ) {
+      acquisitionOutcome = 'QUERIED_ZERO_MATCHES';
+    } else if (
+      executedExternalOutcomes.some(
+        (o) => o.status === 'UNAVAILABLE_NETWORK' || o.status === 'REJECTED_NON_DATA',
+      )
+    ) {
+      acquisitionOutcome = 'ACCESS_FAILED';
+    } else if (matchingOutcomes.every((o) => o.status === 'CATALOG_PORTAL_ONLY')) {
+      acquisitionOutcome = 'CATALOG_PORTAL_ONLY';
+    } else if (matchingOutcomes.every((o) => o.status === 'RESTRICTED_NOT_PACTUATED')) {
+      acquisitionOutcome = 'RESTRICTED_NOT_PACTUATED';
+    } else {
+      acquisitionOutcome = 'NOT_QUERIED';
+    }
+
     if (params.orchestrationPolicy === 'STRICT_REAL') {
       blockedSpecs.push(spec);
       entries.push({
@@ -1242,6 +1385,9 @@ export function resolveRequiredCellsByKey(params: {
         cell_id: null,
         dataset_id: spec.dataset_priority[0] ?? null,
         reason: `Modo REAL estrito bloqueou síntese para chave sem dado oficial observado no escopo exato${scopeRejectionNote} (AUTO-13 / NC05).`,
+        acquisition_outcome: acquisitionOutcome,
+        external_attempted: attemptedExternalForSpec,
+        external_attempt_timestamp: latestExternalTimestamp,
       });
       continue;
     }
@@ -1256,6 +1402,9 @@ export function resolveRequiredCellsByKey(params: {
         cell_id: null,
         dataset_id: spec.dataset_priority[0] ?? null,
         reason: `${spec.non_synthesizable_reason ?? `Chave da matriz ${spec.matrix_id} é não sintetizável (AUTO-14).`}${scopeRejectionNote}`,
+        acquisition_outcome: acquisitionOutcome,
+        external_attempted: attemptedExternalForSpec,
+        external_attempt_timestamp: latestExternalTimestamp,
       });
       continue;
     }
@@ -1276,32 +1425,32 @@ export function resolveRequiredCellsByKey(params: {
         ? popCellForPartition.value
         : null;
 
-    const attemptedExternalForSpec =
-      params.dataAccess === 'AUTHORIZED_REFRESH' &&
-      spec.dataset_priority.length > 0 &&
-      (!params.syncOutcomes ||
-        params.syncOutcomes.some((o) => spec.dataset_priority.includes(o.dataset_id)));
-
     const specAccessStatus: SourceAccessLevel =
-      params.dataAccess === 'LOCAL_SNAPSHOT' || !attemptedExternalForSpec ? 'INDIRECT' : 'ACCESS_FAILED';
+      acquisitionOutcome === 'ACCESS_FAILED' ? 'ACCESS_FAILED' : 'INDIRECT';
 
+    const consultedDatasets = Array.from(new Set(executedExternalOutcomes.map((o) => o.dataset_id)));
     const specSourceAttempted =
       params.dataAccess === 'LOCAL_SNAPSHOT'
         ? 'Base local verificada (nenhuma consulta externa realizada)'
         : attemptedExternalForSpec
-          ? spec.dataset_priority.join(', ')
+          ? consultedDatasets.join(', ')
           : spec.dataset_priority.length > 0
             ? `Fontes catalogadas não consultadas nesta execução (${spec.dataset_priority.join(', ')})`
             : 'Sem API pública aberta cadastrada para esta variável';
 
+    const humanSpecLabel = `${spec.variable_name} (${spec.territory_name}, ${spec.reference_period})`;
     const reasonNotReal =
       params.orchestrationPolicy === 'SYNTHETIC_ISOLATED'
         ? 'Execução em modo SINTÉTICO isolado solicitado em verificação controlada (sem acesso externo).'
-        : params.dataAccess === 'LOCAL_SNAPSHOT'
-          ? `Informação oficial ausente na base local verificada para ${specKey}${scopeRejectionNote}; nenhuma consulta externa foi realizada e o complemento simulado admissível foi aplicado apenas à lacuna.`
-          : attemptedExternalForSpec
-            ? `Lacuna real na chave ${specKey} após consulta autorizada às fontes prioritárias (${spec.dataset_priority.join(', ')})${scopeRejectionNote}; complemento simulado admissível aplicado exclusivamente à lacuna.`
-            : `Sem API pública aberta consultada para ${spec.variable_id}${scopeRejectionNote}; complemento simulado admissível aplicado exclusivamente à lacuna.`;
+        : acquisitionOutcome === 'LOCAL_NO_MATCH'
+          ? `Informação oficial ausente na base local verificada para ${humanSpecLabel}${scopeRejectionNote}; nenhuma consulta externa foi realizada e o complemento simulado admissível foi aplicado apenas à lacuna.`
+          : acquisitionOutcome === 'QUERIED_ZERO_MATCHES'
+            ? `Consulta externa concluída com sucesso (${consultedDatasets.join(', ')}) sem registros correspondentes para ${humanSpecLabel}${scopeRejectionNote}; complemento simulado admissível aplicado exclusivamente à lacuna.`
+            : acquisitionOutcome === 'ACCESS_FAILED'
+              ? `Falha ou indisponibilidade no acesso externo autorizado às fontes (${consultedDatasets.join(', ')}) para ${humanSpecLabel}${scopeRejectionNote}; complemento simulado admissível aplicado exclusivamente à lacuna.`
+              : acquisitionOutcome === 'REJECTED_SCOPE_MISMATCH'
+                ? `Candidata real rejeitada por divergência de escopo/recibo para ${humanSpecLabel}${scopeRejectionNote}; complemento simulado admissível aplicado exclusivamente à lacuna.`
+                : `Nenhuma consulta externa executada para ${humanSpecLabel} (${acquisitionOutcome})${scopeRejectionNote}; complemento simulado admissível aplicado exclusivamente à lacuna.`;
 
     const synthCell = synthesizeCellForSpec({
       spec,
@@ -1313,6 +1462,8 @@ export function resolveRequiredCellsByKey(params: {
       realAttempted: attemptedExternalForSpec,
       realAccessStatus: specAccessStatus,
       realSourceAttempted: specSourceAttempted,
+      realAccessTimestamp: latestExternalTimestamp,
+      acquisitionOutcome,
     });
 
     if (!synthCell) {
@@ -1325,6 +1476,9 @@ export function resolveRequiredCellsByKey(params: {
         cell_id: null,
         dataset_id: spec.dataset_priority[0] ?? null,
         reason: `Variável ${spec.variable_id} sem modelo sintético admissível registrado (proibido fabricar genérico SCOPE_*_IND).`,
+        acquisition_outcome: acquisitionOutcome,
+        external_attempted: attemptedExternalForSpec,
+        external_attempt_timestamp: latestExternalTimestamp,
       });
       continue;
     }
@@ -1338,6 +1492,9 @@ export function resolveRequiredCellsByKey(params: {
       cell_id: synthCell.cell_id,
       dataset_id: null,
       reason: reasonNotReal,
+      acquisition_outcome: acquisitionOutcome,
+      external_attempted: attemptedExternalForSpec,
+      external_attempt_timestamp: latestExternalTimestamp,
     });
   }
 
@@ -1347,10 +1504,15 @@ export function resolveRequiredCellsByKey(params: {
   const blockCount = blockedSpecs.length;
   const pct = (n: number, d: number) => (d > 0 ? Number(((n / d) * 100).toFixed(2)) : 0);
 
+  const hasAdmissibleData = realCount + synthCount > 0;
   let effectiveNature: DataNature = 'REAL';
   if (realCount > 0 && synthCount > 0) effectiveNature = 'HÍBRIDO';
   else if (realCount === 0 && synthCount > 0) effectiveNature = 'SINTÉTICO';
   else effectiveNature = 'REAL';
+
+  const effectiveOriginStatus: DataNature | 'SEM_BASE_ADMISSIVEL' = !hasAdmissibleData
+    ? 'SEM_BASE_ADMISSIVEL'
+    : effectiveNature;
 
   // Per-matrix coverage breakdown
   const matrixIds = Array.from(new Set(params.specs.map((s) => s.matrix_id)));
@@ -1387,6 +1549,12 @@ export function resolveRequiredCellsByKey(params: {
       cobertura_sintetica_pct: pct(synthCount, total),
       lacunas_pct: pct(blockCount, total),
       effective_data_nature: effectiveNature,
+      denominator_known: total > 0,
+      has_admissible_data: hasAdmissibleData,
+      effective_origin_status: effectiveOriginStatus,
+      cobertura_real_pct_nullable: total > 0 ? pct(realCount, total) : null,
+      cobertura_sintetica_pct_nullable: total > 0 ? pct(synthCount, total) : null,
+      lacunas_pct_nullable: total > 0 ? pct(blockCount, total) : null,
       by_matrix,
       entries,
     },

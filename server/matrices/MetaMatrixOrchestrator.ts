@@ -10,11 +10,13 @@ import type {
   AnalysisPurpose,
   AnalysisSelectionV1,
   AnalysisTaskRecord,
+  AnalyticalEnvelope,
   AnalyticalModuleId,
   CellAnalysisReportRecord,
   ClaimRecord,
   CoverageBreakdown,
   DataAccessMode,
+  DataAcquisitionOutcome,
   DataNature,
   DependencyEdge,
   DependencyGraph,
@@ -36,11 +38,15 @@ import type {
   MatrixViewSpec,
   OECDCompositeInput,
   OECDCompositeResult,
+  OperationalStatus,
+  OutputKind,
   PeriodNormalization,
   Provenance24Fields,
+  RelationSummaryCounts,
   RequiredCellSpec,
   ScenarioEvaluationResult,
   ScenarioPlanSpec,
+  StructuredAnalyticalGap,
   SyncJobReport,
   SyntheticRun,
   TaskComparisonSummary,
@@ -57,6 +63,7 @@ import {
   MATRIX_IDS,
   validateMISUSDataCell,
 } from '../../shared/contracts/misus.ts';
+import { logicalKey } from '../../shared/contracts/territorialScope.ts';
 import {
   HYPEREDGES_H,
   MATRICES_MI,
@@ -78,6 +85,7 @@ import {
   normalizePeriodInterval,
   resolveRequiredCellsByKeyOperational,
   serverScopeReceiptVerifier,
+  specToScopeKey,
 } from '../data/RequirementPlanner.ts';
 import { buildValidatedSyntheticRunForCells } from '../data/SyntheticDataProtocol.ts';
 import { territoryCatalog } from '../data/TerritoryCatalogEngine.ts';
@@ -85,6 +93,7 @@ import { sha256Canonical } from '../data/TransformationEngine.ts';
 import { computeOECDComposite } from '../indicators/OECDCompositeEngine.ts';
 import {
   evaluateEconomicSUS,
+  evaluatePartialSumEnvelope,
   evaluateTernaryBounds,
   reconcileDeterminant,
 } from '../methods/MathematicalKernel.ts';
@@ -105,6 +114,7 @@ import {
   evaluateHyperedge,
   executeDirectedCrossing,
   extractRelationalKeyFromCell,
+  findContractedChain,
   resolveMetamatrixCell,
   type DirectedCrossingInput,
 } from './MetaMatrixEngine.ts';
@@ -133,6 +143,52 @@ export class ExportBlockedError extends Error {
 
 const verifyCellScopeReceipt = (cell: MISUSDataCell): boolean =>
   Boolean(cell.scopeBinding && serverScopeReceiptVerifier(cell.scopeBinding, cell));
+
+function formatMatrixHumanName(matrixId: string): string {
+  return MATRICES_MI.find((m) => m.id === matrixId)?.name ?? matrixId;
+}
+
+function isSystemicSecurityError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = `${err.name} ${err.message}`;
+  return /Violação crítica|SATYA|ScenarioFixtureIsolationError|release_global|corpus|SHA-256|pol[ií]tica.*bloquead|tamper|adulterad/i.test(
+    msg,
+  );
+}
+
+function matchRequiredSpecForEntry(
+  specs: RequiredCellSpec[] | undefined,
+  entry: { spec_key: string; matrix_id: string; variable_id: string },
+): RequiredCellSpec | undefined {
+  if (!specs || specs.length === 0) return undefined;
+  const exact = specs.find((s) => {
+    if (s.matrix_id !== entry.matrix_id || s.variable_id !== entry.variable_id) return false;
+    const logical = logicalKey(specToScopeKey(s));
+    if (logical === entry.spec_key) return true;
+    const legacy = `${s.matrix_id}::${s.variable_id}::${s.territory_id}::${s.reference_period}::${s.stratum_id}`;
+    if (legacy === entry.spec_key || `${s.matrix_id}:${s.variable_id}` === entry.spec_key) return true;
+    if (entry.spec_key.startsWith('[')) {
+      try {
+        const arr = JSON.parse(entry.spec_key) as unknown[];
+        if (
+          Array.isArray(arr) &&
+          arr[0] === s.matrix_id &&
+          arr[1] === s.variable_id &&
+          (arr[3] === s.territory_id || arr[4] === s.territory_code) &&
+          arr[5] === s.reference_period &&
+          (arr[7] === s.stratum_id || !arr[7])
+        ) {
+          return true;
+        }
+      } catch {
+        // ignore parse failure
+      }
+    }
+    return false;
+  });
+  if (exact) return exact;
+  return specs.find((s) => s.matrix_id === entry.matrix_id && s.variable_id === entry.variable_id);
+}
 
 function buildCauseOrientedRecommendedAction(blockReason: string | null | undefined): string | null {
   if (!blockReason) return null;
@@ -228,7 +284,7 @@ export class MetaMatrixOrchestrator {
     // 2. CELL nodes depending on their recorded access/lineage records
     const cellsByMatrix = new Map<string, string[]>();
     for (const cell of params.cells) {
-      const cellParents = cell.lineage_ids.filter((id) => accessIds.has(id));
+      const cellParents = (cell.lineage_ids ?? []).filter((id) => accessIds.has(id));
       if (cellParents.length === 0 && fallbackAccessId) {
         cellParents.push(fallbackAccessId);
       }
@@ -763,9 +819,11 @@ export class MetaMatrixOrchestrator {
             realAccessStatus: accessRecords[0]?.accessLevel ?? 'INDIRECT',
             targetMatrices: synthesizableMatrices,
           });
-          const realMatrixVarKeys = new Set(realCells.map((c) => `${c.matrix_id}::${c.variable_id}`));
+          const realMatrixVarKeys = new Set(
+            realCells.map((c) => `${c.matrix_id}::${c.variable_id}::${c.territory}::${c.period}::${c.stratum}`),
+          );
           syntheticCells = synResult.cells.filter(
-            (s) => !realMatrixVarKeys.has(`${s.matrix_id}::${s.variable_id}`),
+            (s) => !realMatrixVarKeys.has(`${s.matrix_id}::${s.variable_id}::${s.territory}::${s.period}::${s.stratum}`),
           );
           syntheticRun = synResult.run;
         }
@@ -822,8 +880,9 @@ export class MetaMatrixOrchestrator {
       misusDataStore.ingestCells(allCells);
     }
 
-    // 3. Selective execution of ONLY in-scope modules (NC20, D13 — demo fixtures restricted to allowDemoFixture)
+    // 3. Selective execution of ONLY in-scope modules (NC20, D13 — bounded per-target isolation, systemic security stops propagate)
     const formulas: FormulaExplanation[] = [];
+    const moduleIsolationGaps: StructuredAnalyticalGap[] = [];
     let scenarios: ScenarioEvaluationResult[] = [];
     let econ: ReturnType<typeof evaluateEconomicSUS> | null = null;
     let detCheck: ReturnType<typeof reconcileDeterminant> | null = null;
@@ -837,14 +896,28 @@ export class MetaMatrixOrchestrator {
       if (!hasUserPlans && !allowDemoFixture) {
         scenarios = [];
       } else {
-        scenarios = evaluateScenariosPlans({
-          plans: params.scenarioPlans,
-          omega0Only: Boolean(params.omega0Only),
-          dataNature,
-          seed,
-          useIsolatedDemoFixture: !hasUserPlans && allowDemoFixture,
-          parentProvenances: allCellProvenances.length > 0 ? allCellProvenances : undefined,
-        });
+        try {
+          scenarios = evaluateScenariosPlans({
+            plans: params.scenarioPlans,
+            omega0Only: Boolean(params.omega0Only),
+            dataNature,
+            seed,
+            useIsolatedDemoFixture: !hasUserPlans && allowDemoFixture,
+            parentProvenances: allCellProvenances.length > 0 ? allCellProvenances : undefined,
+          });
+        } catch (err) {
+          if (isSystemicSecurityError(err)) throw err;
+          moduleIsolationGaps.push({
+            gapCode: 'OPERATOR_ISOLATED_ERROR',
+            targetId: 'MODULE::SCENARIO_OPTIMIZER',
+            matrixId: 'MI18',
+            reasonCode: 'OPERATOR_ISOLATED_ERROR',
+            reason: err instanceof Error ? err.message : 'Erro isolado na avaliação de cenários.',
+            impact: 'Comparação de cenários isolada sem invalidar indicadores independentes.',
+            recommendedAction: 'Revisar os parâmetros das alternativas comparativas sem descartar as demais dimensões.',
+            recommendedDatasetIds: [],
+          });
+        }
       }
     }
 
@@ -867,8 +940,22 @@ export class MetaMatrixOrchestrator {
             }
           : null);
       if (econArgs) {
-        econ = evaluateEconomicSUS(econArgs);
-        formulas.push(...econ.formulas);
+        try {
+          econ = evaluateEconomicSUS(econArgs);
+          formulas.push(...econ.formulas);
+        } catch (err) {
+          if (isSystemicSecurityError(err)) throw err;
+          moduleIsolationGaps.push({
+            gapCode: 'OPERATOR_ISOLATED_ERROR',
+            targetId: 'MODULE::ECONOMIC_SUS',
+            matrixId: 'MI16',
+            reasonCode: 'OPERATOR_ISOLATED_ERROR',
+            reason: err instanceof Error ? err.message : 'Erro isolado na avaliação econômica comparativa.',
+            impact: 'Avaliação econômica isolada sem descartar as demais dimensões.',
+            recommendedAction: 'Verificar custos, efetividade e horizonte financeiro das alternativas informadas.',
+            recommendedDatasetIds: [],
+          });
+        }
       }
     }
 
@@ -883,8 +970,21 @@ export class MetaMatrixOrchestrator {
             ]
           : null);
       if (mat) {
-        detCheck = reconcileDeterminant(mat);
-        formulas.push(detCheck.explanation);
+        try {
+          detCheck = reconcileDeterminant(mat);
+          formulas.push(detCheck.explanation);
+        } catch (err) {
+          if (isSystemicSecurityError(err)) throw err;
+          moduleIsolationGaps.push({
+            gapCode: 'OPERATOR_ISOLATED_ERROR',
+            targetId: 'MODULE::MATH_DETERMINANT_CHECK',
+            reasonCode: 'OPERATOR_ISOLATED_ERROR',
+            reason: err instanceof Error ? err.message : 'Erro isolado no verificador de determinante.',
+            impact: 'Verificador algébrico isolado sem descartar células nem síntese independentes.',
+            recommendedAction: 'Conferir a matriz quadrada informada para validação algébrica.',
+            recommendedDatasetIds: [],
+          });
+        }
       }
     }
 
@@ -897,8 +997,21 @@ export class MetaMatrixOrchestrator {
             ? [1, 1, 0, '⊥', 1, '⊥']
             : null);
       if (vec) {
-        ternaryCheck = evaluateTernaryBounds(vec);
-        formulas.push(ternaryCheck.explanation);
+        try {
+          ternaryCheck = evaluateTernaryBounds(vec);
+          formulas.push(ternaryCheck.explanation);
+        } catch (err) {
+          if (isSystemicSecurityError(err)) throw err;
+          moduleIsolationGaps.push({
+            gapCode: 'OPERATOR_ISOLATED_ERROR',
+            targetId: 'MODULE::TERNARY_MISSINGNESS_BOUNDS',
+            reasonCode: 'OPERATOR_ISOLATED_ERROR',
+            reason: err instanceof Error ? err.message : 'Erro isolado na verificação ternária.',
+            impact: 'Verificação ternária isolada sem descartar as demais células.',
+            recommendedAction: 'Verificar o vetor ternário de entrada.',
+            recommendedDatasetIds: [],
+          });
+        }
       }
     }
 
@@ -933,8 +1046,22 @@ export class MetaMatrixOrchestrator {
         if (params.oecdInput && !params.oecdInput.parentProvenances && !params.oecdInput.cellNatures && allCellProvenances.length > 0) {
           oecdInput.parentProvenances = allCellProvenances;
         }
-        oecdResult = computeOECDComposite(oecdInput);
-        formulas.push(...oecdResult.formulas);
+        try {
+          oecdResult = computeOECDComposite(oecdInput);
+          formulas.push(...oecdResult.formulas);
+        } catch (err) {
+          if (isSystemicSecurityError(err)) throw err;
+          moduleIsolationGaps.push({
+            gapCode: 'OPERATOR_ISOLATED_ERROR',
+            targetId: 'MODULE::OECD_COMPOSITE',
+            matrixId: 'MI18',
+            reasonCode: 'OPERATOR_ISOLATED_ERROR',
+            reason: err instanceof Error ? err.message : 'Erro isolado no indicador composto OCDE/JRC.',
+            impact: 'Indicador composto isolado sem descartar indicadores primários independentes.',
+            recommendedAction: 'Conferir a matriz multiterritorial de entrada (>= 3 unidades comparáveis).',
+            recommendedDatasetIds: [],
+          });
+        }
       }
     }
 
@@ -956,11 +1083,13 @@ export class MetaMatrixOrchestrator {
       byteLength: allCells.length,
       notes: hasExecutableData
         ? `Artefato local estruturado da tarefa ${taskId} (${allCells.length} células: ${isolationReport.realCellsCount} reais, ${isolationReport.syntheticCellsCount} sintéticas; módulos=[${executionPlan.executedModuleIds.join(', ')}]).`
-        : `Nenhuma célula disponível em modo REAL estrito (${taskId}); fallback sintético bloqueado por NC05.`,
+        : params.mode === 'REAL'
+          ? `Nenhuma célula disponível em modo REAL estrito (${taskId}); fallback sintético bloqueado por NC05.`
+          : `Nenhuma célula materializada para o recorte (${taskId}): sem registros oficiais verificados disponíveis e dimensões requeridas sem cobertura simulada admissível.`,
     };
     accessRecords.push(localArtifactAccess);
 
-    // 5. Build ONLY claims corresponding to executed modules (or explicit REAL insufficiency claim)
+    // 5. Build ONLY claims corresponding to executed modules (or explicit insufficiency claim whenever 0 cells exist)
     const claims: ClaimRecord[] = [];
     const draftEvidences: EvidenceRecord[] = [];
     const primaryAccessForEv1 =
@@ -968,17 +1097,21 @@ export class MetaMatrixOrchestrator {
         ? accessRecords[0]
         : localArtifactAccess;
 
-    if (!hasExecutableData && params.mode === 'REAL') {
+    if (!hasExecutableData) {
+      const insuffStatement =
+        params.mode === 'REAL'
+          ? `Recorte ${params.territory} (${params.period}) em modo REAL estrito sem dados primários verificados; execução fail-closed sem fallback sintético (NC05).`
+          : `Recorte ${params.territory} (${params.period}) sob política híbrida sem registros primários oficiais verificados e sem células simuladas admissíveis para as dimensões selecionadas (${targetMatrices.join(', ')}); lacuna preservada explicitamente.`;
       claims.push({
         claimId: `CLM-${taskId}-01`,
-        statement: `Recorte ${params.territory} (${params.period}) em modo REAL estrito sem dados primários verificados; execução fail-closed sem fallback sintético (NC05).`,
+        statement: insuffStatement,
         category: 'DECLARATIVO',
-        matrixId: 'MI01',
+        matrixId: (targetMatrices[0] as MatrixId) ?? 'MI01',
         period: params.period,
         epistemicState: 'INSUFICIENTE',
         operationalStatus: 'INSUFFICIENT',
         satyaOperationalStatus: 'ACESSO_INDISPONÍVEL',
-        dataNature: 'REAL',
+        dataNature,
         evidenceIds: [`EV-${taskId}-01`],
         dependsOnClaimIds: [],
         version: 1,
@@ -991,9 +1124,12 @@ export class MetaMatrixOrchestrator {
         locator: `${accessRecords[0].sourceId} @ ${params.period}`,
         excerpt: accessRecords[0].notes,
         role: 'CONTEXT',
-        scope: `METAMATRIZ:${params.territory}:MI01`,
+        scope: `METAMATRIZ:${params.territory}:${targetMatrices.join(',')}`,
         period: params.period,
-        context: `Modo REAL estrito bloqueou fallback sintético para ${taskId}.`,
+        context:
+          params.mode === 'REAL'
+            ? `Modo REAL estrito bloqueou fallback sintético para ${taskId}.`
+            : `Política híbrida sem dados primários oficiais verificados e sem cobertura simulada admissível para ${taskId}.`,
         claimIds: [`CLM-${taskId}-01`],
         admissible: false,
         admissibilityReason: 'Pendente avaliação Adm(e,c) em 8 fatores.',
@@ -1159,8 +1295,11 @@ export class MetaMatrixOrchestrator {
       IMPUTADO: 'informações estimadas para preencher lacunas nos dados',
     };
 
-    // Build decision-oriented structural summaries (§11.2, §11.3, P05.5 — zero Math.max distortion)
-    const coverageEntries = params.coverageBreakdown?.entries ?? [];
+    // Build decision-oriented structural summaries (§11.2, §11.3, P05.5 — zero Math.max distortion, honest denominators)
+    const coverageEntries = resolvedCoverageBreakdown?.entries ?? params.coverageBreakdown?.entries ?? [];
+    const formatValHuman = (v: number | string | null): string =>
+      typeof v === 'number' ? String(v).replace('.', ',') : String(v ?? 'sem dado');
+
     const matrixSummaries: TaskMatrixSummary[] = targetMatrices.map((mId) => {
       const matMeta = MATRICES_MI.find((m) => m.id === mId);
       const matCells = allCells.filter((c) => c.matrix_id === mId);
@@ -1176,7 +1315,7 @@ export class MetaMatrixOrchestrator {
       const blockedCount = blockedEntries.length;
       const requiredCount = observedCount + syntheticCount + blockedCount;
 
-      let status: TaskMatrixSummary['status'] = 'NOT_EVALUATED';
+      let status: TaskMatrixSummary['status'] = 'INSUFFICIENT';
       if (observedCount > 0 && blockedCount === 0 && syntheticCount === 0) {
         status = 'OBSERVED';
       } else if (observedCount > 0 || syntheticCount > 0) {
@@ -1186,13 +1325,13 @@ export class MetaMatrixOrchestrator {
             : syntheticCount > 0 && observedCount === 0
               ? 'SYNTHETIC'
               : 'PARTIAL';
-      } else if (blockedCount > 0 || params.mode === 'REAL') {
+      } else {
         status = 'INSUFFICIENT';
       }
 
       const headlineFindings = matCells.map(
         (c) =>
-          `${c.variable_name}: ${c.value ?? 'sem dado'}${c.unit ? ` ${c.unit}` : ''} (${c.data_nature === 'REAL' ? 'observado oficial' : 'estimado sintético'})`,
+          `${c.variable_name}: ${formatValHuman(c.value)}${c.unit ? ` ${c.unit}` : ''} (${c.data_nature === 'REAL' ? 'observado oficial' : 'simulado controlado'})`,
       );
       const blockReasons = blockedEntries
         .map((e) => e.reason)
@@ -1207,6 +1346,8 @@ export class MetaMatrixOrchestrator {
         blockedCount,
         missingCount: blockedCount,
         requiredCount,
+        denominatorKnown: requiredCount > 0,
+        hasAdmissibleData: observedCount > 0 || syntheticCount > 0,
         headlineFindings,
         keyFindings: headlineFindings,
         interpretationRule:
@@ -1219,9 +1360,7 @@ export class MetaMatrixOrchestrator {
     const dataGaps: TaskDataGapSummary[] = coverageEntries
       .filter((e) => e.bucket === 'Q_BLOCK')
       .map((e) => {
-        const spec = (params.requiredCellSpecs ?? []).find(
-          (s) => s.matrix_id === e.matrix_id && s.variable_id === e.variable_id,
-        );
+        const spec = matchRequiredSpecForEntry(resolvedRequiredCellSpecs ?? params.requiredCellSpecs, e);
         const dsList = spec?.dataset_priority ?? [];
         return {
           specKey: e.spec_key,
@@ -1237,7 +1376,35 @@ export class MetaMatrixOrchestrator {
         };
       });
 
-    // P07.1: Full directed 20×20 Metamatrix K evaluation over all pairs (fromM, toM) in MATRIX_IDS × MATRIX_IDS
+    // Structured gaps list (combining data gaps + any bounded isolated module errors)
+    const structuredGaps: StructuredAnalyticalGap[] = [
+      ...coverageEntries
+        .filter((e) => e.bucket === 'Q_BLOCK')
+        .map((e): StructuredAnalyticalGap => {
+          const spec = matchRequiredSpecForEntry(resolvedRequiredCellSpecs ?? params.requiredCellSpecs, e);
+          const dsList = spec?.dataset_priority ?? [];
+          return {
+            gapCode: e.acquisition_outcome ?? 'MISSING_REQUIRED_CELL',
+            targetId: `SPEC::${e.spec_key}`,
+            matrixId: e.matrix_id as MatrixId,
+            variableId: e.variable_id,
+            specKey: e.spec_key,
+            reasonCode: e.acquisition_outcome ?? 'MISSING_REQUIRED_CELL',
+            acquisitionOutcome: e.acquisition_outcome as DataAcquisitionOutcome | undefined,
+            reason: e.reason || 'Sem registro oficial verificado para a chave lógica solicitada.',
+            impact: 'Chave lógica ausente preservada como lacuna sem interpolação silenciosa.',
+            recommendedAction:
+              dsList.length > 0
+                ? `Sincronizar fonte oficial (${dsList.join(', ')}) ou fornecer base primária verificada.`
+                : 'Fornecer registro primário verificado para este território e competência.',
+            recommendedDatasetIds: dsList,
+          };
+        }),
+      ...moduleIsolationGaps,
+    ];
+
+    // P07.1 + Continuity §08–§12: Full 20×20 Metamatrix K inventory with selective in-scope evaluation
+    // Out-of-scope positions are honestly marked NOT_EVALUATED (never falsely INSUFFICIENT_DATA / BLOCKED).
     const pairKeySet = new Set<string>();
     const pairsToEvaluate: Array<[MatrixId, MatrixId]> = [];
     const validTargetMatrices = targetMatrices.filter(isValidMatrixId);
@@ -1253,24 +1420,104 @@ export class MetaMatrixOrchestrator {
 
     const directedRelations: DirectedRelationExecutionRecord[] = [];
     const relationships: TaskRelationshipSummary[] = [];
-
     const selectedMatrixSet = new Set<MatrixId>(validTargetMatrices);
+
     for (const [fromM, toM] of pairsToEvaluate) {
       const resolved = resolveMetamatrixCell(fromM, toM);
+      const fromName = formatMatrixHumanName(fromM);
+      const toName = formatMatrixHumanName(toM);
+      const inSelectedScope = selectedMatrixSet.has(fromM) && selectedMatrixSet.has(toM);
+
+      if (!inSelectedScope) {
+        directedRelations.push({
+          from: fromM,
+          to: toM,
+          gridStatus: resolved.gridCell.status,
+          executableInCatalog: resolved.gridCell.executable,
+          isDiagonal: resolved.gridCell.isDiagonal,
+          diagonalIsIdentity: false,
+          contractId: resolved.gridCell.contractId,
+          route: resolved.gridCell.route,
+          operatorType: resolved.gridCell.operatorType,
+          reverseExists: resolved.gridCell.reverseExists,
+          nonSymmetricConfirmed: resolved.gridCell.nonSymmetricConfirmed,
+          executionStatus: 'NOT_EVALUATED',
+          compatR: null,
+          joinAnalysis: null,
+          summary: `Relação entre ${fromName} e ${toName} fora do recorte selecionado nesta análise (não avaliada).`,
+          blockers: [],
+          reportKey: `K::${fromM}::${toM}`,
+          reasonCode: 'NOT_EVALUATED_OUT_OF_SCOPE',
+        });
+        continue;
+      }
+
       const fromCells = allCells.filter((c) => c.matrix_id === fromM);
       const toCells = allCells.filter((c) => c.matrix_id === toM);
-      const inSelectedScope = selectedMatrixSet.has(fromM) && selectedMatrixSet.has(toM);
-      const crossing = executeDirectedCrossing({
-        fromMatrix: fromM,
-        toMatrix: toM,
-        leftCells: fromCells,
-        rightCells: toCells,
-        strictFactualMode: true,
-        verifyScopeReceipt: verifyCellScopeReceipt,
-        bridgeWeights: params.selection?.bridgeWeights,
-        allowPeriodBridge: params.selection?.allowPeriodBridge,
-        allowTerritoryBridge: params.selection?.allowTerritoryBridge,
-      });
+
+      let crossing: ReturnType<typeof executeDirectedCrossing> | null = null;
+      let crossingError: string | null = null;
+      try {
+        crossing = executeDirectedCrossing({
+          fromMatrix: fromM,
+          toMatrix: toM,
+          leftCells: fromCells,
+          rightCells: toCells,
+          strictFactualMode: true,
+          verifyScopeReceipt: verifyCellScopeReceipt,
+          bridgeWeights: params.selection?.bridgeWeights,
+          allowPeriodBridge: params.selection?.allowPeriodBridge,
+          allowTerritoryBridge: params.selection?.allowTerritoryBridge,
+        });
+      } catch (err) {
+        if (isSystemicSecurityError(err)) throw err;
+        crossingError = err instanceof Error ? err.message : 'Erro isolado ao avaliar cruzamento dirigido.';
+        structuredGaps.push({
+          gapCode: 'OPERATOR_ISOLATED_ERROR',
+          targetId: `K::${fromM}::${toM}`,
+          matrixId: fromM,
+          reasonCode: 'OPERATOR_ISOLATED_ERROR',
+          reason: crossingError,
+          impact: `Cruzamento dirigido entre ${fromName} e ${toName} isolado sem afetar demais relações.`,
+          recommendedAction: `Inspecionar os dados de ${fromName} e ${toName} separadamente.`,
+          recommendedDatasetIds: [],
+        });
+      }
+
+      if (!crossing) {
+        directedRelations.push({
+          from: fromM,
+          to: toM,
+          gridStatus: resolved.gridCell.status,
+          executableInCatalog: resolved.gridCell.executable,
+          isDiagonal: resolved.gridCell.isDiagonal,
+          diagonalIsIdentity: false,
+          contractId: resolved.gridCell.contractId,
+          route: resolved.gridCell.route,
+          operatorType: resolved.gridCell.operatorType,
+          reverseExists: resolved.gridCell.reverseExists,
+          nonSymmetricConfirmed: resolved.gridCell.nonSymmetricConfirmed,
+          executionStatus: 'BLOCKED_COMPAT_R',
+          compatR: null,
+          joinAnalysis: null,
+          summary: `Erro isolado ao avaliar relação entre ${fromName} e ${toName}: ${crossingError}`,
+          blockers: [crossingError ?? 'Erro isolado no operador relacional.'],
+          reportKey: `K::${fromM}::${toM}`,
+          reasonCode: 'OPERATOR_ISOLATED_ERROR',
+        });
+        if (fromM !== toM) {
+          relationships.push({
+            fromMatrix: fromM,
+            toMatrix: toM,
+            status: 'BLOQUEADA',
+            summary: `Erro isolado ao avaliar relação entre ${fromName} e ${toName}.`,
+            reason: crossingError ?? 'Erro isolado no operador relacional.',
+            blockers: [crossingError ?? 'Erro isolado no operador relacional.'],
+            reasonCode: 'OPERATOR_ISOLATED_ERROR',
+          });
+        }
+        continue;
+      }
 
       let executionStatus: DirectedRelationExecutionRecord['executionStatus'];
       if (!resolved.gridCell.executable) {
@@ -1278,26 +1525,57 @@ export class MetaMatrixOrchestrator {
           resolved.gridCell.status === 'CANDIDATE_NEIGHBORHOOD'
             ? 'BLOCKED_CANDIDATE'
             : 'FORBIDDEN_UNCONTRACTED';
-      } else if (fromCells.length === 0 || toCells.length === 0) {
-        executionStatus = 'INSUFFICIENT_DATA';
       } else if (crossing.compatR.compatValue === 1) {
-        executionStatus = 'COMPATIBLE';
+        executionStatus = crossing.partialExecution ? 'PARTIALLY_EXECUTED' : 'COMPATIBLE';
+      } else if (
+        crossing.reasonCode === 'PROVENANCE_GAP' ||
+        crossing.reasonCode === 'K02_MISSING_LEFT_DATA' ||
+        crossing.reasonCode === 'K02_MISSING_RIGHT_DATA' ||
+        crossing.reasonCode === 'K02_MISSING_BOTH_DATA' ||
+        ((crossing.operatorDispatched === 'RELATIONAL_JOIN' || crossing.operatorDispatched === 'SELF_TRANSFORM') &&
+          (fromCells.length === 0 || toCells.length === 0))
+      ) {
+        executionStatus = 'INSUFFICIENT_DATA';
       } else {
         executionStatus = 'BLOCKED_COMPAT_R';
       }
 
-      const summaryText =
-        executionStatus === 'COMPATIBLE'
-          ? `Relação compatível entre ${fromM} e ${toM} (${resolved.gridCell.contractId ?? resolved.gridCell.operatorType}, ${crossing.compatR.compatibleJoinPairsJr} par(es) compatíveis).`
-          : executionStatus === 'INSUFFICIENT_DATA'
-            ? !inSelectedScope
-              ? `Dimensão não selecionada no recorte atual (${fromM}→${toM}): não avaliada nesta análise.`
-              : `Sem informação suficiente em ambas as dimensões (${fromM}→${toM}) para calcular esta relação no recorte escolhido.`
-            : executionStatus === 'BLOCKED_CANDIDATE'
-              ? `Não existe contrato validado para relacionar diretamente ${fromM}→${toM} (vizinhança apenas catalogada).`
-              : executionStatus === 'FORBIDDEN_UNCONTRACTED'
-                ? `Não existe uma regra validada para relacionar diretamente ${fromM}→${toM}.`
-                : `Relação não comparável entre ${fromM} e ${toM}: ${crossing.blockers.join(' | ')}`;
+      let summaryText: string;
+      if (executionStatus === 'COMPATIBLE') {
+        if (crossing.operatorDispatched === 'SEMANTIC_DICTIONARY') {
+          summaryText = `Dicionário semântico aplicado de ${fromName} sobre ${toName} (operação semântica sem junção relacional).`;
+        } else if (crossing.operatorDispatched === 'PROVENANCE_GOVERNANCE') {
+          summaryText = `Auditoria de proveniência e rastreabilidade confirmada entre ${fromName} e ${toName}.`;
+        } else {
+          summaryText = `Relação compatível entre ${fromName} e ${toName} (${crossing.compatR.compatibleJoinPairsJr} par(es) compatíveis no mesmo recorte).`;
+        }
+      } else if (executionStatus === 'PARTIALLY_EXECUTED') {
+        const vp =
+          crossing.compatR.partitionReconciliation?.validPartitions.length ??
+          crossing.compatR.compatibleJoinPairsJr;
+        const qp = crossing.compatR.partitionReconciliation?.quarantinedPartitions.length ?? 0;
+        summaryText = `Relação executada parcialmente entre ${fromName} e ${toName}: ${vp} partição(ões) válidas e ${qp} partição(ões) em quarentena preservada.`;
+      } else if (executionStatus === 'INSUFFICIENT_DATA') {
+        if (crossing.reasonCode === 'PROVENANCE_GAP') {
+          const auditedName = fromM === 'MI20' ? toName : fromName;
+          summaryText = `Ainda não há registros materializados em ${auditedName} para verificar proveniência neste recorte (lacuna específica sem bloquear demais dimensões).`;
+        } else if (crossing.reasonCode === 'K02_MISSING_LEFT_DATA' || (fromCells.length === 0 && toCells.length > 0)) {
+          summaryText = `Sem dados na dimensão de origem (${fromName}) para relacionar com ${toName} neste recorte.`;
+        } else if (crossing.reasonCode === 'K02_MISSING_RIGHT_DATA' || (fromCells.length > 0 && toCells.length === 0)) {
+          summaryText = `Sem dados na dimensão de destino (${toName}) para relacionar a partir de ${fromName} neste recorte.`;
+        } else {
+          summaryText = `Sem dados suficientes em ambas as dimensões (${fromName} e ${toName}) para calcular esta relação no recorte escolhido.`;
+        }
+      } else if (executionStatus === 'BLOCKED_CANDIDATE') {
+        summaryText = `Não existe contrato direto validado entre ${fromName} e ${toName} (vizinhança apenas catalogada).`;
+      } else if (executionStatus === 'FORBIDDEN_UNCONTRACTED') {
+        const chain = findContractedChain(fromM, toM, 3);
+        summaryText = chain.found
+          ? `Não existe contrato direto entre ${fromName} e ${toName}; há cadeia contratada indireta via ${chain.path.map(formatMatrixHumanName).join(' → ')}.`
+          : `Não existe regra contratada para relacionar diretamente ${fromName} e ${toName}.`;
+      } else {
+        summaryText = `Relação bloqueada por incompatibilidade entre ${fromName} e ${toName}: ${crossing.blockers.join(' | ')}`;
+      }
 
       const relRecord: DirectedRelationExecutionRecord = {
         from: fromM,
@@ -1317,27 +1595,51 @@ export class MetaMatrixOrchestrator {
         summary: summaryText,
         blockers: crossing.blockers,
         reportKey: `K::${fromM}::${toM}`,
+        reasonCode: crossing.reasonCode ?? undefined,
       };
       directedRelations.push(relRecord);
 
-      if (fromM !== toM && validTargetMatrices.includes(fromM) && validTargetMatrices.includes(toM)) {
+      if (fromM !== toM) {
+        const relStatus: TaskRelationshipSummary['status'] =
+          executionStatus === 'COMPATIBLE'
+            ? 'COMPATIVEL'
+            : executionStatus === 'PARTIALLY_EXECUTED'
+              ? 'PARCIALMENTE_EXECUTADA'
+              : executionStatus === 'INSUFFICIENT_DATA'
+                ? 'SEM_DADOS'
+                : executionStatus === 'FORBIDDEN_UNCONTRACTED' || executionStatus === 'BLOCKED_CANDIDATE'
+                  ? 'NAO_CONTRATADA'
+                  : 'BLOQUEADA';
         relationships.push({
           fromMatrix: fromM,
           toMatrix: toM,
-          status:
-            executionStatus === 'COMPATIBLE'
-              ? 'COMPATIVEL'
-              : executionStatus === 'INSUFFICIENT_DATA'
-                ? 'SEM_DADOS'
-                : 'BLOQUEADA',
+          status: relStatus,
           summary: summaryText,
           reason: summaryText,
           blockers: crossing.blockers,
+          reasonCode: crossing.reasonCode ?? undefined,
+          operatorDispatched: crossing.operatorDispatched,
         });
       }
     }
 
-    // Evaluate all 5 simultaneous hyperedges H1–H5 using the exact same canonical relational key derivation & scope verifier
+    // Exact separated counts over all 400 positions (evaluatedInScope + notEvaluated = 400)
+    const inScopeRels = directedRelations.filter((r) => r.executionStatus !== 'NOT_EVALUATED');
+    const relationSummaryCounts: RelationSummaryCounts = {
+      evaluatedInScope: inScopeRels.length,
+      executed: inScopeRels.filter(
+        (r) => r.executionStatus === 'COMPATIBLE' || r.executionStatus === 'PARTIALLY_EXECUTED',
+      ).length,
+      compatible: inScopeRels.filter((r) => r.executionStatus === 'COMPATIBLE').length,
+      partiallyExecuted: inScopeRels.filter((r) => r.executionStatus === 'PARTIALLY_EXECUTED').length,
+      blockedCompatR: inScopeRels.filter((r) => r.executionStatus === 'BLOCKED_COMPAT_R').length,
+      insufficientData: inScopeRels.filter((r) => r.executionStatus === 'INSUFFICIENT_DATA').length,
+      uncontracted: inScopeRels.filter((r) => r.executionStatus === 'FORBIDDEN_UNCONTRACTED').length,
+      candidateBlocked: inScopeRels.filter((r) => r.executionStatus === 'BLOCKED_CANDIDATE').length,
+      notEvaluated: directedRelations.filter((r) => r.executionStatus === 'NOT_EVALUATED').length,
+    };
+
+    // Evaluate all 5 simultaneous hyperedges H1–H5 preserving multi-period/multi-territory cells (T18 — never collapse to mCells[0])
     const hyperedgeIdsToEval = Array.from(
       new Set<HyperedgeId>([
         ...(params.selection?.hyperedgeIds ?? []),
@@ -1360,11 +1662,6 @@ export class MetaMatrixOrchestrator {
           inputsByMatrix[mId] = {
             keys,
             cells: mCells,
-            period: mCells[0]?.scopeBinding?.period ?? mCells[0]?.syntheticSpecMeta?.reference_period ?? mCells[0]?.period,
-            territory:
-              mCells[0]?.scopeBinding?.territoryId ?? mCells[0]?.syntheticSpecMeta?.territory_id ?? mCells[0]?.territory,
-            unit: mCells[0]?.unit,
-            universe: mCells[0]?.scopeBinding?.grain ?? mCells[0]?.syntheticSpecMeta?.grain,
           };
         }
       }
@@ -1376,6 +1673,186 @@ export class MetaMatrixOrchestrator {
         verifyScopeReceipt: verifyCellScopeReceipt,
       });
     });
+
+    // Build per-target AnalyticalEnvelope[] preserving partial valid results alongside honest gaps (§10–§13)
+    const envelopes: AnalyticalEnvelope[] = [];
+    for (const ms of matrixSummaries) {
+      const matCells = allCells.filter((c) => c.matrix_id === ms.matrixId);
+      const obsNumeric = matCells.filter((c) => c.data_nature === 'REAL' && typeof c.value === 'number' && Number.isFinite(c.value));
+      const synNumeric = matCells.filter((c) => c.data_nature === 'SINTÉTICO' && typeof c.value === 'number' && Number.isFinite(c.value));
+      const matGaps = structuredGaps.filter((g) => g.matrixId === ms.matrixId);
+      const denominatorKnown = ms.requiredCount > 0;
+      const coveragePct = denominatorKnown
+        ? Number((((ms.observedCount + ms.syntheticCount) / ms.requiredCount) * 100).toFixed(2))
+        : null;
+
+      let outputKind: OutputKind;
+      let envelopeValue: number | string | null = null;
+      let envelopeUnit: string = matCells[0]?.unit ?? 'unidade';
+      let envelopeInterval: AnalyticalEnvelope['interval'] = null;
+      let envelopeSummary: string;
+      let envelopeEpistemic: EpistemicState;
+      let envelopeOpStatus: OperationalStatus;
+      let envelopeDataNature: DataNature | 'NONE';
+      let envelopeDerivedFromSim = false;
+
+      // Check if homogeneous additive observed values + missing keys warrant an honest lower-bound interval
+      const obsUnits = new Set(obsNumeric.map((c) => c.unit.trim()));
+      const allNonNegAdditive =
+        obsNumeric.length > 0 &&
+        obsUnits.size === 1 &&
+        obsNumeric.every((c) => typeof c.value === 'number' && c.value >= 0) &&
+        !/%|taxa|raz[aã]o|índice|indice|por\s*100/i.test(obsNumeric[0]?.unit ?? '');
+
+      if (ms.observedCount > 0 && ms.syntheticCount === 0 && ms.missingCount === 0) {
+        outputKind = 'EXACT_VALUE';
+        envelopeValue = obsNumeric.length === 1 ? (obsNumeric[0]!.value as number) : obsNumeric.length;
+        envelopeEpistemic = 'OBSERVADO';
+        envelopeOpStatus = 'PASS';
+        envelopeDataNature = 'REAL';
+        envelopeSummary = `${ms.matrixName}: ${ms.observedCount} indicador(es) oficial(is) observado(s) sem lacunas neste recorte.`;
+      } else if (ms.observedCount > 0 && ms.syntheticCount === 0 && ms.missingCount > 0) {
+        if (allNonNegAdditive) {
+          const partialItems = [
+            ...obsNumeric.map((c) => ({ id: c.cell_id, value: c.value as number, dataNature: c.data_nature })),
+            ...Array.from({ length: ms.missingCount }, (_, i) => ({ id: `MISSING-${i + 1}`, value: null })),
+          ];
+          const partialEnv = evaluatePartialSumEnvelope({
+            targetId: `MATRIX::${ms.matrixId}`,
+            label: ms.matrixName,
+            items: partialItems,
+            unit: obsNumeric[0]?.unit ?? 'unidade',
+            nonNegativeDomain: true,
+            expectedCount: ms.requiredCount > 0 ? ms.requiredCount : null,
+          });
+          outputKind = partialEnv.outputKind;
+          envelopeValue = partialEnv.observedSubtotal;
+          envelopeUnit = obsNumeric[0]?.unit ?? 'unidade';
+          envelopeInterval = partialEnv.interval;
+          envelopeEpistemic = 'CALCULADO';
+          envelopeOpStatus = 'PASS';
+          envelopeDataNature = 'REAL';
+          envelopeSummary = `${ms.matrixName}: ${ms.observedCount} indicador(es) oficial(is) observado(s) com limite inferior parcial de ${formatValHuman(partialEnv.observedSubtotal)}${envelopeUnit ? ` ${envelopeUnit}` : ''} e ${ms.missingCount} lacuna(s) explícita(s).`;
+        } else {
+          outputKind = 'PARTIAL_SUBSET_VALUE';
+          envelopeValue = obsNumeric.length === 1 ? (obsNumeric[0]!.value as number) : null;
+          envelopeEpistemic = 'OBSERVADO';
+          envelopeOpStatus = 'PASS';
+          envelopeDataNature = 'REAL';
+          envelopeSummary = `${ms.matrixName}: ${ms.observedCount} indicador(es) oficial(is) observado(s) e ${ms.missingCount} lacuna(s) preservada(s).`;
+        }
+      } else if (ms.observedCount > 0 && ms.syntheticCount > 0) {
+        outputKind = 'PARTIAL_SUBSET_VALUE';
+        envelopeValue = matCells.length;
+        envelopeEpistemic = 'ESTIMADO';
+        envelopeOpStatus = 'PASS';
+        envelopeDataNature = 'HÍBRIDO';
+        envelopeDerivedFromSim = true;
+        envelopeSummary = `${ms.matrixName}: composição híbrida com ${ms.observedCount} oficial(is), ${ms.syntheticCount} simulado(s) controlado(s) e ${ms.missingCount} lacuna(s).`;
+      } else if (ms.observedCount === 0 && ms.syntheticCount > 0) {
+        outputKind = 'PARTIAL_SUBSET_VALUE';
+        envelopeValue = synNumeric.length === 1 ? (synNumeric[0]!.value as number) : ms.syntheticCount;
+        envelopeEpistemic = 'ESTIMADO';
+        envelopeOpStatus = 'PASS';
+        envelopeDataNature = 'SINTÉTICO';
+        envelopeDerivedFromSim = true;
+        envelopeSummary = `${ms.matrixName}: ${ms.syntheticCount} estimativa(s) simulada(s) rotulada(s) para fins analíticos e ${ms.missingCount} lacuna(s).`;
+      } else {
+        outputKind = 'GAP_DECLARATION';
+        envelopeValue = null;
+        envelopeEpistemic = 'INSUFICIENTE';
+        envelopeOpStatus = 'INSUFFICIENT';
+        envelopeDataNature = 'NONE';
+        envelopeSummary = `${ms.matrixName}: sem registros oficiais ou estimativas admissíveis disponíveis neste recorte (${ms.missingCount} lacuna(s)).`;
+      }
+
+      envelopes.push({
+        targetId: `MATRIX::${ms.matrixId}`,
+        targetKind: 'MATRIX_METRIC',
+        matrixId: ms.matrixId,
+        label: ms.matrixName,
+        outputKind,
+        epistemicState: envelopeEpistemic,
+        operationalStatus: envelopeOpStatus,
+        dataNature: envelopeDataNature,
+        derivedFromSimulation: envelopeDerivedFromSim,
+        value: envelopeValue,
+        unit: envelopeUnit,
+        interval: envelopeInterval,
+        coverageDenominatorKnown: denominatorKnown,
+        coverageObserved: ms.observedCount,
+        coverageSimulated: ms.syntheticCount,
+        coverageMissing: ms.missingCount,
+        coveragePct,
+        assumptions: envelopeDerivedFromSim
+          ? ['Estimativas simuladas aplicadas somente às lacunas admissíveis sem substituir observações oficiais.']
+          : [],
+        domainConditions: allNonNegAdditive ? ['Domínio aditivo não negativo verificado.'] : [],
+        limitations:
+          ms.missingCount > 0
+            ? [`${ms.missingCount} lacuna(s) preservada(s) sem imputação silenciosa.`]
+            : [],
+        gaps: matGaps,
+        sourceCellIds: matCells.map((c) => c.cell_id),
+        provenanceSummary: envelopeSummary,
+      });
+    }
+
+    // Add envelopes for evaluated off-diagonal in-scope relations
+    for (const rel of relationships) {
+      const fromName = formatMatrixHumanName(rel.fromMatrix);
+      const toName = formatMatrixHumanName(rel.toMatrix);
+      const outputKind: OutputKind =
+        rel.status === 'COMPATIVEL'
+          ? 'EXACT_VALUE'
+          : rel.status === 'PARCIALMENTE_EXECUTADA'
+            ? 'PARTIAL_SUBSET_VALUE'
+            : rel.status === 'NAO_CONTRATADA'
+              ? 'BLOCKED'
+              : 'GAP_DECLARATION';
+      const relActive = outputKind === 'EXACT_VALUE' || outputKind === 'PARTIAL_SUBSET_VALUE';
+      envelopes.push({
+        targetId: `REL::${rel.fromMatrix}::${rel.toMatrix}`,
+        targetKind: 'DIRECTED_RELATION',
+        matrixId: rel.fromMatrix,
+        fromMatrix: rel.fromMatrix,
+        toMatrix: rel.toMatrix,
+        label: `${fromName} → ${toName}`,
+        outputKind,
+        epistemicState: relActive ? 'CALCULADO' : 'INSUFICIENTE',
+        operationalStatus: relActive ? 'PASS' : outputKind === 'BLOCKED' ? 'FAIL' : 'INSUFFICIENT',
+        dataNature,
+        derivedFromSimulation: dataNature === 'SINTÉTICO' || dataNature === 'HÍBRIDO',
+        value: outputKind === 'EXACT_VALUE' ? 1 : null,
+        unit: 'compat_r',
+        interval: null,
+        coverageDenominatorKnown: true,
+        coverageObserved: relActive ? 1 : 0,
+        coverageSimulated: 0,
+        coverageMissing: outputKind === 'GAP_DECLARATION' ? 1 : 0,
+        coveragePct: outputKind === 'EXACT_VALUE' ? 100 : outputKind === 'PARTIAL_SUBSET_VALUE' ? 50 : 0,
+        assumptions: [],
+        domainConditions: [],
+        limitations: rel.blockers,
+        gaps:
+          rel.blockers.length > 0
+            ? [
+                {
+                  gapCode: String(rel.reasonCode ?? rel.status),
+                  targetId: `REL::${rel.fromMatrix}::${rel.toMatrix}`,
+                  matrixId: rel.fromMatrix,
+                  reasonCode: rel.reasonCode ?? rel.status,
+                  reason: rel.reason,
+                  impact: 'Relação dirigida não concluída de forma plena neste recorte.',
+                  recommendedAction: 'Verificar cobertura e critérios de compatibilidade K01–K08 da relação.',
+                  recommendedDatasetIds: [],
+                },
+              ]
+            : [],
+        sourceCellIds: [],
+        provenanceSummary: rel.summary,
+      });
+    }
 
     const econReason = econ
       ? `RCEI = R$ ${econ.rcei?.toFixed(2) ?? 'N/A'}/QALY; BML = R$ ${econ.bml.toFixed(2)}.`
@@ -1414,53 +1891,88 @@ export class MetaMatrixOrchestrator {
     const territoryMetaLabel = params.territoryRef
       ? `${params.territoryRef.name} (${params.territoryRef.type})`
       : params.territory;
-    const covReal = params.coverageBreakdown?.cobertura_real_pct ?? isolationReport.realRatioPct;
-    const covSynth = params.coverageBreakdown?.cobertura_sintetica_pct ?? isolationReport.syntheticRatioPct;
+    const denominatorKnownGlobal =
+      resolvedCoverageBreakdown !== undefined
+        ? resolvedCoverageBreakdown.denominator_known ?? resolvedCoverageBreakdown.total_required_keys > 0
+        : allCells.length > 0;
+    const covReal = resolvedCoverageBreakdown?.cobertura_real_pct ?? isolationReport.realRatioPct;
+    const covSynth = resolvedCoverageBreakdown?.cobertura_sintetica_pct ?? isolationReport.syntheticRatioPct;
     const covGap =
-      params.coverageBreakdown?.lacunas_pct ??
+      resolvedCoverageBreakdown?.lacunas_pct ??
       (allCells.length === 0 ? 100 : Math.max(0, Number((100 - covReal - covSynth).toFixed(2))));
 
-    const formatValHuman = (v: number | string | null): string =>
-      typeof v === 'number' ? String(v).replace('.', ',') : String(v ?? 'sem dado');
+    // Build answer-first, non-truncated, natural-language deterministic summary (zero internal codes!)
+    const directAnswerParts: string[] = [];
+    if (realCellsList.length > 0 && synthCellsList.length === 0) {
+      directAnswerParts.push(
+        `Para "${params.question}" em ${territoryMetaLabel} (${params.period}), foram apurados ${realCellsList.length} indicador(es) observado(s) em fontes oficiais${dataGaps.length > 0 ? `, com ${dataGaps.length} lacuna(s) preservada(s) sem estimativa inventada` : ''}.`,
+      );
+    } else if (realCellsList.length > 0 && synthCellsList.length > 0) {
+      directAnswerParts.push(
+        `Para "${params.question}" em ${territoryMetaLabel} (${params.period}), foram apurados ${realCellsList.length} indicador(es) observado(s) em fontes oficiais e ${synthCellsList.length} estimativa(s) simulada(s) controlada(s) para complementar lacunas admissíveis${dataGaps.length > 0 ? `, restando ${dataGaps.length} lacuna(s) aberta(s)` : ''}.`,
+      );
+    } else if (synthCellsList.length > 0) {
+      directAnswerParts.push(
+        `Para "${params.question}" em ${territoryMetaLabel} (${params.period}), não houve registro oficial verificado disponível no recorte; a análise apresenta ${synthCellsList.length} estimativa(s) simulada(s) rotulada(s) exclusivamente para apoio analítico${dataGaps.length > 0 ? ` e ${dataGaps.length} lacuna(s) explícita(s)` : ''}.`,
+      );
+    } else {
+      directAnswerParts.push(
+        `Para "${params.question}" em ${territoryMetaLabel} (${params.period}), ainda não há dados oficiais verificados nem estimativas admissíveis disponíveis para as dimensões escolhidas (${dataGaps.length} lacuna(s) registrada(s)).`,
+      );
+    }
 
-    const observedFindingsLine =
-      realCellsList.length > 0
-        ? `Indicadores observados em fontes oficiais (${realCellsList.length}): ${realCellsList
-            .map((c) => `${c.variable_name} = ${formatValHuman(c.value)} ${c.unit}`)
-            .join('; ')}.`
-        : 'Nenhum indicador primário observado em fonte oficial foi obtido para as chaves deste recorte.';
+    const partialBoundsEnvs = envelopes.filter(
+      (e) => (e.outputKind === 'ONE_SIDED_BOUND' || e.outputKind === 'INTERVAL_BOUND') && e.interval,
+    );
+    if (partialBoundsEnvs.length > 0) {
+      directAnswerParts.push(
+        `Limites parciais calculados sem inventar valores ausentes: ${partialBoundsEnvs
+          .map(
+            (e) =>
+              `${e.label} >= ${formatValHuman(e.interval?.lower ?? null)}${e.unit ? ` ${e.unit}` : ''}`,
+          )
+          .join('; ')}.`,
+      );
+    }
 
-    const syntheticFindingsLine =
-      synthCellsList.length > 0
-        ? `Estimativas simuladas rotuladas e segregadas de dados observados (${synthCellsList.length}): ${synthCellsList
-            .map((c) => `${c.variable_name} = ${formatValHuman(c.value)} ${c.unit}`)
-            .join('; ')}.`
-        : isolationReport.syntheticFallbackBlocked
-          ? 'Estimativas simuladas bloqueadas pela política de uso exclusivo de dados reais (nenhuma simulação foi gerada para preencher lacunas).'
-          : 'Nenhuma estimativa simulada gerada neste recorte.';
+    const stripCodesProse = (text: string): string =>
+      text
+        .replace(/\s*\((?:MI\d{2}|MIS-\d{2}|SATYA[^)]*|ED\d{2})\)/gi, '')
+        .replace(/\b(?:MI\d{2}|MIS-\d{2}|SATYA\/ED\d{2}|SATYA|ED\d{2}|Q_REAL|Q_SYNTH|Q_BLOCK)\b/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/\s+([.,;:)])/g, '$1')
+        .trim();
 
-    const hasCompatibleRel = relationships.some((r) => r.status === 'COMPATIVEL');
-    const hasPendingRel = relationships.some((r) => r.status !== 'COMPATIVEL');
-    const relationshipsLine =
-      relationships.length > 0
-        ? hasCompatibleRel && !hasPendingRel
-          ? 'Todas as conexões avaliadas entre as dimensões em escopo são compatíveis no mesmo território e competência.'
-          : hasCompatibleRel && hasPendingRel
-            ? 'Conexões entre dimensões com dados preenchidos são compatíveis no mesmo território e competência; as demais conexões aguardam dados completos no recorte.'
-            : 'As conexões entre as dimensões em escopo aguardam preenchimento de dados em ambas as pontas para verificação.'
-        : 'Nenhuma relação adicional entre dimensões avaliada neste recorte.';
+    const dimensionFindingsParts = matrixSummaries.map((ms) => {
+      if (ms.headlineFindings.length > 0) {
+        return `${ms.matrixName}: ${ms.headlineFindings.map((hf) => stripCodesProse(hf)).join('; ')}${ms.missingCount > 0 ? ` (${ms.missingCount} lacuna(s) sem dado)` : ''}`;
+      }
+      return `${ms.matrixName}: sem dado disponível (${ms.missingCount} lacuna(s))`;
+    });
+
+    const relEvalParts: string[] = [
+      `${relationSummaryCounts.evaluatedInScope} relação(ões) avaliada(s) no recorte`,
+      `${relationSummaryCounts.compatible} compatível(is)`,
+    ];
+    if (relationSummaryCounts.partiallyExecuted > 0) {
+      relEvalParts.push(`${relationSummaryCounts.partiallyExecuted} executada(s) parcialmente`);
+    }
+    if (relationSummaryCounts.insufficientData > 0) {
+      relEvalParts.push(`${relationSummaryCounts.insufficientData} sem dados suficientes`);
+    }
+    if (relationSummaryCounts.uncontracted + relationSummaryCounts.candidateBlocked > 0) {
+      relEvalParts.push(
+        `${relationSummaryCounts.uncontracted + relationSummaryCounts.candidateBlocked} sem contrato direto`,
+      );
+    }
+    if (relationSummaryCounts.blockedCompatR > 0) {
+      relEvalParts.push(`${relationSummaryCounts.blockedCompatR} bloqueada(s) por incompatibilidade`);
+    }
+    const relationshipsLine = `${relEvalParts.join(', ')} (${relationSummaryCounts.notEvaluated} posições fora do recorte não avaliadas).`;
 
     const comparisonsLine = oecdResult
       ? `Indicador composto calculado para ${oecdResult.scores.length} unidade(s) comparativa(s).`
-      : 'Análise realizada para um único recorte territorial e período, sem fabricação de unidades comparativas ou séries artificiais.';
-
-    const gapsLine =
-      dataGaps.length > 0
-        ? `${dataGaps.length} indicador(es) planejado(s) permaneceram como lacuna explícita sem preenchimento (${covGap}% das chaves requeridas): ${dataGaps
-            .slice(0, 5)
-            .map((g) => `${g.variableName}`)
-            .join(', ')}.`
-        : `Coleta concluída com ${covReal}% de cobertura real oficial, ${covSynth}% de cobertura simulada controlada e ${covGap}% de lacunas.`;
+      : 'Análise realizada para o recorte territorial e período solicitados, sem fabricação de unidades comparativas ou séries artificiais.';
 
     const scenariosLine =
       scenarios.length > 0
@@ -1472,18 +1984,28 @@ export class MetaMatrixOrchestrator {
           })()
         : '';
 
+    const coverageText = denominatorKnownGlobal
+      ? `${covReal}% cobertura real oficial, ${covSynth}% cobertura simulada controlada e ${covGap}% lacunas não preenchidas`
+      : 'cobertura percentual indeterminada por ausência de chaves requeridas computáveis';
+
+    const gapsLine =
+      dataGaps.length > 0
+        ? `${dataGaps.length} indicador(es) permaneceram como lacuna explícita (${coverageText}): ${dataGaps
+            .map((g) => `${stripCodesProse(g.variableName)} (${formatMatrixHumanName(g.matrixId)})`)
+            .join('; ')}.`
+        : `Composição do recorte: ${coverageText}.`;
+
     const summaryLines: string[] = [
-      `1. Recorte analisado: ${territoryMetaLabel} no período ${params.period}, com base em ${originDescriptionByNature[dataNature]} (${covReal}% cobertura real oficial, ${covSynth}% cobertura simulada controlada e ${covGap}% lacunas não preenchidas).`,
-      `2. Achados factuais por dimensão: ${observedFindingsLine} ${syntheticFindingsLine}`,
-      `3. Relações verificadas entre dimensões: ${relationshipsLine}`,
-      `4. Comparações temporais e territoriais: ${comparisonsLine}${scenariosLine}`,
-      `5. Lacunas e bloqueios epistêmicos: ${gapsLine}`,
-      '6. Implicações para decisão e revisão humana: resultado exclusivo para apoio técnico e analítico, com liberação externa automática bloqueada; exige revisão humana qualificada e validação nas fontes primárias oficiais antes de qualquer deliberação institucional, clínica ou orçamentária.',
+      `1. Resposta à pergunta: ${directAnswerParts.join(' ')} Origem predominante: ${originDescriptionByNature[dataNature]}.`,
+      `2. Achados por dimensão: ${dimensionFindingsParts.join(' | ')}.`,
+      `3. Relações avaliadas no recorte: ${relationshipsLine}`,
+      `4. Comparações e cenários: ${comparisonsLine}${scenariosLine}`,
+      `5. Lacunas e ações corretivas: ${gapsLine}`,
+      `6. Limites e revisão humana: Resultado exclusivo para apoio técnico e analítico, com liberação externa automática bloqueada; exige revisão humana qualificada e validação nas fontes primárias oficiais antes de qualquer deliberação institucional, clínica ou orçamentária.`,
       MANDATORY_SUS_DISCLAIMER,
     ];
     const deterministicSummary = summaryLines.join('\n');
 
-    // Add relationship counts to ground truth via formulas/counts or extractGroundTruthSnapshot
     const groundTruth = extractGroundTruthSnapshot({
       taskId,
       territory: params.territory,
@@ -1496,25 +2018,32 @@ export class MetaMatrixOrchestrator {
       oecdResult,
       isolationReport,
       executionPlan,
-      coverageBreakdown: params.coverageBreakdown,
+      coverageBreakdown: resolvedCoverageBreakdown ?? params.coverageBreakdown,
       formulas,
       targetMatrices,
       evidencesCount: evidences.length,
       claimsCount: claims.length,
+      envelopes,
+      relationSummaryCounts,
+      matrixSummaries,
+      dataGaps,
+      dataGapsCount: dataGaps.length,
     });
 
-    const compactFacts =
+    const fullFactsForPrompt =
       allCells.length > 0
         ? allCells
-            .slice(0, 4)
-            .map((c) => `${c.variable_name}: ${c.value ?? 'sem dado'}${c.unit ? ` ${c.unit}` : ''}`)
+            .map(
+              (c) =>
+                `${formatMatrixHumanName(c.matrix_id)} — ${c.variable_name}: ${formatValHuman(c.value)}${c.unit ? ` ${c.unit}` : ''} (${c.data_nature === 'REAL' ? 'observado oficial' : 'simulado controlado'})`,
+            )
             .join('; ')
-        : 'nenhum indicador numérico calculado para este recorte';
+        : 'nenhum indicador numérico materializado para este recorte';
 
     const aiSynthesis = await tokenBudgetManager.generateGovernedSynthesis({
       taskId,
       operation: `TASK_SYNTHESIS_${route.id}`,
-      prompt: `Resuma em português claro (até 5 frases), sem códigos internos, a análise "${params.question}" em ${params.territory} (${params.period}). Origem: ${originDescriptionByNature[dataNature]}. Indicadores apurados: ${compactFacts}. Use só esses dados, recomende revisão humana e inclua o aviso DADOS NÃO OFICIAIS DO SUS.`,
+      prompt: `Responda diretamente em português claro, começando pela resposta à pergunta "${params.question}" em ${territoryMetaLabel} (${params.period}), sem códigos internos. Origem: ${originDescriptionByNature[dataNature]}. Todos os achados apurados: ${fullFactsForPrompt}. Relações no recorte: ${relationshipsLine} Lacunas: ${dataGaps.length}. Use exclusivamente esses dados sem inventar números, recomende revisão humana e inclua o aviso DADOS NÃO OFICIAIS DO SUS.`,
       model: params.model,
       highThinking: params.highThinking,
       forceDemoMode: params.forceDemoMode,
@@ -1544,13 +2073,15 @@ export class MetaMatrixOrchestrator {
       },
     });
 
-    const taskEpistemicState: EpistemicState =
-      !hasExecutableData && params.mode === 'REAL'
-        ? 'INSUFICIENTE'
-        : dataNature === 'REAL'
-          ? 'CALCULADO'
-          : 'ESTIMADO';
+    const taskEpistemicState: EpistemicState = !hasExecutableData
+      ? 'INSUFICIENTE'
+      : dataNature === 'REAL'
+        ? 'CALCULADO'
+        : 'ESTIMADO';
 
+    const anyExternalHttpQueried = accessRecords.some(
+      (a) => a.httpStatus !== null || (a.method === 'HTTP_GET' && a.accessLevel !== 'INDIRECT'),
+    );
     const taskProvenance =
       allCells.length > 0
         ? provenancePropagator.deriveProvenance({
@@ -1565,24 +2096,33 @@ export class MetaMatrixOrchestrator {
             origin: dataNature,
             originLabel: getOriginDisplayLabel(dataNature),
             whyNotReal:
-              'Modo REAL estrito sem microdados primários acessados; nenhum dado sintético foi gerado (fail-closed NC05).',
-            realSourceAttempted: accessRecords[0]?.sourceName ?? 'Execução Local sem Consulta Externa Automática',
-            realAccessStatus: accessRecords[0]?.accessLevel ?? 'ACCESS_FAILED',
-            realAccessTimestamp: createdAt,
+              params.mode === 'REAL'
+                ? 'Modo REAL estrito sem microdados primários acessados; nenhum dado sintético foi gerado (fail-closed NC05).'
+                : 'Nenhum registro oficial verificado disponível para este recorte e dimensões selecionadas sem síntese admissível.',
+            realSourceAttempted: anyExternalHttpQueried
+              ? (accessRecords[0]?.sourceName ?? 'Consulta externa oficial')
+              : 'Execução Local sem Consulta Externa Automática',
+            realAccessStatus: anyExternalHttpQueried
+              ? (accessRecords[0]?.accessLevel ?? 'ACCESS_FAILED')
+              : 'INDIRECT',
+            realAccessTimestamp: anyExternalHttpQueried ? createdAt : 'NÃO_CONSULTADO',
             generationOrImputationMethod: 'Bloqueio fail-closed sem geração sintética',
             methodReference: 'SATYA 2.0 / MISUS-DATA NC05',
             parametersAndSeed: 'N/A (nenhum PRNG executado)',
             modelAssumptions: 'Isolamento estrito entre dados reais e sintéticos.',
             missingnessMechanism: 'UNASSESSED' as const,
-            uncertaintyAndInterval: 'Indisponível (acesso real ausente)',
+            uncertaintyAndInterval: 'Indisponível (sem dados admissíveis)',
             imputationRatioPct: 0,
             syntheticRatioPct: 0,
-            sensitivitySummary: 'Não executada por ausência de dados reais primários.',
+            sensitivitySummary: 'Não executada por ausência de dados admissíveis.',
             epistemicState: taskEpistemicState,
             operationalStatus: satyaReport.overallStatus,
-            versionAndTimestamp: `REAL-BLOCKED-1.0 @ ${createdAt}`,
-            lineagePath: ['REAL_STRICT_ATTEMPT', 'FAIL_CLOSED_NO_FALLBACK'],
-            allowedUses: ['Diagnóstico de lacuna de acesso a fontes reais'],
+            versionAndTimestamp: `EMPTY-INSUFFICIENT-1.0 @ ${createdAt}`,
+            lineagePath:
+              params.mode === 'REAL'
+                ? ['REAL_STRICT_ATTEMPT', 'FAIL_CLOSED_NO_FALLBACK']
+                : ['HYBRID_AUTO_REAL_FIRST', 'NO_ADMISSIBLE_CELLS'],
+            allowedUses: ['Diagnóstico transparente de lacuna de cobertura'],
             prohibitedUses: ['Decisão clínica, orçamentária ou institucional'],
             susDisclaimer: MANDATORY_SUS_DISCLAIMER,
           };
@@ -1638,6 +2178,9 @@ export class MetaMatrixOrchestrator {
       relationships,
       comparisons,
       dataGaps,
+      envelopes,
+      structuredGaps,
+      relationSummaryCounts,
       selection: params.selection,
       planPreview: params.planPreview,
       partitions: params.partitions,
@@ -1828,9 +2371,10 @@ export class MetaMatrixOrchestrator {
     task.status = task.satyaReport.overallStatus;
     task.satyaOperationalStatus = 'PROCESSAMENTO_INCOMPLETO';
 
-    // Re-evaluate directed relations & cell reports so F23 revocation is immediately reflected (WV27)
+    // Re-evaluate in-scope directed relations & cell reports so F23 revocation is immediately reflected (WV27)
     if (Array.isArray(task.directedRelations)) {
       task.directedRelations = task.directedRelations.map((rel) => {
+        if (rel.executionStatus === 'NOT_EVALUATED') return rel;
         const fromCells = task.cells.filter((c) => c.matrix_id === rel.from);
         const toCells = task.cells.filter((c) => c.matrix_id === rel.to);
         const crossing = executeDirectedCrossing({
@@ -1846,10 +2390,15 @@ export class MetaMatrixOrchestrator {
         });
         const executionStatus: DirectedRelationExecutionRecord['executionStatus'] = !rel.executableInCatalog
           ? rel.executionStatus
-          : fromCells.length === 0 || toCells.length === 0
-            ? 'INSUFFICIENT_DATA'
-            : crossing.compatR.compatValue === 1
-              ? 'COMPATIBLE'
+          : crossing.compatR.compatValue === 1
+            ? crossing.partialExecution
+              ? 'PARTIALLY_EXECUTED'
+              : 'COMPATIBLE'
+            : crossing.reasonCode === 'PROVENANCE_GAP' ||
+                crossing.reasonCode === 'K02_MISSING_LEFT_DATA' ||
+                crossing.reasonCode === 'K02_MISSING_RIGHT_DATA' ||
+                crossing.reasonCode === 'K02_MISSING_BOTH_DATA'
+              ? 'INSUFFICIENT_DATA'
               : 'BLOCKED_COMPAT_R';
         return {
           ...rel,
@@ -1857,6 +2406,7 @@ export class MetaMatrixOrchestrator {
           compatR: crossing.compatR,
           joinAnalysis: crossing.joinAnalysis,
           blockers: crossing.blockers,
+          reasonCode: crossing.reasonCode ?? undefined,
         };
       });
     }
@@ -2086,7 +2636,14 @@ export class MetaMatrixOrchestrator {
         : []),
       ...(task.coverageBreakdown
         ? [
-            `- **Cobertura por Chave Lógica:** ${task.coverageBreakdown.real_keys_count} de ${task.coverageBreakdown.total_required_keys} itens com informações oficiais (${task.coverageBreakdown.cobertura_real_pct}%), ${task.coverageBreakdown.synthetic_keys_count} com informações simuladas (${task.coverageBreakdown.cobertura_sintetica_pct}%) e ${task.coverageBreakdown.blocked_keys_count} lacunas sem preenchimento (${task.coverageBreakdown.lacunas_pct}%).`,
+            task.coverageBreakdown.denominator_known === false || task.coverageBreakdown.total_required_keys === 0
+              ? `- **Cobertura por Chave Lógica:** Indeterminada (0 chaves requeridas computáveis).`
+              : `- **Cobertura por Chave Lógica:** ${task.coverageBreakdown.real_keys_count} de ${task.coverageBreakdown.total_required_keys} itens com informações oficiais (${task.coverageBreakdown.cobertura_real_pct}%), ${task.coverageBreakdown.synthetic_keys_count} com informações simuladas (${task.coverageBreakdown.cobertura_sintetica_pct}%) e ${task.coverageBreakdown.blocked_keys_count} lacunas sem preenchimento (${task.coverageBreakdown.lacunas_pct}%).`,
+          ]
+        : []),
+      ...(task.relationSummaryCounts
+        ? [
+            `- **Relações avaliadas no recorte:** ${task.relationSummaryCounts.evaluatedInScope} avaliada(s) (${task.relationSummaryCounts.compatible} compatível(is), ${task.relationSummaryCounts.partiallyExecuted} parcialmente executada(s), ${task.relationSummaryCounts.insufficientData} sem dados suficientes, ${task.relationSummaryCounts.uncontracted + task.relationSummaryCounts.candidateBlocked} sem contrato direto, ${task.relationSummaryCounts.blockedCompatR} bloqueada(s)); ${task.relationSummaryCounts.notEvaluated} posições fora do recorte não avaliadas.`,
           ]
         : []),
       '',
@@ -2257,7 +2814,7 @@ export class MetaMatrixOrchestrator {
             (r) => `${r.from}→${r.to} (${r.contractId ?? r.gridStatus}: ${r.executionStatus})`,
           ),
           compatR: diagRelation?.compatR ?? null,
-          joinCardinality: diagRelation?.joinAnalysis.cardinality ?? '1:1',
+          joinCardinality: diagRelation?.joinAnalysis?.cardinality ?? 'N/A',
           hyperedges: partHyperedges,
         },
         qualityAndBlocks: {
@@ -2302,17 +2859,7 @@ export class MetaMatrixOrchestrator {
     const coverageEntries = task.coverageBreakdown?.entries ?? [];
     for (const entry of coverageEntries) {
       if (entry.bucket !== 'Q_BLOCK') continue;
-      const spec = (task.requiredCellSpecs ?? []).find(
-        (s) =>
-          s.matrix_id === entry.matrix_id &&
-          s.variable_id === entry.variable_id &&
-          (`${s.matrix_id}::${s.variable_id}::${s.territory_id}::${s.reference_period}::${s.stratum_id}` ===
-            entry.spec_key ||
-            `${s.matrix_id}:${s.variable_id}` === entry.spec_key),
-      ) ??
-        (task.requiredCellSpecs ?? []).find(
-          (s) => s.matrix_id === entry.matrix_id && s.variable_id === entry.variable_id,
-        );
+      const spec = matchRequiredSpecForEntry(task.requiredCellSpecs, entry);
       const mId = entry.matrix_id as MatrixId;
       const matMeta = MATRICES_MI.find((m) => m.id === mId);
       const dsList = spec?.dataset_priority ?? [];
@@ -2324,7 +2871,7 @@ export class MetaMatrixOrchestrator {
         originLabel: task.provenance.originLabel,
         whyNotReal: entry.reason || 'Sem registro primário oficial verificado para a chave lógica solicitada.',
         realSourceAttempted: dsList.length > 0 ? dsList.join(', ') : task.provenance.realSourceAttempted,
-        realAccessStatus: 'ACCESS_FAILED',
+        realAccessStatus: entry.acquisition_outcome === 'ACCESS_FAILED' ? 'ACCESS_FAILED' : 'INDIRECT',
         generationOrImputationMethod: 'Bloqueio fail-closed (NC05) — nenhum valor fabricado',
         epistemicState: 'INSUFICIENTE',
         operationalStatus: 'INSUFFICIENT',
@@ -2350,7 +2897,7 @@ export class MetaMatrixOrchestrator {
         },
         valueAndSemantics: {
           rawValue: null,
-          formattedValue: 'Sem dado disponível (lacuna Q_BLOCK)',
+          formattedValue: 'Sem dado disponível',
           unit: spec?.unit_id ?? '',
           scale: 'indefinida (lacuna)',
           polarity: 0,
@@ -2358,7 +2905,7 @@ export class MetaMatrixOrchestrator {
           observationMask: 0,
           valueDefinedMask: 0,
           admissibilityMask: 0,
-          semanticInterpretation: `Indicador requerido '${spec?.variable_name ?? entry.variable_id}' (${mId}) permaneceu sem preenchimento oficial verificado; a lacuna é preservada explicitamente como null/⊥ sem coerção para zero.`,
+          semanticInterpretation: `Indicador requerido '${spec?.variable_name ?? entry.variable_id}' (${matMeta?.name ?? mId}) permaneceu sem preenchimento oficial verificado; a lacuna é preservada explicitamente como ausente sem coerção para zero.`,
         },
         originAndProvenance: {
           dataNature: task.dataNature,
@@ -2372,19 +2919,19 @@ export class MetaMatrixOrchestrator {
           accessId: task.accessRecords[0]?.accessId ?? null,
           sourceUrl: null,
           sha256: null,
-          retrievedAt: task.createdAt,
+          retrievedAt: entry.acquisition_outcome === 'NOT_QUERIED' ? 'NÃO_CONSULTADO' : task.createdAt,
           scopeReceiptSha256: null,
           lineageIds: [],
         },
         formulaAndCalculation: {
           operationId: 'RAW_VALUE',
-          operationLabel: 'Especificação requerida bloqueada (Q_BLOCK)',
+          operationLabel: 'Indicador requerido sem registro oficial verificado',
           methodId: spec?.formula_consumers?.[0] ?? null,
           symbolicFormula: 'x_{i,t,s} = ⊥ (lacuna preservada)',
           plainLanguageExplanation:
             'Nenhum valor numérico foi calculado ou inventado porque a fonte primária exigida para esta chave não estava sincronizada ou não possui cobertura para o território e período solicitados.',
           inputs: [],
-          stepByStepSubstitution: `Chave ${entry.spec_key} → Q_BLOCK (${entry.reason})`,
+          stepByStepSubstitution: `Chave ${entry.spec_key} → sem dado verificado (${entry.reason})`,
           resultFormatted: '⊥ (Sem dado)',
         },
         metamatrixAndCrossings: {
@@ -2416,7 +2963,7 @@ export class MetaMatrixOrchestrator {
         governanceAndDisclaimers: {
           releaseGlobal: false,
           humanReviewRequired: true,
-          allowedUses: ['Diagnóstico transparente de lacuna de cobertura (Q_BLOCK)'],
+          allowedUses: ['Diagnóstico transparente de lacuna de cobertura'],
           prohibitedUses: ['Substituição por zero', 'Decisão clínica, orçamentária ou institucional'],
           susDisclaimer: MANDATORY_SUS_DISCLAIMER,
         },
@@ -2515,7 +3062,7 @@ export class MetaMatrixOrchestrator {
           matrixPositionInK: `Célula K[${rel.from}, ${rel.to}] (${rel.gridStatus})`,
           relatedContracts: rel.contractId ? [rel.contractId] : [],
           compatR: rel.compatR,
-          joinCardinality: rel.joinAnalysis?.cardinality ?? 'EMPTY',
+          joinCardinality: rel.joinAnalysis?.cardinality ?? 'N/A',
           hyperedges: partHyperedges,
         },
         qualityAndBlocks: {
@@ -3031,7 +3578,7 @@ export class MetaMatrixOrchestrator {
         matrixName: matMeta?.name ?? mId,
         viewKind: matCells.length === 0 ? 'BLOCKED_OR_EMPTY' : 'CANONICAL_CONTRACT',
         title: `${mId} — ${matMeta?.name ?? mId}`,
-        subtitle: `Grão contratual: [${contract.rowGrainKeys.join(', ')}] · ${matCells.length} célula(s) materializada(s), ${matBlockedEntries.length} lacuna(s) Q_BLOCK`,
+        subtitle: `Grão contratual: [${contract.rowGrainKeys.join(', ')}] · ${matCells.length} célula(s) materializada(s), ${matBlockedEntries.length} lacuna(s) preservada(s)`,
         rowGrainKeys: contract.rowGrainKeys,
         columns,
         rows,
@@ -3648,7 +4195,7 @@ export class MetaMatrixOrchestrator {
             matrixPositionInK: `Célula K[${fromM}, ${toM}] (${resolved.gridCell.status})`,
             relatedContracts: resolved.gridCell.contractId ? [resolved.gridCell.contractId] : [],
             compatR: crossing.compatR,
-            joinCardinality: crossing.joinAnalysis.cardinality,
+            joinCardinality: crossing.joinAnalysis?.cardinality ?? 'N/A',
             hyperedges: crossing.hyperedges.map((h) => h.id as HyperedgeId),
           },
           qualityAndBlocks: {

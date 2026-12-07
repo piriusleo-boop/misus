@@ -1981,18 +1981,61 @@ export type CompatFactorId =
   | 'K07_UNIVERSE_GRANULARITY'
   | 'K08_EPISTEMIC_ADMISSIBILITY';
 
+export type FactorEvaluationState = 'TRUE' | 'FALSE' | 'UNKNOWN' | 'NA_VERIFIED' | 'NOT_EVALUATED';
+
+export type CompatReasonCode =
+  | 'OK'
+  | 'NA_OPERATOR_NON_RELATIONAL'
+  | 'NA_K01_NOT_CONTRACTED'
+  | 'NOT_EVALUATED_OUT_OF_SCOPE'
+  | 'OPERATOR_ISOLATED_ERROR'
+  | 'K01_NOT_CONTRACTED'
+  | 'K01_CANDIDATE_NOT_ACTIVE'
+  | 'K02_MISSING_LEFT_DATA'
+  | 'K02_MISSING_RIGHT_DATA'
+  | 'K02_MISSING_BOTH_DATA'
+  | 'K02_NO_SHARED_KEYS'
+  | 'K03_CARDINALITY_NN_WITHOUT_BRIDGE'
+  | 'K03_BRIDGE_WEIGHTS_INVALID'
+  | 'K03_DUPLICATE_KEY_CONFLICT'
+  | 'K04_PERIOD_MISMATCH'
+  | 'K05_TERRITORY_MISMATCH'
+  | 'K06_UNIT_INCOMPATIBLE'
+  | 'K06_UNIT_MISSING'
+  | 'K07_UNIVERSE_OR_GRAIN_MISMATCH'
+  | 'K08_SCOPE_UNVERIFIED'
+  | 'K08_SYNTHETIC_UNVERIFIED'
+  | 'K08_REVOKED_OR_INVALID_CELL'
+  | 'K08_EPISTEMIC_INADMISSIBLE'
+  | 'SEMANTIC_CONTRACT_INCOMPLETE'
+  | 'PROVENANCE_GAP';
+
 export interface CompatFactorResult {
   factorId: CompatFactorId;
   name: string;
   pass: 0 | 1;
   applicable: boolean;
   witness: string;
+  evaluationState?: FactorEvaluationState;
+  applicabilityReason?: string | null;
+  reasonCode?: CompatReasonCode;
 }
 
 export interface BridgeWeightEntry {
   fromKey: string;
   toKey: string;
   weight: number;
+}
+
+export interface PartitionJoinReconciliation {
+  totalPairsJ: number;
+  validPairsJValid: number;
+  rejectedPairsJRejected: number;
+  unknownPairsJUnknown: number;
+  cardinalityBlockedPairsJCard: number;
+  validPartitions: string[];
+  quarantinedPartitions: Array<{ partitionKey: string; reason: string; reasonCode: CompatReasonCode }>;
+  reconciled: boolean;
 }
 
 export interface CompatREvaluationResult {
@@ -2004,6 +2047,18 @@ export interface CompatREvaluationResult {
   compatibleJoinPairsJr: number;
   bridgeTableValidated: boolean;
   blockers: string[];
+  reasonCode?: CompatReasonCode;
+  partitionReconciliation?: PartitionJoinReconciliation;
+}
+
+export interface MetamatrixJoinAnalysis {
+  cardinality: '1:1' | '1:N' | 'N:1' | 'N:N' | 'EMPTY';
+  manyToManyDetected: boolean;
+  outputRowCount: number;
+  unmatchedLeft: number;
+  unmatchedRight: number;
+  status: 'PASS' | 'FAIL';
+  warning: string;
 }
 
 export interface MetamatrixCrossingResult {
@@ -2023,15 +2078,20 @@ export interface MetamatrixCrossingResult {
   compatResult: string;
   status: OperationalStatus;
   blockers: string[];
-  joinAnalysis: {
-    cardinality: '1:1' | '1:N' | 'N:1' | 'N:N' | 'EMPTY';
-    manyToManyDetected: boolean;
-    outputRowCount: number;
-    unmatchedLeft: number;
-    unmatchedRight: number;
-    status: 'PASS' | 'FAIL';
-    warning: string;
-  };
+  joinAnalysis: MetamatrixJoinAnalysis | null;
+  operatorDispatched?:
+    | 'RELATIONAL_JOIN'
+    | 'SEMANTIC_DICTIONARY'
+    | 'PROVENANCE_GOVERNANCE'
+    | 'DOCUMENTARY_NORMATIVE'
+    | 'EVIDENTIAL_GRADE'
+    | 'ARITHMETIC_COMPOSE'
+    | 'CONSERVATION_CHECK'
+    | 'BOOLEAN_COMPOSE'
+    | 'SELF_TRANSFORM'
+    | 'UNCONTRACTED_STOP';
+  partialExecution?: boolean;
+  reasonCode?: CompatReasonCode;
 }
 
 export interface HyperedgeMatrixInput {
@@ -2483,6 +2543,10 @@ export interface AnalysisTaskRecord {
   directedRelations?: DirectedRelationExecutionRecord[];
   hyperedgeEvaluations?: HyperedgeEvaluationResult[];
   cellReportsByKey?: Record<string, CellAnalysisReportRecord>;
+  /** Continuidade Analítica & Envelopes Estruturados (Seção 06 / 11 / 14) */
+  envelopes?: AnalyticalEnvelope[];
+  structuredGaps?: StructuredAnalyticalGap[];
+  relationSummaryCounts?: RelationSummaryCounts;
 }
 
 export type TestSuiteGroup =
@@ -3095,6 +3159,94 @@ export interface RequiredCellSpec {
 
 export type CellResolutionBucket = 'Q_REAL' | 'Q_SYNTH' | 'Q_BLOCK';
 
+export type DataAcquisitionOutcome =
+  | 'VERIFIED_REAL'
+  | 'FRESH_CACHE_REAL'
+  | 'NOT_QUERIED'
+  | 'LOCAL_NO_MATCH'
+  | 'QUERIED_ZERO_MATCHES'
+  | 'PARTIAL'
+  | 'ACCESS_FAILED'
+  | 'REJECTED_SCOPE_MISMATCH'
+  | 'CONFLICT'
+  | 'CATALOG_PORTAL_ONLY'
+  | 'RESTRICTED_NOT_PACTUATED';
+
+export type OutputKind =
+  | 'EXACT_VALUE'
+  | 'PARTIAL_SUBSET_VALUE'
+  | 'INTERVAL_BOUND'
+  | 'ONE_SIDED_BOUND'
+  | 'QUALITATIVE_RESULT'
+  | 'GAP_DECLARATION'
+  | 'NOT_EVALUATED'
+  | 'BLOCKED';
+
+export interface AnalyticalInterval {
+  lower: number | null;
+  upper: number | null;
+  lowerClosed: boolean;
+  upperClosed: boolean;
+  unit: string;
+  basis: string;
+}
+
+export interface StructuredAnalyticalGap {
+  gapCode: string;
+  targetId: string;
+  matrixId?: MatrixId | null;
+  variableId?: string | null;
+  specKey?: string | null;
+  acquisitionOutcome?: DataAcquisitionOutcome;
+  reasonCode?: CompatReasonCode | string;
+  reason: string;
+  impact: string;
+  recommendedAction: string;
+  recommendedDatasetIds: string[];
+}
+
+export interface AnalyticalEnvelope {
+  targetId: string;
+  targetKind: 'MATRIX_METRIC' | 'DIRECTED_RELATION' | 'HYPEREDGE' | 'COMPARISON' | 'SCENARIO' | 'COMPOSITE';
+  matrixId?: MatrixId | null;
+  fromMatrix?: MatrixId | null;
+  toMatrix?: MatrixId | null;
+  label: string;
+  outputKind: OutputKind;
+  value: number | string | null;
+  unit: string;
+  interval: AnalyticalInterval | null;
+  epistemicState: EpistemicState;
+  operationalStatus: OperationalStatus;
+  dataNature: DataNature | 'NONE';
+  derivedFromSimulation: boolean;
+  coverageObserved: number;
+  coverageSimulated: number;
+  coverageMissing: number;
+  coverageDenominatorKnown: boolean;
+  coveragePct: number | null;
+  assumptions: string[];
+  domainConditions: string[];
+  limitations: string[];
+  gaps: StructuredAnalyticalGap[];
+  sourceCellIds: string[];
+  provenanceSummary: string;
+  formulaUsed?: string | null;
+  errorCode?: string | null;
+}
+
+export interface RelationSummaryCounts {
+  evaluatedInScope: number;
+  executed: number;
+  compatible: number;
+  partiallyExecuted: number;
+  blockedCompatR: number;
+  insufficientData: number;
+  uncontracted: number;
+  candidateBlocked: number;
+  notEvaluated: number;
+}
+
 export interface KeyResolutionEntry {
   spec_key: string;
   matrix_id: MatrixId;
@@ -3104,6 +3256,9 @@ export interface KeyResolutionEntry {
   dataset_id: string | null;
   reason: string;
   superseded_prior_synthetic_id?: string | null;
+  acquisition_outcome?: DataAcquisitionOutcome;
+  external_attempted?: boolean;
+  external_attempt_timestamp?: string | null;
 }
 
 export interface CoverageBreakdown {
@@ -3115,6 +3270,12 @@ export interface CoverageBreakdown {
   cobertura_sintetica_pct: number;
   lacunas_pct: number;
   effective_data_nature: DataNature;
+  denominator_known?: boolean;
+  has_admissible_data?: boolean;
+  effective_origin_status?: DataNature | 'SEM_BASE_ADMISSIVEL';
+  cobertura_real_pct_nullable?: number | null;
+  cobertura_sintetica_pct_nullable?: number | null;
+  lacunas_pct_nullable?: number | null;
   by_matrix: Array<{
     matrix_id: MatrixId;
     total: number;
@@ -3297,15 +3458,28 @@ export interface TaskMatrixSummary {
   keyFindings: string[];
   interpretationRule: string;
   blockReasons: string[];
+  envelope?: AnalyticalEnvelope;
 }
 
 export interface TaskRelationshipSummary {
   fromMatrix: MatrixId;
   toMatrix: MatrixId;
-  status: 'COMPATIVEL' | 'BLOQUEADA' | 'SEM_DADOS' | 'VERIFIED' | 'INCOMPATIBLE' | 'PENDING_DATA';
+  status:
+    | 'COMPATIVEL'
+    | 'PARCIALMENTE_EXECUTADA'
+    | 'BLOQUEADA'
+    | 'SEM_DADOS'
+    | 'NAO_CONTRATADA'
+    | 'NAO_AVALIADA'
+    | 'VERIFIED'
+    | 'INCOMPATIBLE'
+    | 'PENDING_DATA';
   summary: string;
   reason: string;
   blockers: string[];
+  reasonCode?: CompatReasonCode;
+  operatorType?: MetamatrixGridCell['operatorType'];
+  operatorDispatched?: MetamatrixCrossingResult['operatorDispatched'];
 }
 
 export interface TaskComparisonSummary {
@@ -3718,15 +3892,19 @@ export interface DirectedRelationExecutionRecord {
   nonSymmetricConfirmed: boolean;
   executionStatus:
     | 'COMPATIBLE'
+    | 'PARTIALLY_EXECUTED'
     | 'BLOCKED_COMPAT_R'
     | 'BLOCKED_CANDIDATE'
     | 'FORBIDDEN_UNCONTRACTED'
-    | 'INSUFFICIENT_DATA';
+    | 'INSUFFICIENT_DATA'
+    | 'NOT_EVALUATED';
   compatR: CompatREvaluationResult | null;
-  joinAnalysis: MetamatrixCrossingResult['joinAnalysis'];
+  joinAnalysis: MetamatrixJoinAnalysis | null;
   summary: string;
   blockers: string[];
   reportKey: string;
+  reasonCode?: CompatReasonCode;
+  envelope?: AnalyticalEnvelope;
 }
 
 export interface CellReportRef {

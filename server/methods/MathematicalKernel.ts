@@ -13,7 +13,15 @@
  *  - Economic SUS (F13): strict finiteness/horizon/cash validation, dominance quadrant BEFORE RCEI, ΔE=0 block
  *  - Hardened F04, F09, F11, F14, F15, F18, F19, F20, F21 operators + complete F01–F23 catalog
  */
-import type { FormulaExplanation, TernaryValue } from '../../shared/contracts/misus.ts';
+import type {
+  AnalyticalEnvelope,
+  AnalyticalInterval,
+  DataNature,
+  FormulaExplanation,
+  OutputKind,
+  StructuredAnalyticalGap,
+  TernaryValue,
+} from '../../shared/contracts/misus.ts';
 
 function assertFiniteNumber(value: unknown, label: string): asserts value is number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -1476,3 +1484,1111 @@ export const F01_F23_MATHEMATICAL_CATALOG: MathFamilyCatalogEntry[] = [
   { id: 'F22', name: 'Álgebra de autorização', implementedBy: 'SATYAKernel.VerificationGate', domainGuards: ['a_r, v_r, V_r(w_r), J_r(j_r)', 'produto binário sem compensação'] },
   { id: 'F23', name: 'Dependências e revogação', implementedBy: 'SATYAKernel.RevocationEngine', domainGuards: ['DAG 9 classes', 'suporte AND/OR', 'bloqueio de exportação'] },
 ];
+
+/* ============================================================================
+ * SEÇÃO 10: RECUPERAÇÃO MATEMÁTICA SOB DADOS PARCIAIS E ENVELOPES TIPADOS
+ * Zero coerção silenciosa de null/undefined/boolean/NaN/Infinity (T01–T08, T33, T37).
+ * ============================================================================ */
+
+export function isStrictlyFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function classifyInvalidNumericInput(v: unknown): 'MISSING' | 'TYPE_ERROR' | 'VALID' {
+  if (v === null || v === undefined) return 'MISSING';
+  if (typeof v === 'number' && Number.isFinite(v)) return 'VALID';
+  return 'TYPE_ERROR';
+}
+
+function deriveEnvelopeOrigin(natures: Array<DataNature | undefined>): {
+  dataNature: DataNature | 'NONE';
+  derivedFromSimulation: boolean;
+} {
+  const present = natures.filter((n): n is DataNature => Boolean(n));
+  if (present.length === 0) return { dataNature: 'NONE', derivedFromSimulation: false };
+  const hasReal = present.includes('REAL');
+  const hasSynth = present.includes('SINTÉTICO') || present.includes('HÍBRIDO');
+  const hasImputed = present.includes('IMPUTADO');
+  if (hasReal && (hasSynth || hasImputed)) {
+    return { dataNature: 'HÍBRIDO', derivedFromSimulation: hasSynth };
+  }
+  if (hasSynth) {
+    return { dataNature: 'SINTÉTICO', derivedFromSimulation: true };
+  }
+  if (hasImputed) {
+    return { dataNature: 'IMPUTADO', derivedFromSimulation: false };
+  }
+  return { dataNature: 'REAL', derivedFromSimulation: false };
+}
+
+export interface PartialSumItemInput {
+  id: string;
+  value: unknown;
+  lowerBound?: number | null;
+  upperBound?: number | null;
+  dataNature?: DataNature;
+  cellId?: string;
+}
+
+/**
+ * T01, T02, T03, T04 + Regressão de subtotal negativo:
+ * - Completo -> EXACT_VALUE
+ * - Parcial com cotas finitas por parcela ausente -> INTERVAL_BOUND [S_obs + Σ lo, S_obs + Σ hi]
+ * - Parcial sob domínio explicitamente não negativo (nonNegativeDomain=true e observados >= 0) -> ONE_SIDED_BOUND [S_obs, +∞)
+ * - Parcial com domínio irrestrito / assinado (ou valor negativo) -> PARTIAL_SUBSET_VALUE (S_obs), NUNCA T >= S_obs!
+ * - Zero coerção de boolean/NaN/Infinity/string (T37).
+ */
+export function evaluatePartialSumEnvelope(params: {
+  targetId?: string;
+  label?: string;
+  items: PartialSumItemInput[];
+  unit: string;
+  nonNegativeDomain?: boolean;
+  expectedCount?: number | null;
+}): AnalyticalEnvelope & { observedSubtotal: number | null; typeErrors: string[] } {
+  const targetId = params.targetId ?? 'MATH::PARTIAL_SUM';
+  const label = params.label ?? 'Soma agregada com preservação de lacunas';
+  const typeErrors: string[] = [];
+  const validItems: Array<PartialSumItemInput & { num: number }> = [];
+  const missingItems: PartialSumItemInput[] = [];
+  const gaps: StructuredAnalyticalGap[] = [];
+
+  for (const item of params.items) {
+    const cls = classifyInvalidNumericInput(item.value);
+    if (cls === 'VALID') {
+      validItems.push({ ...item, num: item.value as number });
+    } else if (cls === 'MISSING') {
+      missingItems.push(item);
+      gaps.push({
+        gapCode: 'MISSING_ADDEND',
+        targetId: `${targetId}::${item.id}`,
+        reason: `Parcela '${item.id}' ausente (null/⊥); não convertida em zero.`,
+        impact: 'Impede soma total pontual sem cotas documentadas.',
+        recommendedAction: 'Fornecer valor verificado ou cotas válidas para a parcela ausente.',
+        recommendedDatasetIds: [],
+      });
+    } else {
+      typeErrors.push(`Parcela '${item.id}' contém tipo não numérico admissível (${typeof item.value}:${String(item.value)}).`);
+      gaps.push({
+        gapCode: 'TYPE_COERCION_BLOCKED',
+        targetId: `${targetId}::${item.id}`,
+        reason: `Valor inválido em '${item.id}' (${String(item.value)}) rejeitado sem coerção silenciosa.`,
+        impact: 'Entrada inválida excluída e sinalizada como erro de domínio/tipo.',
+        recommendedAction: 'Corrigir o tipo da entrada antes de recalcular.',
+        recommendedDatasetIds: [],
+      });
+    }
+  }
+
+  const denominatorKnown =
+    params.expectedCount !== undefined ? params.expectedCount !== null && params.expectedCount > 0 : params.items.length > 0;
+  const expectedTotal =
+    params.expectedCount !== undefined && params.expectedCount !== null ? params.expectedCount : params.items.length;
+
+  const observedCount = validItems.filter((i) => (i.dataNature ?? 'REAL') === 'REAL').length;
+  const simulatedCount = validItems.filter((i) => i.dataNature === 'SINTÉTICO' || i.dataNature === 'HÍBRIDO').length;
+  const extraUnlistedMissing =
+    denominatorKnown && expectedTotal > params.items.length ? expectedTotal - params.items.length : 0;
+  const totalMissing = missingItems.length + typeErrors.length + extraUnlistedMissing;
+  const coveragePct =
+    denominatorKnown && expectedTotal > 0 ? Number(((validItems.length / expectedTotal) * 100).toFixed(2)) : null;
+  const origin = deriveEnvelopeOrigin(validItems.map((i) => i.dataNature ?? 'REAL'));
+
+  if (typeErrors.length > 0) {
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'BLOCKED',
+      value: null,
+      observedSubtotal: null,
+      typeErrors,
+      unit: params.unit,
+      interval: null,
+      epistemicState: 'NÃO_VERIFICADO',
+      operationalStatus: 'FAIL',
+      dataNature: origin.dataNature,
+      derivedFromSimulation: origin.derivedFromSimulation,
+      coverageObserved: observedCount,
+      coverageSimulated: simulatedCount,
+      coverageMissing: totalMissing,
+      coverageDenominatorKnown: denominatorKnown,
+      coveragePct,
+      assumptions: [],
+      domainConditions: ['Exigido número finito em cada parcela admissível (sem coerção de bool/NaN/Infinity/string).'],
+      limitations: typeErrors,
+      gaps,
+      sourceCellIds: validItems.map((i) => i.cellId ?? i.id),
+      provenanceSummary: 'Bloqueado por erro de tipo em entrada numérica.',
+      formulaUsed: 'S = Σ x_i (bloqueio estrito de tipo)',
+      errorCode: 'TYPE_COERCION_BLOCKED',
+    };
+  }
+
+  if (validItems.length === 0) {
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'GAP_DECLARATION',
+      value: null,
+      observedSubtotal: null,
+      typeErrors: [],
+      unit: params.unit,
+      interval: null,
+      epistemicState: 'INSUFICIENTE',
+      operationalStatus: 'INSUFFICIENT',
+      dataNature: 'NONE',
+      derivedFromSimulation: false,
+      coverageObserved: 0,
+      coverageSimulated: 0,
+      coverageMissing: totalMissing,
+      coverageDenominatorKnown: denominatorKnown,
+      coveragePct,
+      assumptions: [],
+      domainConditions: [],
+      limitations: ['Nenhuma parcela válida disponível; lacuna preservada sem substituição por zero.'],
+      gaps,
+      sourceCellIds: [],
+      provenanceSummary: 'Sem base admissível para soma.',
+      formulaUsed: 'S = ⊥',
+      errorCode: null,
+    };
+  }
+
+  const sObs = Number(validItems.reduce((acc, i) => acc + i.num, 0).toPrecision(12));
+  const hasNegativeObserved = validItems.some((i) => i.num < 0);
+
+  if (params.nonNegativeDomain === true && hasNegativeObserved) {
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'BLOCKED',
+      value: null,
+      observedSubtotal: sObs,
+      typeErrors: [],
+      unit: params.unit,
+      interval: null,
+      epistemicState: 'CONFLITANTE',
+      operationalStatus: 'FAIL',
+      dataNature: origin.dataNature,
+      derivedFromSimulation: origin.derivedFromSimulation,
+      coverageObserved: observedCount,
+      coverageSimulated: simulatedCount,
+      coverageMissing: totalMissing,
+      coverageDenominatorKnown: denominatorKnown,
+      coveragePct,
+      assumptions: [],
+      domainConditions: ['Domínio não negativo declarado (x_i >= 0), mas há parcela negativa observada.'],
+      limitations: ['Incompatibilidade entre domínio não negativo declarado e valor observado negativo; cota T >= S_obs proibida.'],
+      gaps,
+      sourceCellIds: validItems.map((i) => i.cellId ?? i.id),
+      provenanceSummary: 'Violação de domínio não negativo.',
+      formulaUsed: 'x_i >= 0 violado',
+      errorCode: 'DOMAIN_NON_NEGATIVE_VIOLATION',
+    };
+  }
+
+  // Complete exact sum
+  if (totalMissing === 0 && denominatorKnown) {
+    const interval: AnalyticalInterval = {
+      lower: sObs,
+      upper: sObs,
+      lowerClosed: true,
+      upperClosed: true,
+      unit: params.unit,
+      basis: 'Soma exata sobre todas as parcelas esperadas',
+    };
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'EXACT_VALUE',
+      value: sObs,
+      observedSubtotal: sObs,
+      typeErrors: [],
+      unit: params.unit,
+      interval,
+      epistemicState: origin.derivedFromSimulation ? 'ESTIMADO' : 'CALCULADO',
+      operationalStatus: 'PASS',
+      dataNature: origin.dataNature,
+      derivedFromSimulation: origin.derivedFromSimulation,
+      coverageObserved: observedCount,
+      coverageSimulated: simulatedCount,
+      coverageMissing: 0,
+      coverageDenominatorKnown: true,
+      coveragePct: 100,
+      assumptions: [],
+      domainConditions: params.nonNegativeDomain ? ['x_i >= 0'] : ['x_i ∈ R'],
+      limitations: [],
+      gaps: [],
+      sourceCellIds: validItems.map((i) => i.cellId ?? i.id),
+      provenanceSummary: `Soma exata com ${validItems.length}/${expectedTotal} parcelas válidas.`,
+      formulaUsed: 'S = Σ_{i=1}^n x_i',
+      errorCode: null,
+    };
+  }
+
+  // Partial sum with finite documented bounds for every missing item (and no unlisted unknown missing)
+  const allMissingBounded =
+    extraUnlistedMissing === 0 &&
+    missingItems.length > 0 &&
+    missingItems.every(
+      (m) =>
+        isStrictlyFiniteNumber(m.lowerBound) &&
+        isStrictlyFiniteNumber(m.upperBound) &&
+        m.lowerBound <= m.upperBound,
+    );
+
+  if (allMissingBounded) {
+    const loMissing = missingItems.reduce((acc, m) => acc + (m.lowerBound as number), 0);
+    const hiMissing = missingItems.reduce((acc, m) => acc + (m.upperBound as number), 0);
+    const lower = Number((sObs + loMissing).toPrecision(12));
+    const upper = Number((sObs + hiMissing).toPrecision(12));
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'INTERVAL_BOUND',
+      value: sObs,
+      observedSubtotal: sObs,
+      typeErrors: [],
+      unit: params.unit,
+      interval: {
+        lower,
+        upper,
+        lowerClosed: true,
+        upperClosed: true,
+        unit: params.unit,
+        basis: 'Intervalo exato construído a partir do subtotal observado e cotas documentadas por parcela ausente',
+      },
+      epistemicState: origin.derivedFromSimulation ? 'ESTIMADO' : 'CALCULADO',
+      operationalStatus: 'PASS',
+      dataNature: origin.dataNature,
+      derivedFromSimulation: origin.derivedFromSimulation,
+      coverageObserved: observedCount,
+      coverageSimulated: simulatedCount,
+      coverageMissing: totalMissing,
+      coverageDenominatorKnown: denominatorKnown,
+      coveragePct,
+      assumptions: ['Cotas [l_j, u_j] documentadas aplicadas exclusivamente às parcelas ausentes.'],
+      domainConditions: params.nonNegativeDomain ? ['x_i >= 0'] : ['l_j <= x_j <= u_j'],
+      limitations: [
+        `Total pontual não identificado (${totalMissing} parcela(s) ausente(s)); subtotal observado = ${sObs} ${params.unit}, intervalo garantido = [${lower}, ${upper}] ${params.unit}.`,
+      ],
+      gaps,
+      sourceCellIds: validItems.map((i) => i.cellId ?? i.id),
+      provenanceSummary: `Subtotal observado (${validItems.length} parcela(s)) + cotas documentadas para ${missingItems.length} lacuna(s).`,
+      formulaUsed: 'T ∈ [S_obs + Σ l_j, S_obs + Σ u_j]',
+      errorCode: null,
+    };
+  }
+
+  // Partial sum under explicit non-negative domain -> one-sided lower bound T >= S_obs
+  if (params.nonNegativeDomain === true) {
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'ONE_SIDED_BOUND',
+      value: sObs,
+      observedSubtotal: sObs,
+      typeErrors: [],
+      unit: params.unit,
+      interval: {
+        lower: sObs,
+        upper: null,
+        lowerClosed: true,
+        upperClosed: false,
+        unit: params.unit,
+        basis: 'Cota inferior exata T >= S_obs sob domínio explicitamente não negativo (x_i >= 0)',
+      },
+      epistemicState: origin.derivedFromSimulation ? 'ESTIMADO' : 'CALCULADO',
+      operationalStatus: 'PASS',
+      dataNature: origin.dataNature,
+      derivedFromSimulation: origin.derivedFromSimulation,
+      coverageObserved: observedCount,
+      coverageSimulated: simulatedCount,
+      coverageMissing: totalMissing,
+      coverageDenominatorKnown: denominatorKnown,
+      coveragePct,
+      assumptions: ['Domínio não negativo (x_i >= 0) explicitamente válido para as parcelas ausentes.'],
+      domainConditions: ['x_i >= 0'],
+      limitations: [
+        `Cobertura parcial (${validItems.length}${denominatorKnown ? `/${expectedTotal}` : ''}); não representa total completo, apenas subtotal observado e cota inferior T >= ${sObs} ${params.unit}.`,
+      ],
+      gaps,
+      sourceCellIds: validItems.map((i) => i.cellId ?? i.id),
+      provenanceSummary: `Subtotal observado com cota inferior T >= ${sObs} ${params.unit} (${totalMissing} lacuna(s)).`,
+      formulaUsed: 'T >= S_obs (x_i >= 0)',
+      errorCode: null,
+    };
+  }
+
+  // Unrestricted / signed domain -> observed subtotal ONLY (NEVER T >= S_obs!)
+  return {
+    targetId,
+    targetKind: 'MATRIX_METRIC',
+    label,
+    outputKind: 'PARTIAL_SUBSET_VALUE',
+    value: sObs,
+    observedSubtotal: sObs,
+    typeErrors: [],
+    unit: params.unit,
+    interval: null,
+    epistemicState: origin.derivedFromSimulation ? 'ESTIMADO' : 'CALCULADO',
+    operationalStatus: 'PASS',
+    dataNature: origin.dataNature,
+    derivedFromSimulation: origin.derivedFromSimulation,
+    coverageObserved: observedCount,
+    coverageSimulated: simulatedCount,
+    coverageMissing: totalMissing,
+    coverageDenominatorKnown: denominatorKnown,
+    coveragePct,
+    assumptions: [],
+    domainConditions: ['x_i ∈ R (sinal irrestrito — cota T >= S_obs não se aplica)'],
+    limitations: [
+      `Subtotal restrito ao subconjunto observado (${validItems.length}${denominatorKnown ? `/${expectedTotal}` : ''}); parcelas ausentes podem ser negativas ou positivas, impedindo cota unilateral ou total completo.`,
+    ],
+    gaps,
+    sourceCellIds: validItems.map((i) => i.cellId ?? i.id),
+    provenanceSummary: `Subtotal observado em subconjunto (${validItems.length} parcelas; ${totalMissing} ausentes).`,
+    formulaUsed: 'S_obs = Σ_{i ∈ Obs} x_i (subconjunto observado; sem cota para o total)',
+    errorCode: null,
+  };
+}
+
+export interface MatchedRatePairInput {
+  id: string;
+  numerator: unknown;
+  denominator: unknown;
+  numLower?: number | null;
+  numUpper?: number | null;
+  denLower?: number | null;
+  denUpper?: number | null;
+  dataNature?: DataNature;
+  cellId?: string;
+}
+
+/**
+ * T05, T06, T07 — Taxa/proporção sobre pares pareados ou intervalo exato com bloqueio de 0 ∈ [D_lo, D_hi].
+ */
+export function evaluateMatchedPairRate(params: {
+  targetId?: string;
+  label?: string;
+  pairs: MatchedRatePairInput[];
+  scale?: number;
+  unit: string;
+  isProportion?: boolean;
+}): AnalyticalEnvelope & { matchedPairsCount: number; excludedUnmatchedIds: string[] } {
+  const targetId = params.targetId ?? 'MATH::MATCHED_RATE';
+  const label = params.label ?? 'Taxa agregada sobre pares válidos';
+  const scale = params.scale ?? 1;
+  if (!isStrictlyFiniteNumber(scale) || scale <= 0) {
+    throw new Error('DOMÍNIO BLOQUEADO: scale deve ser número finito > 0.');
+  }
+
+  const matched: Array<MatchedRatePairInput & { num: number; den: number }> = [];
+  const unmatched: MatchedRatePairInput[] = [];
+  const excludedUnmatchedIds: string[] = [];
+  const gaps: StructuredAnalyticalGap[] = [];
+  const typeErrors: string[] = [];
+
+  for (const p of params.pairs) {
+    const nCls = classifyInvalidNumericInput(p.numerator);
+    const dCls = classifyInvalidNumericInput(p.denominator);
+    if (nCls === 'TYPE_ERROR' || dCls === 'TYPE_ERROR') {
+      typeErrors.push(`Par '${p.id}' contém tipo não numérico inválido em numerador ou denominador.`);
+      continue;
+    }
+    if (nCls === 'VALID' && dCls === 'VALID') {
+      const num = p.numerator as number;
+      const den = p.denominator as number;
+      if (den <= 0 || (params.isProportion && (num < 0 || num > den))) {
+        gaps.push({
+          gapCode: 'INVALID_RATIO_DOMAIN',
+          targetId: `${targetId}::${p.id}`,
+          reason: `Par '${p.id}' violou domínio de razão/proporção (N=${num}, D=${den}).`,
+          impact: 'Par excluído para evitar divisão inválida ou proporção fora de [0,1].',
+          recommendedAction: 'Verificar numerador e denominador da unidade.',
+          recommendedDatasetIds: [],
+        });
+        excludedUnmatchedIds.push(p.id);
+        continue;
+      }
+      matched.push({ ...p, num, den });
+    } else {
+      unmatched.push(p);
+      excludedUnmatchedIds.push(p.id);
+      gaps.push({
+        gapCode: 'UNMATCHED_RATIO_PAIR',
+        targetId: `${targetId}::${p.id}`,
+        reason: `Par '${p.id}' incompleto (numerador=${nCls}, denominador=${dCls}); excluído da taxa pareada sem coerção para zero.`,
+        impact: 'Impede cálculo exato da taxa global; preserva taxa do subconjunto pareado ou intervalo.',
+        recommendedAction: 'Completar numerador e denominador pareados para a unidade.',
+        recommendedDatasetIds: [],
+      });
+    }
+  }
+
+  const totalPairs = params.pairs.length;
+  const origin = deriveEnvelopeOrigin(matched.map((m) => m.dataNature ?? 'REAL'));
+  const observedCount = matched.filter((m) => (m.dataNature ?? 'REAL') === 'REAL').length;
+  const simulatedCount = matched.filter((m) => m.dataNature === 'SINTÉTICO' || m.dataNature === 'HÍBRIDO').length;
+  const coveragePct = totalPairs > 0 ? Number(((matched.length / totalPairs) * 100).toFixed(2)) : null;
+
+  if (typeErrors.length > 0) {
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'BLOCKED',
+      value: null,
+      matchedPairsCount: matched.length,
+      excludedUnmatchedIds,
+      unit: params.unit,
+      interval: null,
+      epistemicState: 'NÃO_VERIFICADO',
+      operationalStatus: 'FAIL',
+      dataNature: origin.dataNature,
+      derivedFromSimulation: origin.derivedFromSimulation,
+      coverageObserved: observedCount,
+      coverageSimulated: simulatedCount,
+      coverageMissing: totalPairs - matched.length,
+      coverageDenominatorKnown: totalPairs > 0,
+      coveragePct,
+      assumptions: [],
+      domainConditions: ['Numerador e denominador devem ser números finitos (sem coerção).'],
+      limitations: typeErrors,
+      gaps,
+      sourceCellIds: matched.map((m) => m.cellId ?? m.id),
+      provenanceSummary: 'Bloqueado por erro de tipo.',
+      formulaUsed: 'R = scale * (Σ N) / (Σ D)',
+      errorCode: 'TYPE_COERCION_BLOCKED',
+    };
+  }
+
+  const sumN = matched.reduce((a, m) => a + m.num, 0);
+  const sumD = matched.reduce((a, m) => a + m.den, 0);
+
+  // Check if all unmatched items carry documented bounds for interval ratio (T06 / T07)
+  const allUnmatchedBounded =
+    unmatched.length > 0 &&
+    unmatched.every(
+      (u) =>
+        isStrictlyFiniteNumber(u.numLower) &&
+        isStrictlyFiniteNumber(u.numUpper) &&
+        isStrictlyFiniteNumber(u.denLower) &&
+        isStrictlyFiniteNumber(u.denUpper) &&
+        u.numLower <= u.numUpper &&
+        u.denLower <= u.denUpper,
+    );
+
+  if (allUnmatchedBounded) {
+    const nLo = sumN + unmatched.reduce((a, u) => a + (u.numLower as number), 0);
+    const nHi = sumN + unmatched.reduce((a, u) => a + (u.numUpper as number), 0);
+    const dLo = sumD + unmatched.reduce((a, u) => a + (u.denLower as number), 0);
+    const dHi = sumD + unmatched.reduce((a, u) => a + (u.denUpper as number), 0);
+
+    // T07: block division when 0 ∈ [dLo, dHi]
+    if (dLo <= 0 && dHi >= 0) {
+      return {
+        targetId,
+        targetKind: 'MATRIX_METRIC',
+        label,
+        outputKind: 'BLOCKED',
+        value: matched.length > 0 && sumD > 0 ? Number(((scale * sumN) / sumD).toPrecision(10)) : null,
+        matchedPairsCount: matched.length,
+        excludedUnmatchedIds,
+        unit: params.unit,
+        interval: null,
+        epistemicState: 'INSUFICIENTE',
+        operationalStatus: 'FAIL',
+        dataNature: origin.dataNature,
+        derivedFromSimulation: origin.derivedFromSimulation,
+        coverageObserved: observedCount,
+        coverageSimulated: simulatedCount,
+        coverageMissing: totalPairs - matched.length,
+        coverageDenominatorKnown: totalPairs > 0,
+        coveragePct,
+        assumptions: [],
+        domainConditions: [`Denominador intervalar [${dLo}, ${dHi}] contém zero; divisão intervalar bloqueada (F05).`],
+        limitations: ['0 ∈ [D_lo, D_hi]: intervalo de razão bloqueado para evitar divisão por zero.'],
+        gaps,
+        sourceCellIds: matched.map((m) => m.cellId ?? m.id),
+        provenanceSummary: 'Divisão intervalar bloqueada por zero no intervalo do denominador.',
+        formulaUsed: '[N_lo, N_hi] / [D_lo, D_hi] bloqueado (0 ∈ [D_lo, D_hi])',
+        errorCode: 'ZERO_IN_DENOMINATOR_INTERVAL',
+      };
+    }
+
+    const ratioIv = intervalOp({ lo: scale * nLo, hi: scale * nHi }, { lo: dLo, hi: dHi }, 'DIV');
+    const matchedRate = matched.length > 0 && sumD > 0 ? Number(((scale * sumN) / sumD).toPrecision(10)) : null;
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'INTERVAL_BOUND',
+      value: matchedRate,
+      matchedPairsCount: matched.length,
+      excludedUnmatchedIds,
+      unit: params.unit,
+      interval: {
+        lower: Number(ratioIv.lo.toPrecision(10)),
+        upper: Number(ratioIv.hi.toPrecision(10)),
+        lowerClosed: true,
+        upperClosed: true,
+        unit: params.unit,
+        basis: 'Razão intervalar exata com cotas documentadas para numerador e denominador ausentes',
+      },
+      epistemicState: origin.derivedFromSimulation ? 'ESTIMADO' : 'CALCULADO',
+      operationalStatus: 'PASS',
+      dataNature: origin.dataNature,
+      derivedFromSimulation: origin.derivedFromSimulation,
+      coverageObserved: observedCount,
+      coverageSimulated: simulatedCount,
+      coverageMissing: totalPairs - matched.length,
+      coverageDenominatorKnown: totalPairs > 0,
+      coveragePct,
+      assumptions: ['Cotas documentadas aplicadas a pares não pareados; 0 ∉ [D_lo, D_hi].'],
+      domainConditions: [`D ∈ [${dLo}, ${dHi}], 0 ∉ [D_lo, D_hi]`],
+      limitations: [`${unmatched.length} par(es) ausente(s) representados pelo intervalo garantido.`],
+      gaps,
+      sourceCellIds: matched.map((m) => m.cellId ?? m.id),
+      provenanceSummary: `Razão intervalar sobre ${matched.length} par(es) observados + ${unmatched.length} par(es) com cotas.`,
+      formulaUsed: 'scale · [Σ N_lo, Σ N_hi] / [Σ D_lo, Σ D_hi]',
+      errorCode: null,
+    };
+  }
+
+  if (matched.length === 0 || sumD <= 0) {
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'GAP_DECLARATION',
+      value: null,
+      matchedPairsCount: 0,
+      excludedUnmatchedIds,
+      unit: params.unit,
+      interval: null,
+      epistemicState: 'INSUFICIENTE',
+      operationalStatus: 'INSUFFICIENT',
+      dataNature: 'NONE',
+      derivedFromSimulation: false,
+      coverageObserved: 0,
+      coverageSimulated: 0,
+      coverageMissing: totalPairs,
+      coverageDenominatorKnown: totalPairs > 0,
+      coveragePct,
+      assumptions: [],
+      domainConditions: ['Exigido ao menos um par (numerador, denominador > 0) completo.'],
+      limitations: ['Nenhum par completo válido para calcular taxa/proporção.'],
+      gaps,
+      sourceCellIds: [],
+      provenanceSummary: 'Sem pares completos admissíveis.',
+      formulaUsed: 'R = ⊥',
+      errorCode: null,
+    };
+  }
+
+  const rateVal = Number(((scale * sumN) / sumD).toPrecision(10));
+  const isExact = matched.length === totalPairs;
+  return {
+    targetId,
+    targetKind: 'MATRIX_METRIC',
+    label,
+    outputKind: isExact ? 'EXACT_VALUE' : 'PARTIAL_SUBSET_VALUE',
+    value: rateVal,
+    matchedPairsCount: matched.length,
+    excludedUnmatchedIds,
+    unit: params.unit,
+    interval: isExact
+      ? { lower: rateVal, upper: rateVal, lowerClosed: true, upperClosed: true, unit: params.unit, basis: 'Taxa exata' }
+      : null,
+    epistemicState: origin.derivedFromSimulation ? 'ESTIMADO' : 'CALCULADO',
+    operationalStatus: 'PASS',
+    dataNature: origin.dataNature,
+    derivedFromSimulation: origin.derivedFromSimulation,
+    coverageObserved: observedCount,
+    coverageSimulated: simulatedCount,
+    coverageMissing: totalPairs - matched.length,
+    coverageDenominatorKnown: totalPairs > 0,
+    coveragePct,
+    assumptions: [],
+    domainConditions: ['Somente pares com numerador e denominador válidos simultaneamente (D > 0).'],
+    limitations: isExact
+      ? []
+      : [
+          `Taxa calculada apenas no subconjunto pareado (${matched.length}/${totalPairs}); ${excludedUnmatchedIds.length} unidade(s) sem par completo excluída(s) sem mistura de denominadores.`,
+        ],
+    gaps,
+    sourceCellIds: matched.map((m) => m.cellId ?? m.id),
+    provenanceSummary: isExact
+      ? `Taxa exata sobre ${matched.length}/${totalPairs} pares.`
+      : `Taxa no subconjunto pareado (${matched.length}/${totalPairs}); excluídos: ${excludedUnmatchedIds.join(', ')}.`,
+    formulaUsed: 'R_pareado = scale · (Σ_{i ∈ P} N_i) / (Σ_{i ∈ P} D_i)',
+    errorCode: null,
+  };
+}
+
+/**
+ * Média em subconjunto observado e média ponderada sem renormalização silenciosa de pesos ausentes.
+ */
+export function evaluateSubsetAndWeightedMean(params: {
+  targetId?: string;
+  label?: string;
+  items: Array<{ id: string; value: unknown; weight?: unknown; dataNature?: DataNature }>;
+  unit: string;
+  weighted?: boolean;
+}): AnalyticalEnvelope & { missingWeightMass: number | null; renormalizedWeights: false } {
+  const targetId = params.targetId ?? 'MATH::SUBSET_MEAN';
+  const label = params.label ?? (params.weighted ? 'Média ponderada sob dados parciais' : 'Média em subconjunto observado');
+  const valid: Array<{ id: string; v: number; w: number; dataNature?: DataNature }> = [];
+  const gaps: StructuredAnalyticalGap[] = [];
+  let missingWeightMass = 0;
+
+  for (const item of params.items) {
+    const vCls = classifyInvalidNumericInput(item.value);
+    const wCls = params.weighted ? classifyInvalidNumericInput(item.weight) : 'VALID';
+    const wVal = params.weighted ? (wCls === 'VALID' ? (item.weight as number) : null) : 1;
+    if (vCls === 'VALID' && wVal !== null && wVal > 0) {
+      valid.push({ id: item.id, v: item.value as number, w: wVal, dataNature: item.dataNature });
+    } else {
+      if (params.weighted && isStrictlyFiniteNumber(item.weight) && item.weight > 0) {
+        missingWeightMass += item.weight;
+      }
+      gaps.push({
+        gapCode: 'MISSING_MEAN_ELEMENT',
+        targetId: `${targetId}::${item.id}`,
+        reason: `Item '${item.id}' ausente ou com peso inválido; não substituído por zero.`,
+        impact: params.weighted
+          ? 'Impede média ponderada completa sem renormalização silenciosa de pesos.'
+          : 'Restringe média ao subconjunto observado.',
+        recommendedAction: 'Completar valor e peso da unidade faltante.',
+        recommendedDatasetIds: [],
+      });
+    }
+  }
+
+  const total = params.items.length;
+  const origin = deriveEnvelopeOrigin(valid.map((x) => x.dataNature ?? 'REAL'));
+  const observedCount = valid.filter((x) => (x.dataNature ?? 'REAL') === 'REAL').length;
+  const simulatedCount = valid.filter((x) => x.dataNature === 'SINTÉTICO' || x.dataNature === 'HÍBRIDO').length;
+  const coveragePct = total > 0 ? Number(((valid.length / total) * 100).toFixed(2)) : null;
+
+  if (valid.length === 0) {
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'GAP_DECLARATION',
+      value: null,
+      missingWeightMass: params.weighted ? missingWeightMass : null,
+      renormalizedWeights: false,
+      unit: params.unit,
+      interval: null,
+      epistemicState: 'INSUFICIENTE',
+      operationalStatus: 'INSUFFICIENT',
+      dataNature: 'NONE',
+      derivedFromSimulation: false,
+      coverageObserved: 0,
+      coverageSimulated: 0,
+      coverageMissing: total,
+      coverageDenominatorKnown: total > 0,
+      coveragePct,
+      assumptions: [],
+      domainConditions: [],
+      limitations: ['Nenhum valor válido disponível.'],
+      gaps,
+      sourceCellIds: [],
+      provenanceSummary: 'Sem base admissível.',
+      formulaUsed: 'x̄ = ⊥',
+      errorCode: null,
+    };
+  }
+
+  if (params.weighted && valid.length < total) {
+    // Never silently renormalize weights when part of the weighted support is missing!
+    const partialWeightedSum = valid.reduce((a, x) => a + x.v * x.w, 0);
+    return {
+      targetId,
+      targetKind: 'MATRIX_METRIC',
+      label,
+      outputKind: 'GAP_DECLARATION',
+      value: null,
+      missingWeightMass: Number(missingWeightMass.toPrecision(10)),
+      renormalizedWeights: false,
+      unit: params.unit,
+      interval: null,
+      epistemicState: 'INSUFICIENTE',
+      operationalStatus: 'INSUFFICIENT',
+      dataNature: origin.dataNature,
+      derivedFromSimulation: origin.derivedFromSimulation,
+      coverageObserved: observedCount,
+      coverageSimulated: simulatedCount,
+      coverageMissing: total - valid.length,
+      coverageDenominatorKnown: total > 0,
+      coveragePct,
+      assumptions: [],
+      domainConditions: ['Proibida renormalização silenciosa de pesos quando há parcelas ausentes.'],
+      limitations: [
+        `Média ponderada bloqueada por lacuna de massa de peso (${missingWeightMass.toFixed(4)}); soma ponderada observada = ${partialWeightedSum.toFixed(4)} sem renormalizar pesos.`,
+      ],
+      gaps,
+      sourceCellIds: valid.map((x) => x.id),
+      provenanceSummary: `Pesos ausentes preservados sem renormalização (${valid.length}/${total} itens).`,
+      formulaUsed: 'Σ w_i x_i / Σ w_i (sem renormalização silenciosa)',
+      errorCode: null,
+    };
+  }
+
+  const weightSum = valid.reduce((a, x) => a + x.w, 0);
+  const meanVal = Number((valid.reduce((a, x) => a + x.v * x.w, 0) / weightSum).toPrecision(10));
+  const isExact = valid.length === total;
+  return {
+    targetId,
+    targetKind: 'MATRIX_METRIC',
+    label,
+    outputKind: isExact ? 'EXACT_VALUE' : 'PARTIAL_SUBSET_VALUE',
+    value: meanVal,
+    missingWeightMass: params.weighted ? 0 : null,
+    renormalizedWeights: false,
+    unit: params.unit,
+    interval: isExact
+      ? { lower: meanVal, upper: meanVal, lowerClosed: true, upperClosed: true, unit: params.unit, basis: 'Média exata' }
+      : null,
+    epistemicState: origin.derivedFromSimulation ? 'ESTIMADO' : 'CALCULADO',
+    operationalStatus: 'PASS',
+    dataNature: origin.dataNature,
+    derivedFromSimulation: origin.derivedFromSimulation,
+    coverageObserved: observedCount,
+    coverageSimulated: simulatedCount,
+    coverageMissing: total - valid.length,
+    coverageDenominatorKnown: total > 0,
+    coveragePct,
+    assumptions: [],
+    domainConditions: ['Apenas valores finitos válidos incluídos.'],
+    limitations: isExact ? [] : [`Média restrita ao subconjunto observado (${valid.length}/${total}).`],
+    gaps,
+    sourceCellIds: valid.map((x) => x.id),
+    provenanceSummary: isExact
+      ? `Média exata sobre ${valid.length}/${total} itens.`
+      : `Média no subconjunto observado (${valid.length}/${total} itens).`,
+    formulaUsed: params.weighted ? 'Σ w_i x_i / Σ w_i' : '(1/n_obs) Σ x_i',
+    errorCode: null,
+  };
+}
+
+/**
+ * T08, T33 — Margem de restrição / déficit inevitável: M = Capacidade - Reserva - Demanda.
+ * Se M_hi < 0 -> déficit inevitável comprovado mesmo com intervalos/dados parciais.
+ */
+export function evaluateConstraintMargin(params: {
+  targetId?: string;
+  label?: string;
+  capacity: number | { lo: number; hi: number };
+  demand: number | { lo: number; hi: number };
+  reserve?: number | { lo: number; hi: number };
+  unit: string;
+  dataNature?: DataNature;
+}): AnalyticalEnvelope & { deficitConfirmed: boolean; feasible: boolean | null } {
+  const toIv = (x: number | { lo: number; hi: number }, name: string): { lo: number; hi: number } => {
+    if (typeof x === 'number') {
+      assertFiniteNumber(x, name);
+      return { lo: x, hi: x };
+    }
+    assertFiniteNumber(x.lo, `${name}.lo`);
+    assertFiniteNumber(x.hi, `${name}.hi`);
+    if (x.lo > x.hi) throw new Error(`DOMÍNIO BLOQUEADO: ${name}.lo > ${name}.hi.`);
+    return { lo: x.lo, hi: x.hi };
+  };
+
+  const cap = toIv(params.capacity, 'capacity');
+  const dem = toIv(params.demand, 'demand');
+  const res = toIv(params.reserve ?? 0, 'reserve');
+
+  const marginLo = Number((cap.lo - res.hi - dem.hi).toPrecision(10));
+  const marginHi = Number((cap.hi - res.lo - dem.lo).toPrecision(10));
+  const isPoint = marginLo === marginHi;
+  const deficitConfirmed = marginHi < 0;
+  const feasible: boolean | null = deficitConfirmed ? false : marginLo >= 0 ? true : null;
+
+  const nat = params.dataNature ?? 'REAL';
+  const derivedFromSimulation = nat === 'SINTÉTICO' || nat === 'HÍBRIDO';
+  const outputKind: OutputKind = isPoint ? 'EXACT_VALUE' : 'INTERVAL_BOUND';
+
+  return {
+    targetId: params.targetId ?? 'MATH::CONSTRAINT_MARGIN',
+    targetKind: 'MATRIX_METRIC',
+    label: params.label ?? 'Margem de restrição (Capacidade − Reserva − Demanda)',
+    outputKind,
+    value: isPoint ? marginLo : null,
+    deficitConfirmed,
+    feasible,
+    unit: params.unit,
+    interval: {
+      lower: marginLo,
+      upper: marginHi,
+      lowerClosed: true,
+      upperClosed: true,
+      unit: params.unit,
+      basis: 'Aritmética intervalar exata para M = C − R − D',
+    },
+    epistemicState: feasible === null ? 'INSUFICIENTE' : derivedFromSimulation ? 'ESTIMADO' : 'CALCULADO',
+    operationalStatus: deficitConfirmed ? 'FAIL' : feasible === true ? 'PASS' : 'INSUFFICIENT',
+    dataNature: nat,
+    derivedFromSimulation,
+    coverageObserved: nat === 'REAL' ? 1 : 0,
+    coverageSimulated: derivedFromSimulation ? 1 : 0,
+    coverageMissing: 0,
+    coverageDenominatorKnown: true,
+    coveragePct: 100,
+    assumptions: [],
+    domainConditions: ['M = C − R − D; déficit inevitável se max(M) < 0.'],
+    limitations:
+      feasible === null
+        ? [`Margem cruza zero ([${marginLo}, ${marginHi}] ${params.unit}); viabilidade indeterminada sob a incerteza atual.`]
+        : [],
+    gaps: [],
+    sourceCellIds: [],
+    provenanceSummary: deficitConfirmed
+      ? `Déficit inevitável confirmado: margem máxima ${marginHi} ${params.unit} < 0.`
+      : feasible === true
+        ? `Restrição satisfeita: margem mínima ${marginLo} ${params.unit} >= 0.`
+        : `Viabilidade indeterminada: margem em [${marginLo}, ${marginHi}] ${params.unit}.`,
+    formulaUsed: 'M = C − R − D',
+    errorCode: null,
+  };
+}
+
+/**
+ * Balanço estoque-fluxo de filas (MI07): Q_{t+1} = Q_t + E_t - A_t - S_t (>= 0).
+ * Resolve exatamente quando há 1 incógnita; abstém/declara lacuna quando há >= 2 incógnitas.
+ */
+export function evaluateQueueBalanceEquation(params: {
+  qStart?: number | null;
+  entries?: number | null;
+  served?: number | null;
+  exits?: number | null;
+  qEnd?: number | null;
+  unit?: string;
+}): {
+  solvedVariable: string | null;
+  solvedValue: number | null;
+  consistent: boolean | null;
+  residual: number | null;
+  outputKind: OutputKind;
+  reason: string;
+} {
+  const vars: Array<{ key: 'qStart' | 'entries' | 'served' | 'exits' | 'qEnd'; val: unknown }> = [
+    { key: 'qStart', val: params.qStart ?? null },
+    { key: 'entries', val: params.entries ?? null },
+    { key: 'served', val: params.served ?? null },
+    { key: 'exits', val: params.exits ?? null },
+    { key: 'qEnd', val: params.qEnd ?? null },
+  ];
+  for (const v of vars) {
+    const cls = classifyInvalidNumericInput(v.val);
+    if (cls === 'TYPE_ERROR') {
+      return {
+        solvedVariable: null,
+        solvedValue: null,
+        consistent: false,
+        residual: null,
+        outputKind: 'BLOCKED',
+        reason: `Tipo inválido em ${v.key} no balanço de fila.`,
+      };
+    }
+    if (cls === 'VALID' && (v.val as number) < 0) {
+      return {
+        solvedVariable: null,
+        solvedValue: null,
+        consistent: false,
+        residual: null,
+        outputKind: 'BLOCKED',
+        reason: `Valor negativo (${v.val}) em ${v.key} viola não negatividade do balanço de fila.`,
+      };
+    }
+  }
+  const missing = vars.filter((v) => v.val === null);
+  if (missing.length === 0) {
+    const expected = (params.qStart as number) + (params.entries as number) - (params.served as number) - (params.exits as number);
+    const residual = Number(((params.qEnd as number) - expected).toPrecision(10));
+    const consistent = Math.abs(residual) <= 1e-6;
+    return {
+      solvedVariable: null,
+      solvedValue: params.qEnd as number,
+      consistent,
+      residual,
+      outputKind: consistent ? 'EXACT_VALUE' : 'BLOCKED',
+      reason: consistent
+        ? 'Conservação estoque-fluxo de fila verificada exatamente.'
+        : `Inconsistência de conservação de fila: resíduo = ${residual}.`,
+    };
+  }
+  if (missing.length > 1) {
+    return {
+      solvedVariable: null,
+      solvedValue: null,
+      consistent: null,
+      residual: null,
+      outputKind: 'GAP_DECLARATION',
+      reason: `Balanço subdeterminado com ${missing.length} incógnitas (${missing.map((m) => m.key).join(', ')}); nenhum valor pontual fabricado.`,
+    };
+  }
+  const unk = missing[0]!.key;
+  let solved = 0;
+  if (unk === 'qEnd') solved = (params.qStart as number) + (params.entries as number) - (params.served as number) - (params.exits as number);
+  else if (unk === 'qStart') solved = (params.qEnd as number) - (params.entries as number) + (params.served as number) + (params.exits as number);
+  else if (unk === 'entries') solved = (params.qEnd as number) - (params.qStart as number) + (params.served as number) + (params.exits as number);
+  else if (unk === 'served') solved = (params.qStart as number) + (params.entries as number) - (params.exits as number) - (params.qEnd as number);
+  else solved = (params.qStart as number) + (params.entries as number) - (params.served as number) - (params.qEnd as number);
+
+  solved = Number(solved.toPrecision(10));
+  if (solved < -1e-9) {
+    return {
+      solvedVariable: unk,
+      solvedValue: null,
+      consistent: false,
+      residual: solved,
+      outputKind: 'BLOCKED',
+      reason: `Solução algébrica única para ${unk} resultou negativa (${solved}), violando domínio >= 0.`,
+    };
+  }
+  return {
+    solvedVariable: unk,
+    solvedValue: Math.max(0, solved),
+    consistent: true,
+    residual: 0,
+    outputKind: 'EXACT_VALUE',
+    reason: `Incógnita única '${unk}' recuperada exatamente por conservação estoque-fluxo.`,
+  };
+}
+
+/**
+ * F16 — Identificabilidade linear de funcional c^T x sob Ax = b:
+ * c^T x é unicamente identificável sse Ax = b é consistente e c ∈ row(A).
+ */
+export function evaluateLinearIdentifiability(
+  A: number[][],
+  b: number[],
+  c: number[],
+): {
+  identifiable: boolean;
+  inconsistentSystem: boolean;
+  value: number | null;
+  outputKind: OutputKind;
+  reason: string;
+} {
+  assertRectangularFiniteMatrix(A, 'A');
+  const m = A.length;
+  const n = A[0]!.length;
+  if (!Array.isArray(b) || b.length !== m || !Array.isArray(c) || c.length !== n) {
+    throw new Error('DOMÍNIO BLOQUEADO (F16): Dimensões incompatíveis entre A, b e c.');
+  }
+  b.forEach((v, i) => assertFiniteNumber(v, `b[${i}]`));
+  c.forEach((v, i) => assertFiniteNumber(v, `c[${i}]`));
+
+  const consistency = analyzeLinearSystemConsistency(A, b);
+  if (!consistency.consistent) {
+    return {
+      identifiable: false,
+      inconsistentSystem: true,
+      value: null,
+      outputKind: 'BLOCKED',
+      reason: 'Sistema Ax = b inconsistente; nenhum funcional c^T x é identificável.',
+    };
+  }
+
+  // Test if c ∈ row(A) by checking rank(A) === rank([A; c^T]) and solving A^T λ = c
+  const aTranspose: number[][] = Array.from({ length: n }, (_, j) =>
+    Array.from({ length: m }, (_, i) => A[i]![j]!),
+  );
+  const dualCheck = analyzeLinearSystemConsistency(aTranspose, c);
+  if (!dualCheck.consistent) {
+    return {
+      identifiable: false,
+      inconsistentSystem: false,
+      value: null,
+      outputKind: 'GAP_DECLARATION',
+      reason: 'Funcional c^T x não pertence ao espaço-linha de A (c ∉ row(A)); valor não identificável unicamente.',
+    };
+  }
+
+  // Compute one particular solution λ to A^T λ = c via Gaussian elimination -> c^T x = λ^T b
+  const aug = aTranspose.map((row, r) => [...row, c[r]!]);
+  const tol = 1e-10;
+  const pivotCols: number[] = [];
+  let rowIdx = 0;
+  for (let col = 0; col < m && rowIdx < n; col++) {
+    let best = rowIdx;
+    for (let r = rowIdx + 1; r < n; r++) {
+      if (Math.abs(aug[r]![col]!) > Math.abs(aug[best]![col]!)) best = r;
+    }
+    if (Math.abs(aug[best]![col]!) <= tol) continue;
+    [aug[rowIdx], aug[best]] = [aug[best]!, aug[rowIdx]!];
+    const piv = aug[rowIdx]![col]!;
+    for (let k = col; k <= m; k++) aug[rowIdx]![k]! /= piv;
+    for (let r = 0; r < n; r++) {
+      if (r === rowIdx) continue;
+      const factor = aug[r]![col]!;
+      if (Math.abs(factor) <= tol) continue;
+      for (let k = col; k <= m; k++) aug[r]![k]! -= factor * aug[rowIdx]![k]!;
+    }
+    pivotCols.push(col);
+    rowIdx++;
+  }
+  const lambda = new Array<number>(m).fill(0);
+  for (let i = 0; i < pivotCols.length; i++) {
+    lambda[pivotCols[i]!] = aug[i]![m]!;
+  }
+  const value = Number(lambda.reduce((acc, l, i) => acc + l * b[i]!, 0).toPrecision(10));
+  return {
+    identifiable: true,
+    inconsistentSystem: false,
+    value,
+    outputKind: 'EXACT_VALUE',
+    reason: 'Funcional c^T x ∈ row(A) identificado unicamente sob Ax = b.',
+  };
+}
+
+/**
+ * Comparação segura: base zero preserva Δ absoluto e bloqueia Δ% sem divisão por zero.
+ */
+export function evaluateSafeComparison(params: {
+  current: unknown;
+  baseline: unknown;
+  unit: string;
+}): {
+  absoluteDiff: number | null;
+  relativeDiffPct: number | null;
+  outputKind: OutputKind;
+  reason: string;
+} {
+  if (!isStrictlyFiniteNumber(params.current) || !isStrictlyFiniteNumber(params.baseline)) {
+    return {
+      absoluteDiff: null,
+      relativeDiffPct: null,
+      outputKind: 'GAP_DECLARATION',
+      reason: 'Valores finitos ausentes para comparação.',
+    };
+  }
+  const absoluteDiff = Number((params.current - params.baseline).toPrecision(10));
+  if (params.baseline === 0) {
+    return {
+      absoluteDiff,
+      relativeDiffPct: null,
+      outputKind: 'PARTIAL_SUBSET_VALUE',
+      reason: `Diferença absoluta calculada (${absoluteDiff} ${params.unit}); variação percentual indefinida porque o valor de referência é zero.`,
+    };
+  }
+  const relativeDiffPct = Number((((params.current - params.baseline) / Math.abs(params.baseline)) * 100).toPrecision(10));
+  return {
+    absoluteDiff,
+    relativeDiffPct,
+    outputKind: 'EXACT_VALUE',
+    reason: 'Comparação absoluta e relativa calculada exatamente.',
+  };
+}

@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import type {
   AnalysisTaskRecord,
+  AnalyticalEnvelope,
   CoverageBreakdown,
   DataNature,
   ExecutionMode,
@@ -18,6 +19,7 @@ import type {
   MISUSDataCell,
   ModeIsolationReport,
   OECDCompositeResult,
+  RelationSummaryCounts,
   SATYAVerificationReport,
   ScenarioEvaluationResult,
   SelectiveExecutionPlan,
@@ -25,6 +27,7 @@ import type {
   SynthesisAuditOutcome,
   SynthesisAuditReport,
   SynthesisGroundTruthSnapshot,
+  TaskMatrixSummary,
 } from '../../shared/contracts/misus.ts';
 import { MANDATORY_SUS_DISCLAIMER } from '../../shared/contracts/misus.ts';
 
@@ -118,6 +121,8 @@ function stripStructuralIdentifiers(text: string, snapshot: SynthesisGroundTruth
   // Remove explicit task prompt guardrail phrase like "até 6 frases" or "release_global = false/0"
   out = out.replace(/\brelease_global\s*[:=]\s*(?:0|1|false|true)\b/gi, ' ');
   out = out.replace(/\b(?:gate\s*f22|f22)\s*[:=]\s*[01]\b/gi, ' ');
+  // Remove structural section heading ordinals (e.g. "1. Resposta...", "4. Comparações...", "6. Limites...")
+  out = out.replace(/(?:^|\n)\s*[1-6]\.\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ])/g, '\n');
   return out;
 }
 
@@ -158,12 +163,28 @@ export function extractGroundTruthSnapshot(params: {
   evidencesCount?: number;
   claimsCount?: number;
   allowedUrlsOrRefs?: string[];
+  envelopes?: AnalyticalEnvelope[];
+  relationSummaryCounts?: RelationSummaryCounts;
+  matrixSummaries?: TaskMatrixSummary[];
+  dataGaps?: Array<{ variableName?: string }>;
+  dataGapsCount?: number;
 }): SynthesisGroundTruthSnapshot {
   const allowed = new Set<string>(['0', '1', '2', '2.0', '100']);
   addAllowedNumber(allowed, params.satyaReport.gateProduct);
   addAllowedNumber(allowed, params.cells.length);
   if (typeof params.evidencesCount === 'number') addAllowedNumber(allowed, params.evidencesCount);
   if (typeof params.claimsCount === 'number') addAllowedNumber(allowed, params.claimsCount);
+  if (typeof params.dataGapsCount === 'number') addAllowedNumber(allowed, params.dataGapsCount);
+  if (Array.isArray(params.dataGaps)) {
+    addAllowedNumber(allowed, params.dataGaps.length);
+    for (const g of params.dataGaps) {
+      if (g.variableName) {
+        for (const tok of g.variableName.match(/\d+(?:[.,]\d+)?/g) ?? []) {
+          addAllowedNumber(allowed, tok);
+        }
+      }
+    }
+  }
   if (params.targetMatrices) addAllowedNumber(allowed, params.targetMatrices.length);
 
   // Period & territory numeric tokens (e.g. IBGE codes like 3550308 or years like 2026)
@@ -182,6 +203,9 @@ export function extractGroundTruthSnapshot(params: {
       addAllowedNumber(allowed, cell.uncertainty_high);
     }
     addAllowedNumber(allowed, cell.version);
+    for (const tok of `${cell.unit ?? ''} ${cell.variable_name ?? ''}`.match(/\d+(?:[.,]\d+)?/g) ?? []) {
+      addAllowedNumber(allowed, tok);
+    }
   }
 
   if (params.isolationReport) {
@@ -263,6 +287,44 @@ export function extractGroundTruthSnapshot(params: {
     }
   }
 
+  if (params.envelopes) {
+    addAllowedNumber(allowed, params.envelopes.length);
+    for (const env of params.envelopes) {
+      addAllowedNumber(allowed, env.value);
+      addAllowedNumber(allowed, env.interval?.lower);
+      addAllowedNumber(allowed, env.interval?.upper);
+      addAllowedNumber(allowed, env.coverageObserved);
+      addAllowedNumber(allowed, env.coverageSimulated);
+      addAllowedNumber(allowed, env.coverageMissing);
+      addAllowedNumber(allowed, env.coveragePct);
+    }
+  }
+
+  if (params.relationSummaryCounts) {
+    const rc = params.relationSummaryCounts;
+    addAllowedNumber(allowed, rc.evaluatedInScope);
+    addAllowedNumber(allowed, rc.executed);
+    addAllowedNumber(allowed, rc.compatible);
+    addAllowedNumber(allowed, rc.partiallyExecuted);
+    addAllowedNumber(allowed, rc.blockedCompatR);
+    addAllowedNumber(allowed, rc.insufficientData);
+    addAllowedNumber(allowed, rc.uncontracted);
+    addAllowedNumber(allowed, rc.candidateBlocked);
+    addAllowedNumber(allowed, rc.uncontracted + rc.candidateBlocked);
+    addAllowedNumber(allowed, rc.notEvaluated);
+  }
+
+  if (params.matrixSummaries) {
+    addAllowedNumber(allowed, params.matrixSummaries.length);
+    for (const ms of params.matrixSummaries) {
+      addAllowedNumber(allowed, ms.observedCount);
+      addAllowedNumber(allowed, ms.syntheticCount);
+      addAllowedNumber(allowed, ms.blockedCount);
+      addAllowedNumber(allowed, ms.missingCount);
+      addAllowedNumber(allowed, ms.requiredCount);
+    }
+  }
+
   return {
     taskId: params.taskId,
     territory: params.territory,
@@ -301,6 +363,11 @@ export function buildGroundTruthFromTask(task: AnalysisTaskRecord): SynthesisGro
     targetMatrices: task.targetMatrices,
     evidencesCount: task.evidences.length,
     claimsCount: task.claims.length,
+    envelopes: task.envelopes,
+    relationSummaryCounts: task.relationSummaryCounts,
+    matrixSummaries: task.matrixSummaries,
+    dataGaps: task.dataGaps,
+    dataGapsCount: task.dataGaps?.length,
   });
 }
 

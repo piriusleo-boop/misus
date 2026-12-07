@@ -706,12 +706,19 @@ export const ResultadosUnificadosPage: React.FC<{
   }
 
   const cov = task.coverageBreakdown;
-  const hasCoverageDenom = cov ? cov.total_required_keys > 0 : (task.isolationReport ? (task.isolationReport.realCellsCount + task.isolationReport.syntheticCellsCount) > 0 : false);
-  const realPct = cov ? cov.cobertura_real_pct : (task.isolationReport?.realRatioPct ?? 0);
-  const synthPct = cov ? cov.cobertura_sintetica_pct : (task.isolationReport?.syntheticRatioPct ?? 0);
-  const blockPct = cov ? cov.lacunas_pct : 0;
+  const hasCoverageDenom = cov
+    ? cov.denominator_known !== false && cov.total_required_keys > 0
+    : (task.isolationReport ? (task.isolationReport.realCellsCount + task.isolationReport.syntheticCellsCount) > 0 : false);
+  const realPct = cov
+    ? (cov.cobertura_real_pct ?? null)
+    : (task.isolationReport?.realRatioPct ?? null);
+  const synthPct = cov
+    ? (cov.cobertura_sintetica_pct ?? null)
+    : (task.isolationReport?.syntheticRatioPct ?? null);
+  const blockPct = cov ? (cov.lacunas_pct ?? null) : null;
   const isSyntheticOnly =
     (cov ? cov.real_keys_count === 0 && cov.synthetic_keys_count > 0 : (task.isolationReport?.realCellsCount ?? 0) === 0 && (task.isolationReport?.syntheticCellsCount ?? 0) > 0);
+  const relCounts = task.relationSummaryCounts;
 
   return (
     <div className="space-y-5">
@@ -768,7 +775,7 @@ export const ResultadosUnificadosPage: React.FC<{
           <div className="rounded-sm border border-[#CDE6D6] bg-[#EFF8F2] p-3">
             <div className="text-[11px] text-[#185C37]">Dados de fontes oficiais</div>
             <div className="mt-1 text-base font-bold tabular-nums text-[#185C37]">
-              {hasCoverageDenom ? `${realPct}%` : 'Não aplicável'}
+              {hasCoverageDenom && realPct !== null ? `${realPct}%` : 'Indeterminado'}
             </div>
             <div className="text-[11px] text-[#185C37]">
               {cov
@@ -779,7 +786,7 @@ export const ResultadosUnificadosPage: React.FC<{
           <div className="rounded-sm border border-[#EBD5A7] bg-[#FFF8E6] p-3">
             <div className="text-[11px] text-[#7A4B00]">Dados simulados ou estimados</div>
             <div className="mt-1 text-base font-bold tabular-nums text-[#7A4B00]">
-              {hasCoverageDenom ? `${synthPct}%` : 'Não aplicável'}
+              {hasCoverageDenom && synthPct !== null ? `${synthPct}%` : 'Indeterminado'}
             </div>
             <div className="text-[11px] text-[#7A4B00]">
               {cov
@@ -790,7 +797,7 @@ export const ResultadosUnificadosPage: React.FC<{
           <div className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
             <div className="text-[11px] text-[#52657A]">Lacunas sem informação</div>
             <div className="mt-1 text-base font-bold tabular-nums text-[#1E2F42]">
-              {hasCoverageDenom ? `${blockPct}%` : 'Não aplicável'}
+              {hasCoverageDenom && blockPct !== null ? `${blockPct}%` : 'Indeterminado'}
             </div>
             <div className="text-[11px] text-[#52657A]">
               {cov ? `${cov.blocked_keys_count} de ${cov.total_required_keys} itens` : 'Nenhuma lacuna registrada'}
@@ -851,7 +858,7 @@ export const ResultadosUnificadosPage: React.FC<{
         <div className="space-y-4">
           <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
             <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
-              Síntese dos resultados
+              Resposta à pergunta e síntese
             </h3>
             <div className="mt-2.5 whitespace-pre-line rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-4 text-xs leading-relaxed text-[#1E2F42]">
               {cleanInternalCodes(task.aiSynthesis?.summary ?? 'Nenhuma síntese disponível para esta análise.')}
@@ -877,30 +884,72 @@ export const ResultadosUnificadosPage: React.FC<{
                 Síntese factual por dimensão do SUS para o território {task.territory} no período {formatPeriodHuman(task.period)}.
               </p>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {task.matrixSummaries.map((ms) => (
-                  <div key={ms.matrixId} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#1E2F42]">
-                        {formatMatrixNameHuman(ms.matrixId, ms.matrixName)}
-                      </span>
-                      <span className="text-[11px] font-medium text-[#1D4E7A]">
-                        {ms.observedCount} oficial(is) · {ms.missingCount} lacuna(s)
-                      </span>
+                {task.matrixSummaries.map((ms) => {
+                  const findings = ms.keyFindings.length > 0 ? ms.keyFindings : [ms.interpretationRule];
+                  return (
+                    <div key={ms.matrixId} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[#1E2F42]">
+                          {formatMatrixNameHuman(ms.matrixId, ms.matrixName)}
+                        </span>
+                        <span className="text-[11px] font-medium text-[#1D4E7A]">
+                          {ms.observedCount} oficial(is) · {ms.syntheticCount ?? 0} simulado(s) · {ms.missingCount} lacuna(s)
+                        </span>
+                      </div>
+                      {findings.length === 1 ? (
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-[#25364A]">
+                          {cleanInternalCodes(findings[0])}
+                        </p>
+                      ) : (
+                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[#25364A]">
+                          {findings.map((finding, fIdx) => (
+                            <li key={fIdx}>{cleanInternalCodes(finding)}</li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
-                    <p className="mt-1.5 text-[11px] leading-relaxed text-[#25364A]">
-                      {cleanInternalCodes(ms.keyFindings[0] ?? ms.interpretationRule)}
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           )}
 
           {task.relationships && task.relationships.length > 0 && (
             <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
-              <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
-                Relações verificadas entre dimensões ({task.relationships.length})
-              </h3>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-[#1E2F42]">
+                  Relações avaliadas no recorte ({relCounts ? relCounts.evaluatedInScope : task.relationships.length})
+                </h3>
+                {relCounts && (
+                  <div
+                    data-testid="relation-summary-counts"
+                    className="flex flex-wrap gap-1.5 text-[11px]"
+                  >
+                    <span className="rounded-sm border border-[#CDE6D6] bg-[#EFF8F2] px-2 py-0.5 font-medium text-[#185C37]">
+                      Compatíveis: {relCounts.compatible}
+                    </span>
+                    {relCounts.partiallyExecuted > 0 && (
+                      <span className="rounded-sm border border-[#9EC0DE] bg-[#E8F2FC] px-2 py-0.5 font-medium text-[#163D61]">
+                        Parciais: {relCounts.partiallyExecuted}
+                      </span>
+                    )}
+                    <span className="rounded-sm border border-[#EBD5A7] bg-[#FFF8E6] px-2 py-0.5 font-medium text-[#7A4B00]">
+                      Insuficientes: {relCounts.insufficientData}
+                    </span>
+                    <span className="rounded-sm border border-[#D8E2EC] bg-[#F7FAFC] px-2 py-0.5 font-medium text-[#4F647A]">
+                      Sem contrato direto: {relCounts.uncontracted + relCounts.candidateBlocked}
+                    </span>
+                    {relCounts.blockedCompatR > 0 && (
+                      <span className="rounded-sm border border-[#E2A6A6] bg-[#FDF2F2] px-2 py-0.5 font-medium text-[#7A2020]">
+                        Bloqueadas: {relCounts.blockedCompatR}
+                      </span>
+                    )}
+                    <span className="rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-0.5 text-[#52657A]">
+                      Fora do recorte (não avaliadas): {relCounts.notEvaluated}
+                    </span>
+                  </div>
+                )}
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
@@ -911,29 +960,41 @@ export const ResultadosUnificadosPage: React.FC<{
                     </tr>
                   </thead>
                   <tbody>
-                    {task.relationships.map((rel, idx) => (
-                      <tr key={`${rel.fromMatrix}-${rel.toMatrix}-${idx}`} className="border-b border-[#EDF2F7]">
-                        <td className="px-3 py-2 font-medium text-[#1E2F42]">
-                          {formatMatrixNameHuman(rel.fromMatrix)} → {formatMatrixNameHuman(rel.toMatrix)}
-                        </td>
-                        <td className="px-3 py-2">
-                          <span
-                            className={`inline-block rounded-sm px-2 py-0.5 text-[11px] font-semibold ${
-                              rel.status === 'COMPATIVEL'
-                                ? 'bg-[#E7F4EC] text-[#185C37]'
-                                : 'bg-[#FFF5E0] text-[#7A4B00]'
-                            }`}
-                          >
-                            {rel.status === 'COMPATIVEL'
-                              ? 'Compatível no recorte'
+                    {task.relationships.map((rel, idx) => {
+                      const badgeCls =
+                        rel.status === 'COMPATIVEL'
+                          ? 'bg-[#E7F4EC] text-[#185C37]'
+                          : rel.status === 'PARCIALMENTE_EXECUTADA'
+                            ? 'bg-[#E8F2FC] text-[#163D61]'
+                            : rel.status === 'NAO_CONTRATADA'
+                              ? 'bg-[#F1F5F9] text-[#475569]'
+                              : rel.status === 'BLOQUEADA'
+                                ? 'bg-[#FDF2F2] text-[#7A2020]'
+                                : 'bg-[#FFF5E0] text-[#7A4B00]';
+                      const badgeLabel =
+                        rel.status === 'COMPATIVEL'
+                          ? 'Compatível no recorte'
+                          : rel.status === 'PARCIALMENTE_EXECUTADA'
+                            ? 'Executada parcialmente'
+                            : rel.status === 'NAO_CONTRATADA'
+                              ? 'Sem contrato direto'
                               : rel.status === 'BLOQUEADA'
                                 ? 'Bloqueada'
-                                : 'Sem dados suficientes'}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2 text-[#4F647A]">{formatMatrixBlockHuman(rel.reason)}</td>
-                      </tr>
-                    ))}
+                                : 'Sem dados suficientes';
+                      return (
+                        <tr key={`${rel.fromMatrix}-${rel.toMatrix}-${idx}`} className="border-b border-[#EDF2F7]">
+                          <td className="px-3 py-2 font-medium text-[#1E2F42]">
+                            {formatMatrixNameHuman(rel.fromMatrix)} → {formatMatrixNameHuman(rel.toMatrix)}
+                          </td>
+                          <td className="px-3 py-2">
+                            <span className={`inline-block rounded-sm px-2 py-0.5 text-[11px] font-semibold ${badgeCls}`}>
+                              {badgeLabel}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-[#4F647A]">{formatMatrixBlockHuman(rel.reason)}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

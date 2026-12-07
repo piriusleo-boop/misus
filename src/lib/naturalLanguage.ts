@@ -10,11 +10,13 @@ import type {
   DataNature,
   EpistemicState,
   ExecutionMode,
+  FactorEvaluationState,
   MatrixId,
   OrchestrationPolicy,
   ProfileId,
   TerritoryType,
 } from '../../shared/contracts/misus.ts';
+import { MATRICES_MI, PROFILES_MIS } from '../../shared/registry/catalogs.ts';
 
 export type AuditAxisCode = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L';
 
@@ -128,30 +130,11 @@ export function formatDataNatureNotice(nature: DataNature | string): string {
   );
 }
 
-/* ========================= TEMAS E DIMENSÕES EM PORTUGUÊS NATURAL ========================= */
+/* ========================= TEMAS E DIMENSÕES EM PORTUGUÊS NATURAL (FONTE CANÔNICA ÚNICA) ========================= */
 
-export const MATRIX_HUMAN_NAMES: Record<MatrixId, string> = {
-  MI01: 'Base jurídica e constitucional do SUS',
-  MI02: 'Estrutura organizativa e governança',
-  MI03: 'Comissões intergestores e pactuação federativa',
-  MI04: 'Políticas de saúde e programas prioritários',
-  MI05: 'Participação e controle social',
-  MI06: 'Situação epidemiológica e saúde da população',
-  MI07: 'Condições de vida e determinantes sociais',
-  MI08: 'Rede física de serviços e infraestrutura',
-  MI09: 'Profissionais e força de trabalho em saúde',
-  MI10: 'Insumos, medicamentos e tecnologias',
-  MI11: 'Sistemas de informação e registros em saúde',
-  MI12: 'Atenção primária e acesso inicial',
-  MI13: 'Atenção especializada, internações e filas',
-  MI14: 'Orçamento, transferências e execução financeira',
-  MI15: 'Gestão contábil, prestação de contas e conformidade',
-  MI16: 'Avaliação de resultados e desempenho do sistema',
-  MI17: 'Cooperação técnica, pesquisa e inovação',
-  MI18: 'Riscos, emergências e vulnerabilidades sanitárias',
-  MI19: 'Comunicação pública e transparência',
-  MI20: 'Síntese institucional e visão integrada',
-};
+export const MATRIX_HUMAN_NAMES: Record<MatrixId, string> = Object.fromEntries(
+  MATRICES_MI.map((m) => [m.id, m.name]),
+) as Record<MatrixId, string>;
 
 export function formatMatrixNameHuman(matrixId: MatrixId | string, fallbackName?: string): string {
   if (matrixId in MATRIX_HUMAN_NAMES) {
@@ -160,72 +143,15 @@ export function formatMatrixNameHuman(matrixId: MatrixId | string, fallbackName?
   return fallbackName ? cleanInternalCodes(fallbackName) : 'Dimensão de análise';
 }
 
-export const PROFILE_HUMAN_NAMES: Record<ProfileId, { title: string; subtitle: string }> = {
-  'MIS-01': {
-    title: 'Avaliação de políticas e programas de saúde',
-    subtitle: 'Verifica a estrutura, cobertura e resultados das políticas públicas do SUS.',
-  },
-  'MIS-02': {
-    title: 'Desigualdades regionais em saúde',
-    subtitle: 'Compara condições de saúde, acesso e infraestrutura entre territórios.',
-  },
-  'MIS-03': {
-    title: 'Financiamento e aplicação de recursos no SUS',
-    subtitle: 'Analisa receitas, despesas em saúde, repasses federativos e cumprimento do piso constitucional.',
-  },
-  'MIS-04': {
-    title: 'Capacidade da rede de serviços e leitos',
-    subtitle: 'Examina estabelecimentos, leitos, equipamentos e cobertura de atendimento.',
-  },
-  'MIS-05': {
-    title: 'Força de trabalho e profissionais de saúde',
-    subtitle: 'Avalia disponibilidade, distribuição e suficiência das equipes de saúde.',
-  },
-  'MIS-06': {
-    title: 'Atenção primária à saúde',
-    subtitle: 'Acompanha a porta de entrada do SUS, equipes de saúde da família e cobertura populacional.',
-  },
-  'MIS-07': {
-    title: 'Atenção especializada, exames e filas de espera',
-    subtitle: 'Investiga tempos de espera, demanda reprimida e capacidade de média e alta complexidade.',
-  },
-  'MIS-08': {
-    title: 'Situação epidemiológica e doenças prioritárias',
-    subtitle: 'Reúne indicadores de mortalidade, internações e vigilância em saúde.',
-  },
-  'MIS-09': {
-    title: 'Acesso a medicamentos e tecnologias em saúde',
-    subtitle: 'Analisa disponibilidade de insumos, incorporação tecnológica e assistência farmacêutica.',
-  },
-  'MIS-10': {
-    title: 'Governança federativa e pactuação no SUS',
-    subtitle: 'Examina responsabilidades entre União, estados e municípios e espaços de decisão conjunta.',
-  },
-  'MIS-11': {
-    title: 'Participação social e transparência',
-    subtitle: 'Avalia conselhos de saúde, controle social e acesso público às informações.',
-  },
-  'MIS-12': {
-    title: 'Diagnóstico integrado do SUS no território',
-    subtitle: 'Reúne visão abrangente de saúde da população, rede assistencial, financiamento e alternativas de ação.',
-  },
-  'MIS-13': {
-    title: 'Preparação para emergências e riscos sanitários',
-    subtitle: 'Avalia capacidade de resposta a surtos, desastres e sobrecargas assistenciais.',
-  },
-  'MIS-14': {
-    title: 'Qualidade das informações e registros de saúde',
-    subtitle: 'Verifica cobertura, atualização e consistência das bases públicas de informação.',
-  },
-  'MIS-15': {
-    title: 'Prestação de contas e conformidade na gestão',
-    subtitle: 'Analisa transparência fiscal, relatórios de gestão e cumprimento de normas públicas.',
-  },
-  'MIS-16': {
-    title: 'Comparação de alternativas e planejamento estratégico',
-    subtitle: 'Compara caminhos possíveis de atuação considerando benefícios, riscos e limites legais.',
-  },
-};
+export const PROFILE_HUMAN_NAMES: Record<ProfileId, { title: string; subtitle: string }> = Object.fromEntries(
+  PROFILES_MIS.map((p) => [
+    p.id,
+    {
+      title: p.name,
+      subtitle: `${p.outputs.charAt(0).toUpperCase()}${p.outputs.slice(1)} (${p.grain}).`,
+    },
+  ]),
+) as Record<ProfileId, { title: string; subtitle: string }>;
 
 export function formatProfileNameHuman(profileId: ProfileId | string, fallbackTitle?: string): string {
   if (profileId in PROFILE_HUMAN_NAMES) {
@@ -749,8 +675,17 @@ export function formatRecommendedActionHuman(raw: string | null | undefined): st
 }
 
 /**
- * Traduz um fator individual K01–K08 da Metamatriz K para apresentação humana clara (P07.1),
- * distinguindo explicitamente Atendido (pass=1), Impedimento (pass=0) e Não aplicável (applicable=false).
+ * Normaliza identificadores curtos ('K02') e completos ('K02_KEYS_EXPLICIT') para o código canônico K01–K08.
+ */
+export function normalizeCompatFactorCode(factorId: string): string {
+  const m = String(factorId ?? '').trim().toUpperCase().match(/^(K0[1-8])\b|^(K0[1-8])_/);
+  return m ? (m[1] ?? m[2] ?? String(factorId)) : String(factorId ?? '');
+}
+
+/**
+ * Traduz um fator individual K01–K08 da Metamatriz K para apresentação humana clara (P07.1 / T29),
+ * normalizando IDs curtos e completos e distinguindo Atendido (pass=1), Impedimento (pass=0),
+ * Não aplicável (applicable=false / NA_VERIFIED) e Não avaliado (NOT_EVALUATED).
  */
 export function formatCompatFactorHuman(factor: {
   factorId: string;
@@ -758,6 +693,9 @@ export function formatCompatFactorHuman(factor: {
   pass: 0 | 1;
   applicable: boolean;
   witness: string;
+  evaluationState?: FactorEvaluationState;
+  applicabilityReason?: string | null;
+  reasonCode?: string | null;
 }): {
   title: string;
   statusLabel: string;
@@ -765,6 +703,7 @@ export function formatCompatFactorHuman(factor: {
   explanation: string;
   action: string;
 } {
+  const code = normalizeCompatFactorCode(factor.factorId);
   const titles: Record<string, string> = {
     K01: 'Contrato da relação',
     K02: 'Correspondência no recorte',
@@ -776,20 +715,34 @@ export function formatCompatFactorHuman(factor: {
     K08: 'Verificação de origem e validade',
   };
 
-  const title = titles[factor.factorId] ?? 'Critério de compatibilidade';
+  const title = titles[code] ?? 'Critério de compatibilidade';
 
-  if (factor.applicable === false) {
+  if (factor.evaluationState === 'NOT_EVALUATED') {
+    return {
+      title,
+      statusLabel: 'Não avaliado',
+      tone: 'slate',
+      explanation: 'Este critério não foi avaliado porque a relação não entrou no recorte selecionado.',
+      action: '',
+    };
+  }
+
+  if (factor.applicable === false || factor.evaluationState === 'NA_VERIFIED') {
+    const cleanReason =
+      factor.applicabilityReason && factor.applicabilityReason.trim().length > 0
+        ? cleanInternalCodes(factor.applicabilityReason)
+        : 'Este critério não se aplica a esta relação.';
     return {
       title,
       statusLabel: 'Não aplicável',
       tone: 'slate',
-      explanation: 'Este critério não se aplica a esta relação.',
+      explanation: cleanReason,
       action: '',
     };
   }
 
   if (factor.pass === 1) {
-    switch (factor.factorId) {
+    switch (code) {
       case 'K01':
         return {
           title,
@@ -866,7 +819,7 @@ export function formatCompatFactorHuman(factor: {
   }
 
   // factor.pass === 0
-  switch (factor.factorId) {
+  switch (code) {
     case 'K01':
       return {
         title,
@@ -875,7 +828,25 @@ export function formatCompatFactorHuman(factor: {
         explanation: 'Não existe uma regra validada para relacionar diretamente estas dimensões.',
         action: 'Os resultados individuais permanecem disponíveis.',
       };
-    case 'K02':
+    case 'K02': {
+      if (factor.reasonCode === 'K02_MISSING_LEFT_DATA') {
+        return {
+          title,
+          statusLabel: 'Impedimento',
+          tone: 'rose',
+          explanation: 'Faltam informações na dimensão de origem para calcular esta relação no recorte.',
+          action: 'Os dados da dimensão de destino permanecem disponíveis individualmente.',
+        };
+      }
+      if (factor.reasonCode === 'K02_MISSING_RIGHT_DATA') {
+        return {
+          title,
+          statusLabel: 'Impedimento',
+          tone: 'rose',
+          explanation: 'Faltam informações na dimensão de destino para calcular esta relação no recorte.',
+          action: 'Os dados da dimensão de origem permanecem disponíveis individualmente.',
+        };
+      }
       return {
         title,
         statusLabel: 'Impedimento',
@@ -883,6 +854,7 @@ export function formatCompatFactorHuman(factor: {
         explanation: 'Não há informações suficientes para relacionar estas duas dimensões no mesmo recorte.',
         action: 'Consulte os dados disponíveis de cada dimensão. A relação será calculada se existirem informações compatíveis.',
       };
+    }
     case 'K03':
       return {
         title,
@@ -892,13 +864,20 @@ export function formatCompatFactorHuman(factor: {
         action: 'A comparação exige uma correspondência ou regra de distribuição validada.',
       };
     case 'K04':
+      return {
+        title,
+        statusLabel: 'Impedimento',
+        tone: 'rose',
+        explanation: 'O período ou a vigência das informações não está compatibilizado para esta relação.',
+        action: 'Conferir a janela temporal e aplicar transformação temporal autorizada, se aplicável.',
+      };
     case 'K05':
       return {
         title,
         statusLabel: 'Impedimento',
         tone: 'rose',
-        explanation: 'As informações referem-se a períodos ou territórios não comparáveis.',
-        action: 'Use o mesmo recorte ou uma correspondência validada.',
+        explanation: 'O território ou a versão da malha territorial não está compatibilizado para esta relação.',
+        action: 'Verificar o cadastro territorial ou uma hierarquia/ponte documentada.',
       };
     case 'K06':
       return {

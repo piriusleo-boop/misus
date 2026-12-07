@@ -1611,8 +1611,58 @@ function runNayaHeptavalent(payload: Record<string, unknown>): {
       condition,
       disjointFromOthers: Boolean(rec?.disjointFromOthers),
       hasSupport: Boolean(rec?.hasSupport),
+      grammarExpressibilityTested:
+        rec?.grammarExpressibilityTested !== undefined ? Boolean(rec.grammarExpressibilityTested) : true,
+      fromUnknownData: Boolean(rec?.fromUnknownData),
     };
   });
+
+  // Never emit B0 or classify unsupported marks as valid B1–B7
+  const supportedPerspectives = parsed.filter((p) => p.hasSupport);
+  if (supportedPerspectives.length === 0) {
+    return {
+      formulaUsed: 'P(target) ∈ 2^{A,N,E} \\ {∅} (sem B0; requer suporte explícito)',
+      output: {
+        targetId,
+        subsetMarks: [],
+        nayaCode: null,
+        nayaLabel: 'Sem classificação NAYA: nenhuma perspectiva possui suporte verificável (proibido emitir B0 ou B4 por desconhecimento).',
+        epistemicState: 'NÃO_VERIFICADO',
+        b3ConflictDetected: false,
+        b3ConflictReason: null,
+        unsupportedBlocked: true,
+        arithmeticOperationsProhibited: true,
+        perspectivesEvaluated: parsed.length,
+      },
+      assumptions: ['Ausência de suporte não gera B0 nem B4.'],
+      caveats: ['Rótulos NAYA exigem suporte e condição explícitos (§6).'],
+    };
+  }
+
+  // Guard against converting unknown/missing data into B4 ({E}) without grammar expressibility test (Seção 12)
+  const invalidEPerspective = parsed.find(
+    (p) => p.mark === 'E' && (p.fromUnknownData || !p.grammarExpressibilityTested || !p.hasSupport),
+  );
+  if (invalidEPerspective) {
+    return {
+      formulaUsed: 'P(target) ∈ 2^{A,N,E} \\ {∅} (B4–B7 exigem teste explícito de expressibilidade na gramática, nunca desconhecimento)',
+      output: {
+        targetId,
+        subsetMarks: [],
+        nayaCode: null,
+        nayaLabel:
+          'Bloqueado (NAYA): desconhecido ou ausência de dados não pode ser convertido automaticamente em B4 ({E}) sem teste explícito de expressibilidade.',
+        epistemicState: 'INSUFICIENTE',
+        b3ConflictDetected: false,
+        b3ConflictReason: null,
+        unknownToB4Blocked: true,
+        arithmeticOperationsProhibited: true,
+        perspectivesEvaluated: parsed.length,
+      },
+      assumptions: ['Lacuna de dados/desconhecimento permanece como INSUFICIENTE (⊥), distinta de inexpressibilidade gramatical B4.'],
+      caveats: ['Proibido converter falta de dados em B4–B7 (Seção 12).'],
+    };
+  }
 
   const marks = new Set<'A' | 'N' | 'E'>(parsed.map((p) => p.mark));
   const hasA = marks.has('A');
@@ -1646,6 +1696,7 @@ function runNayaHeptavalent(payload: Record<string, unknown>): {
       subsetMarks: orderedKey.split(','),
       nayaCode: b3ConflictDetected ? 'CONFLITO_REAL_B3' : classification.code,
       nayaLabel: b3ConflictDetected ? b3ConflictReason : classification.label,
+      epistemicState: b3ConflictDetected ? 'CONFLITANTE' : 'CALCULADO',
       b3ConflictDetected,
       b3ConflictReason,
       arithmeticOperationsProhibited: true,

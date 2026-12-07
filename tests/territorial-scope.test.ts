@@ -676,7 +676,7 @@ test('RT28 & RT29 & RT30 & RT31: executeDirectedCrossing em strictFactualMode ex
     universeTo: 'MUNICIPIO_IBGE7_COMPETENCIA',
     strictFactualMode: true,
   });
-  assert.equal(fanoutCrossing.joinAnalysis.manyToManyDetected, true);
+  assert.equal(fanoutCrossing.joinAnalysis?.manyToManyDetected, true);
   assert.ok(fanoutCrossing.blockers.length >= 1);
 });
 
@@ -700,14 +700,15 @@ test('RT33 & RT34 & RT36 & RT37 & RT38: Sumários analíticos por matriz, sínte
   assert.ok(Array.isArray(task.comparisons));
   assert.ok(Array.isArray(task.dataGaps));
 
-  // RT36: Deterministic synthesis contains the 6 required analytical sections (§11.3)
+  // RT36: Deterministic synthesis contains the 6 required answer-first analytical sections
+  // (Updated per Continuity Maintenance Order §14 & §17: answer-first section 1 and "Relações avaliadas no recorte" in section 3.)
   const summaryText = task.aiSynthesis?.summary ?? '';
-  assert.match(summaryText, /1\. Recorte analisado/);
-  assert.match(summaryText, /2\. Achados factuais por dimensão/);
-  assert.match(summaryText, /3\. Relações verificadas entre dimensões/);
-  assert.match(summaryText, /4\. Comparações temporais e territoriais/);
-  assert.match(summaryText, /5\. Lacunas e bloqueios epistêmicos/);
-  assert.match(summaryText, /6\. Implicações para decisão e revisão humana/);
+  assert.match(summaryText, /1\. Resposta à pergunta/);
+  assert.match(summaryText, /2\. Achados por dimensão/);
+  assert.match(summaryText, /3\. Relações avaliadas no recorte/);
+  assert.match(summaryText, /4\. Comparações e cenários/);
+  assert.match(summaryText, /5\. Lacunas e ações corretivas/);
+  assert.match(summaryText, /6\. Limites e revisão humana/);
 
   // RT37 & RT38: CSV export preserves null values as "" (never 0) and includes blocked dataGaps with missing_or_block_reason
   const mmOrch = new MetaMatrixOrchestrator();

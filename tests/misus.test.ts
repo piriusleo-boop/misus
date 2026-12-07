@@ -2167,8 +2167,8 @@ test('P10 / NC07 (§19): 20×20 directed Metamatrix K, full factorized Compat_r(
   assert.equal(missingKeys.compatR.compatValue, 0);
   assert.equal(missingKeys.status, 'INSUFFICIENT');
   assert.ok(missingKeys.compatR.failedFactors.includes('K02_KEYS_EXPLICIT'));
-  assert.equal(missingKeys.joinAnalysis.cardinality, 'EMPTY');
-  assert.equal(missingKeys.joinAnalysis.outputRowCount, 0);
+  assert.equal(missingKeys.joinAnalysis?.cardinality, 'EMPTY');
+  assert.equal(missingKeys.joinAnalysis?.outputRowCount, 0);
 
   const emptyKeys = executeDirectedCrossing({ fromMatrix: 'MI14', toMatrix: 'MI15', leftKeys: [], rightKeys: [] });
   assert.equal(emptyKeys.compatR.compatValue, 0);

@@ -357,7 +357,7 @@ export const MATRICES_MI: MatrixSpec[] = [
   {
     id: 'MI20',
     codeNumber: 20,
-    name: 'Proveniência',
+    name: 'Proveniência e rastreabilidade',
     grain: 'fonte × acesso × claim × versão',
     minimumColumns: ['âncora', 'evidência', 'origem', 'teste', 'dependência', 'auditoria'],
     functionSummary: 'Trilha e revogação; nenhum resultado sem cadeia rastreável.',

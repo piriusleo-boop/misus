@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/misus.test.ts tests/auto-data.test.ts tests/natural-language.test.ts tests/territorial-scope.test.ts tests/analysis-visualization.test.ts"
+    "test": "tsx --test tests/misus.test.ts tests/auto-data.test.ts tests/natural-language.test.ts tests/territorial-scope.test.ts tests/analysis-visualization.test.ts tests/continuity-metamatrix.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",
