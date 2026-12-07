@@ -3483,12 +3483,26 @@ export interface TaskRelationshipSummary {
 }
 
 export interface TaskComparisonSummary {
+  comparisonId?: string;
   matrixId?: MatrixId;
   variableId?: string;
   variableName: string;
   label: string;
-  kind: 'TEMPORAL' | 'TERRITORIAL';
+  kind: 'TEMPORAL' | 'TERRITORIAL' | 'ECONOMIC_COMPARATIVE' | 'COMPOSITE_MULTITERRITORIAL';
+  purposeKind?: 'TEMPORAL' | 'TERRITORIAL' | 'ECONOMIC_COMPARATIVE' | 'COMPOSITE_MULTITERRITORIAL';
   available: boolean;
+  baseLabel?: string | null;
+  comparatorLabel?: string | null;
+  baseValue?: number | null;
+  comparatorValue?: number | null;
+  absoluteDiff?: number | null;
+  relativeDiffPct?: number | null;
+  unit?: string | null;
+  coverageText?: string | null;
+  status?: OperationalStatus;
+  interpretation?: string | null;
+  reportKey?: string | null;
+  constraints?: string[];
   summary: string;
   reason: string;
   blockReason: string | null;
@@ -3517,6 +3531,109 @@ export type FieldBindingState =
   | 'CATALOG_ONLY'
   | 'MISSING_BINDING'
   | 'RESTRICTED';
+
+export interface ExplanationContent {
+  targetType:
+    | 'CELL'
+    | 'DIMENSION'
+    | 'AGGREGATE'
+    | 'COMPARISON'
+    | 'METAMATRIX_CELL'
+    | 'VIEW'
+    | 'GAP'
+    | 'HYPEREDGE'
+    | 'CATALOG_FIELD';
+  targetRef?: string;
+  taskRef?: string;
+  snapshotRef?: string;
+  version?: string;
+  shortText?: string;
+  question?: string;
+  meaning?: string;
+  scopeText?: string;
+  howObtained?: string;
+  resultText?: string;
+  interpretation?: string;
+  coverageText?: string;
+  provenanceText?: string;
+  validityText?: string;
+  limitations?: string[];
+  gapsAndActions?: string[];
+  dependencyRefs?: string[];
+  evidenceRefs?: string[];
+  whatItMeans: string;
+  shortAnswer: string;
+  whatItAnswers: string;
+  exactScope: {
+    dimension?: string;
+    indicator?: string;
+    territory?: string;
+    period?: string;
+    stratum?: string;
+    grain?: string;
+    unit?: string;
+    universe?: string;
+    definitionVersion?: string;
+    axisRow?: string;
+    axisColumn?: string;
+  };
+  originAndMethod: {
+    originClass: string;
+    sourceOrMethod: string;
+    acquisitionStatus?: string;
+    queriedAt?: string;
+  };
+  howItWasCalculated: {
+    operationLabel: string;
+    symbolicFormula: string;
+    substitutedFormula: string;
+    inputsUsed: Array<{
+      symbol: string;
+      label: string;
+      value: number | string | null;
+      unit: string;
+      origin: string;
+    }>;
+    stepByStepLines: string[];
+  };
+  substantiveInterpretation: string;
+  coverageAndQuality: {
+    coverageText: string;
+    observedCount?: number;
+    simulatedCount?: number;
+    missingCount?: number;
+    totalCount?: number | null;
+    coveragePct?: number | null;
+    masksSummary: string;
+    statusLabel: string;
+  };
+  limitationsAndProhibitions: string[];
+  missingnessAndRemediation: {
+    isMissingOrBlocked: boolean;
+    reason: string | null;
+    remediation: string | null;
+    recommendedDatasets: string[];
+  };
+  technicalTrace: {
+    targetRef: string;
+    snapshotRef?: string;
+    lineageIds?: string[];
+    scopeReceiptSha256?: string | null;
+    contentSha256?: string | null;
+    compatRFactors?: Array<{
+      factorId: string;
+      status: string;
+      witness: string;
+    }>;
+    dependencyInfo?: {
+      nodeId?: string;
+      revoked?: boolean;
+      revocationReason?: string | null;
+      upstreamCount?: number;
+      downstreamCount?: number;
+    };
+  };
+}
 
 export interface AnalysisFieldDescriptor {
   /** Chave única: `${matrixId}::${fieldId}::${definitionVersion}::${unitId ?? 'NONE'}::${grain}::${role}` */
@@ -3607,6 +3724,9 @@ export interface ElementaryOperationSpec {
   numeratorFieldId?: string;
   denominatorFieldId?: string;
   scaleFactor?: number;
+  allowSignedRelativeBase?: boolean;
+  variableKind?: VariableDataKind;
+  expectedUniverseCount?: number;
   groupByFieldIds: string[];
   orderBy?: Array<{ fieldId: string; direction: 'ASC' | 'DESC' }>;
 }
@@ -3840,6 +3960,19 @@ export interface MatrixViewCell {
   revoked: boolean;
   missingOrBlockReason?: string | null;
   reportKey: string;
+  cellKind?:
+    | 'DATA'
+    | 'ZERO_MEASURED'
+    | 'SYNTHETIC'
+    | 'GAP'
+    | 'EMPTY'
+    | 'DIMENSION'
+    | 'AGGREGATE'
+    | 'DIFF'
+    | 'REVOKED'
+    | 'CONFLICT';
+  acquisitionOutcome?: DataAcquisitionOutcome;
+  shortExplanation?: string;
 }
 
 export interface MatrixViewSpec {
@@ -3876,6 +4009,9 @@ export interface MatrixViewSpec {
     syntheticCount: number;
     blockedCount: number;
   };
+  selectedIndicatorId?: string;
+  disambiguationNote?: string | null;
+  explanation?: ExplanationContent;
 }
 
 export interface DirectedRelationExecutionRecord {
@@ -3888,6 +4024,7 @@ export interface DirectedRelationExecutionRecord {
   contractId?: string | null;
   route?: RouteId | string | null;
   operatorType: MetamatrixGridCell['operatorType'];
+  operatorDispatched?: MetamatrixCrossingResult['operatorDispatched'];
   reverseExists: boolean;
   nonSymmetricConfirmed: boolean;
   executionStatus:
@@ -3905,6 +4042,9 @@ export interface DirectedRelationExecutionRecord {
   reportKey: string;
   reasonCode?: CompatReasonCode;
   envelope?: AnalyticalEnvelope;
+  evaluatedInScope?: boolean;
+  notApplicableDetails?: string | null;
+  explanation?: ExplanationContent;
 }
 
 export interface CellReportRef {
@@ -4026,8 +4166,10 @@ export interface CellAnalysisReportRecord {
     prohibitedUses: string[];
     susDisclaimer: string;
   };
+  explanation?: ExplanationContent;
 }
 
 export type Provenance24Fields = ProvenanceRecord;
+
 
 

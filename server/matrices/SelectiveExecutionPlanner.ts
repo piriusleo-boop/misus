@@ -82,6 +82,7 @@ import {
   getProfileContract,
   validateProfileContract,
 } from './MatrixContractEngine.ts';
+import { evaluateMatchedPairRate, evaluatePartialSumEnvelope } from '../methods/MathematicalKernel.ts';
 import { resolveMetamatrixCell } from './MetaMatrixEngine.ts';
 
 export interface SelectivePlanningInput {
@@ -2172,9 +2173,65 @@ export function buildAnalysisPlanPreview(
   };
 }
 
+function isStockVariableCell(c: MISUSDataCell, opSpec?: ElementaryOperationSpec): boolean {
+  if (opSpec?.variableKind === 'STOCK_FLOW_QUEUE') return true;
+  if (c.matrix_id === 'MI01' && /^pop_|populac/i.test(c.variable_id)) return true;
+  if (/^(pop_total|populacao_total|cnes_estabelecimentos_sus|workforce_cbo_fte|queue_stock_balance|leitos_|estabelecimentos_|profissionais_|habitantes)/i.test(c.variable_id)) {
+    return true;
+  }
+  const tpl = MATRIX_REQUIRED_VARIABLES.find(
+    (v) => v.matrix_id === c.matrix_id && v.variable_id === c.variable_id,
+  );
+  if (tpl?.variable_kind === 'STOCK_FLOW_QUEUE') return true;
+  return /\b(popula[çc][ãa]o|habitantes|leitos|estabelecimentos|profissionais|estoque|saldo_fila)\b/i.test(
+    `${c.variable_name} ${c.unit}`,
+  );
+}
+
+function isIntensiveOrRatioUnit(unit: string): boolean {
+  const u = unit.trim();
+  if (!u) return false;
+  return (
+    u.includes('%') ||
+    /p\.p\.|pontos?\s+percentuais?|por\s+\d+|\/\s*\d+|taxa|propor[çc][ãa]o|raz[ãa]o|[íi]ndice|raz[ãa]o|coeficiente|R\$\s*\/\s*hab|dias?\s+m[ée]di/i.test(
+      u,
+    )
+  );
+}
+
+function getCellDefinitionVersion(c: MISUSDataCell): string {
+  return (
+    c.scopeBinding?.definitionVersion ??
+    c.syntheticSpecMeta?.measure_definition_version ??
+    `v${c.version ?? 1}`
+  );
+}
+
+function getCellPairGrainKey(c: MISUSDataCell): string {
+  const terr = c.scopeBinding?.territoryId || c.syntheticSpecMeta?.territory_id || c.territory;
+  const period = c.scopeBinding?.period || c.syntheticSpecMeta?.reference_period || c.period;
+  const stratum = c.scopeBinding?.stratum || c.syntheticSpecMeta?.stratum_id || c.stratum || 'GERAL';
+  const defVer = getCellDefinitionVersion(c);
+  return `${terr}::${period}::${stratum}::${defVer}`;
+}
+
+function getStrictEntityKey(c: MISUSDataCell): string | null {
+  const entity =
+    (c.scopeBinding?.entityKey && c.scopeBinding.entityKey.trim()) ||
+    (c.entity_id && c.entity_id.trim()) ||
+    '';
+  return entity.length > 0 ? entity : null;
+}
+
+function roundForDisplay(n: number, maxDecimals = 4): number {
+  if (!Number.isFinite(n)) return n;
+  const factor = Math.pow(10, maxDecimals);
+  return Math.round((n + Number.EPSILON) * factor) / factor;
+}
+
 /**
  * Executes a Data Analyst Elementary Operation over a set of resolved `MISUSDataCell[]`
- * with strict unit, denominator, period, and domain validation (P08).
+ * with strict unit, denominator, period, mask, and domain validation (EX13–EX16).
  */
 export function executeElementaryOperation(params: {
   operation: ElementaryOperationSpec | ElementaryOperationId;
@@ -2186,6 +2243,8 @@ export function executeElementaryOperation(params: {
   admissible: boolean;
   status: OperationalStatus;
   epistemicState: EpistemicState;
+  dataNature: DataNature | 'NONE';
+  derivedFromSimulation: boolean;
   value: number | null;
   formattedValue: string;
   unit: string;
@@ -2201,7 +2260,10 @@ export function executeElementaryOperation(params: {
     unit: string;
     sourceRef: string;
   }>;
+  coverageText: string;
+  errorCode: string | null;
   blockReason: string | null;
+  limitations: string[];
   inputCellsUsed: MISUSDataCell[];
 } {
   const { cells } = params;
@@ -2220,32 +2282,89 @@ export function executeElementaryOperation(params: {
         }
       : params.operation;
 
-  const activeCells = cells.filter((c) => !c.revoked);
-
   const matchField = (c: MISUSDataCell, fId: string): boolean =>
     c.variable_id === fId ||
     c.variable_name === fId ||
     `${c.matrix_id}::${c.variable_id}` === fId ||
     fId.startsWith(`${c.matrix_id}::${c.variable_id}::`);
 
-  const targetCells =
+  const allMatchingScope =
     operation.inputFieldIds.length > 0
-      ? activeCells.filter((c) => operation.inputFieldIds.some((f) => matchField(c, f)))
-      : activeCells;
+      ? cells.filter((c) => operation.inputFieldIds.some((f) => matchField(c, f)))
+      : cells;
 
-  const numericCells = targetCells.filter(
-    (c): c is MISUSDataCell & { value: number } =>
+  const revokedCells = allMatchingScope.filter((c) => Boolean(c.revoked) || c.system_to != null);
+  const quarantinedCells = allMatchingScope.filter(
+    (c) => !c.revoked && c.system_to == null && Boolean(c.quarantine_reason),
+  );
+  const activeCells = allMatchingScope.filter(
+    (c) => !c.revoked && c.system_to == null && !c.quarantine_reason,
+  );
+
+  // Strict type error detection: reject non-finite numbers, strings, booleans without silent coercion
+  const typeErrorCells = activeCells.filter(
+    (c) =>
+      c.value !== null &&
+      c.value !== undefined &&
+      (typeof c.value !== 'number' || !Number.isFinite(c.value)),
+  );
+
+  // Strict mask validation (EX13 / E08): undefined masks are NEVER coerced to 1
+  const isStrictMaskValid = (c: MISUSDataCell): c is MISUSDataCell & { value: number } => {
+    if (typeof c.value !== 'number' || !Number.isFinite(c.value)) return false;
+    if (c.value_defined_mask !== 1 || c.admissibility_mask !== 1) return false;
+    if (c.epistemic_state === 'CONFLITANTE' || c.epistemic_state === 'INSUFICIENTE' || c.epistemic_state === 'NÃO_VERIFICADO') {
+      return false;
+    }
+    if (c.data_nature === 'REAL' && c.epistemic_state === 'OBSERVADO' && c.observation_mask !== 1) {
+      return false;
+    }
+    return true;
+  };
+
+  const numericCells = activeCells.filter(isStrictMaskValid);
+  const maskExcludedCells = activeCells.filter(
+    (c) =>
       typeof c.value === 'number' &&
       Number.isFinite(c.value) &&
-      c.value_defined_mask !== 0 &&
-      c.admissibility_mask !== 0,
+      !isStrictMaskValid(c),
   );
-  const missingCells = targetCells.filter(
+  const missingCells = activeCells.filter(
     (c) => c.value === null || c.value === undefined || c.value_defined_mask === 0,
   );
 
   const fmtNum = (n: number, u?: string | null): string =>
     `${n.toLocaleString('pt-BR', { maximumFractionDigits: 4 })}${u ? ` ${u}` : ''}`;
+
+  const computeEffectiveOrigin = (
+    used: MISUSDataCell[],
+    isDerivedOp: boolean,
+  ): {
+    epistemicState: EpistemicState;
+    dataNature: DataNature | 'NONE';
+    derivedFromSimulation: boolean;
+  } => {
+    if (used.length === 0) {
+      return { epistemicState: 'INSUFICIENTE', dataNature: 'NONE', derivedFromSimulation: false };
+    }
+    const hasSynth = used.some((c) => c.data_nature === 'SINTÉTICO');
+    const hasHybrid = used.some((c) => c.data_nature === 'HÍBRIDO');
+    const hasReal = used.some((c) => c.data_nature === 'REAL');
+    const anyEstimated = used.some((c) => c.epistemic_state === 'ESTIMADO');
+    const dataNature: DataNature =
+      hasHybrid || (hasReal && hasSynth) ? 'HÍBRIDO' : hasSynth ? 'SINTÉTICO' : 'REAL';
+    const derivedFromSimulation = hasSynth || hasHybrid || anyEstimated;
+    let epistemicState: EpistemicState = derivedFromSimulation ? 'ESTIMADO' : 'CALCULADO';
+    if (!isDerivedOp && used.length === 1 && !derivedFromSimulation && used[0].epistemic_state === 'OBSERVADO') {
+      epistemicState = 'OBSERVADO';
+    }
+    return { epistemicState, dataNature, derivedFromSimulation };
+  };
+
+  const expectedTotal =
+    typeof operation.expectedUniverseCount === 'number' && operation.expectedUniverseCount > 0
+      ? operation.expectedUniverseCount
+      : allMatchingScope.length;
 
   const wrapResult = (r: {
     admissible: boolean;
@@ -2256,44 +2375,135 @@ export function executeElementaryOperation(params: {
     substitutedExpression: string;
     stepByStep: string[];
     blockReason: string | null;
+    errorCode?: string | null;
+    limitations?: string[];
     inputCellsUsed: MISUSDataCell[];
-  }) => ({
-    admissible: r.admissible,
-    status: (r.admissible ? 'PASS' : 'INSUFFICIENT') as OperationalStatus,
-    epistemicState: (r.admissible ? 'CALCULADO' : 'INSUFICIENTE') as EpistemicState,
-    value: r.value,
-    formattedValue: r.formattedValue,
-    unit: r.unit ?? params.unit ?? '',
-    symbolicFormula: r.formulaExpression,
-    formulaExpression: r.formulaExpression,
-    substitutedExpression: r.substitutedExpression,
-    stepByStepSubstitution: r.substitutedExpression,
-    stepByStep: r.stepByStep,
-    inputs: r.inputCellsUsed.map((c, idx) => ({
-      symbol: `x_${idx + 1}`,
-      label: c.variable_name,
-      value: c.value,
-      unit: c.unit,
-      sourceRef: c.cell_id,
-    })),
-    blockReason: r.blockReason,
-    inputCellsUsed: r.inputCellsUsed,
-  });
+    epistemicStateOverride?: EpistemicState;
+    isDerivedOp?: boolean;
+    coverageTextOverride?: string;
+  }) => {
+    const origin = r.admissible
+      ? computeEffectiveOrigin(r.inputCellsUsed, r.isDerivedOp ?? true)
+      : { epistemicState: 'INSUFICIENTE' as EpistemicState, dataNature: 'NONE' as const, derivedFromSimulation: false };
+
+    const realUsed = r.inputCellsUsed.filter((c) => c.data_nature === 'REAL').length;
+    const synthUsed = r.inputCellsUsed.filter((c) => c.data_nature !== 'REAL').length;
+    const excludedCount =
+      revokedCells.length + quarantinedCells.length + maskExcludedCells.length + missingCells.length + typeErrorCells.length;
+    const coverageText =
+      r.coverageTextOverride ??
+      (expectedTotal > 0
+        ? `${r.inputCellsUsed.length} de ${expectedTotal} válida(s) (${realUsed} real(is), ${synthUsed} simulada(s), ${excludedCount} excluída(s)/lacuna(s))`
+        : '0 registros no recorte');
+
+    const extraAuditNotes: string[] = [];
+    if (revokedCells.length > 0) {
+      extraAuditNotes.push(`${revokedCells.length} célula(s) revogada(s) ou expirada(s) excluída(s) do cálculo.`);
+    }
+    if (maskExcludedCells.length > 0) {
+      extraAuditNotes.push(
+        `${maskExcludedCells.length} célula(s) bloqueada(s) por máscara ausente/inadmissível (value_defined_mask/admissibility_mask/observation_mask ≠ 1) ou estado conflitante.`,
+      );
+    }
+    if (quarantinedCells.length > 0) {
+      extraAuditNotes.push(`${quarantinedCells.length} célula(s) em quarentena excluída(s).`);
+    }
+
+    const finalStepByStep = [...r.stepByStep];
+    for (const note of extraAuditNotes) {
+      if (!finalStepByStep.includes(note)) finalStepByStep.push(note);
+    }
+
+    const effectiveEpistemic = r.admissible
+      ? (r.epistemicStateOverride ?? origin.epistemicState)
+      : typeErrorCells.length > 0
+        ? ('NÃO_VERIFICADO' as EpistemicState)
+        : ('INSUFICIENTE' as EpistemicState);
+
+    return {
+      admissible: r.admissible,
+      status: (r.admissible ? 'PASS' : r.errorCode === 'TYPE_COERCION_BLOCKED' ? 'FAIL' : 'INSUFFICIENT') as OperationalStatus,
+      epistemicState: effectiveEpistemic,
+      dataNature: r.admissible ? origin.dataNature : ('NONE' as const),
+      derivedFromSimulation: origin.derivedFromSimulation,
+      value: r.value,
+      formattedValue: r.formattedValue,
+      unit: r.unit ?? params.unit ?? '',
+      symbolicFormula: r.formulaExpression,
+      formulaExpression: r.formulaExpression,
+      substitutedExpression: r.substitutedExpression,
+      stepByStepSubstitution: r.substitutedExpression,
+      stepByStep: finalStepByStep,
+      inputs: r.inputCellsUsed.map((c, idx) => ({
+        symbol: `x_${idx + 1}`,
+        label: c.variable_name,
+        value: c.value,
+        unit: c.unit,
+        sourceRef: c.cell_id,
+      })),
+      coverageText,
+      errorCode: r.errorCode ?? null,
+      blockReason: r.blockReason,
+      limitations: [...(r.limitations ?? []), ...extraAuditNotes],
+      inputCellsUsed: r.inputCellsUsed,
+    };
+  };
+
+  if (typeErrorCells.length > 0 && operation.id !== 'COUNT_ROWS') {
+    const reason = `Operação ${operation.id} bloqueada: detectado tipo inválido não numérico (${typeErrorCells
+      .map((c) => `${c.cell_id}=${typeof c.value}:${String(c.value)}`)
+      .join(', ')}), sem coerção silenciosa.`;
+    return wrapResult({
+      admissible: false,
+      value: null,
+      formattedValue: 'Bloqueado (erro de tipo)',
+      unit: params.unit ?? typeErrorCells[0]?.unit ?? null,
+      formulaExpression: operation.formulaExpression,
+      substitutedExpression: 'Entrada inválida rejeitada (TYPE_COERCION_BLOCKED)',
+      stepByStep: [reason],
+      blockReason: reason,
+      errorCode: 'TYPE_COERCION_BLOCKED',
+      inputCellsUsed: [],
+    });
+  }
 
   switch (operation.id) {
     case 'RAW_VALUE': {
       const c0 = numericCells[0];
       if (!c0) {
+        const firstInvalid = activeCells[0] ?? revokedCells[0];
+        const reason =
+          revokedCells.length > 0 && activeCells.length === 0
+            ? 'Célula revogada (revoked=true); leitura direta bloqueada.'
+            : maskExcludedCells.length > 0
+              ? 'Valor bloqueado por máscara de definição/admissibilidade/observação incompleta ou não verificada.'
+              : 'Ausência de valor observado ou estimado na chave solicitada.';
         return wrapResult({
           admissible: false,
           value: null,
-          formattedValue: '⊥ (Sem dado)',
-          unit: targetCells[0]?.unit ?? null,
+          formattedValue: '⊥ (Sem dado válido)',
+          unit: firstInvalid?.unit ?? null,
           formulaExpression: 'v(c)',
           substitutedExpression: 'v(c) = ⊥',
-          stepByStep: ['Nenhuma célula numérica preenchida encontrada para leitura direta (ausência preservada como ⊥).'],
-          blockReason: 'Ausência de valor observado ou estimado na chave solicitada.',
-          inputCellsUsed: targetCells.slice(0, 1),
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: maskExcludedCells.length > 0 ? 'MASK_BLOCKED' : revokedCells.length > 0 ? 'REVOKED' : 'MISSING_VALUE',
+          inputCellsUsed: [],
+        });
+      }
+      if (numericCells.length > 1) {
+        const reason = `Leitura direta (RAW_VALUE) bloqueada: ${numericCells.length} células candidatas encontradas (${numericCells.map((c) => c.cell_id).join(', ')}); especifique uma única chave/célula.`;
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (múltiplas células candidatas)',
+          unit: c0.unit ?? null,
+          formulaExpression: 'v(c)',
+          substitutedExpression: `|candidatos| = ${numericCells.length} > 1 (ambíguo)`,
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'MULTIPLE_RAW_CANDIDATES',
+          inputCellsUsed: [],
         });
       }
       return wrapResult({
@@ -2309,56 +2519,99 @@ export function executeElementaryOperation(params: {
         ],
         blockReason: null,
         inputCellsUsed: [c0],
+        isDerivedOp: false,
       });
     }
 
     case 'COUNT_ROWS': {
       const nDefined = numericCells.length;
       const nObservedReal = numericCells.filter(
-        (c) => c.data_nature === 'REAL' && c.observation_mask !== 0,
+        (c) => c.data_nature === 'REAL' && c.epistemic_state === 'OBSERVADO' && c.observation_mask === 1,
+      ).length;
+      const nDerivedReal = numericCells.filter(
+        (c) => c.data_nature === 'REAL' && !(c.epistemic_state === 'OBSERVADO' && c.observation_mask === 1),
       ).length;
       const nSimulated = numericCells.filter((c) => c.data_nature !== 'REAL').length;
       const nMiss = missingCells.length;
+      const nMaskExcl = maskExcludedCells.length + typeErrorCells.length;
+      const nRevExcl = revokedCells.length + quarantinedCells.length;
       const countSummary =
         nSimulated > 0
           ? `${nDefined} valor(es) definido(s) (${nObservedReal} oficial(is), ${nSimulated} simulado(s)) · ${nMiss} lacuna(s)`
-          : `${nObservedReal} registro(s) oficial(is) · ${nMiss} lacuna(s)`;
+          : `${nObservedReal} registro(s) oficial(is)${nDerivedReal > 0 ? ` + ${nDerivedReal} derivado(s)` : ''} · ${nMiss} lacuna(s)`;
       return wrapResult({
         admissible: true,
         value: nDefined,
         formattedValue: countSummary,
         unit: 'registros',
-        formulaExpression: 'n_def = |{c : v(c) ≠ ⊥ ∧ adm(c) = 1}|; n_obs_real = |{c ∈ REAL : obs(c) = 1}|; n_missing = |{c : v(c) = ⊥}|',
-        substitutedExpression: `n_def = ${nDefined} (oficiais=${nObservedReal}, simulados=${nSimulated}); n_missing = ${nMiss}`,
+        formulaExpression:
+          'n_def = |{c : def(c)=1 ∧ adm(c)=1}|; n_obs_real = |{c ∈ REAL : obs(c)=1}|; n_missing = |{c : v(c)=⊥}|',
+        substitutedExpression: `n_def = ${nDefined} (oficiais=${nObservedReal}, simulados=${nSimulated}, derivados_reais=${nDerivedReal}); n_missing = ${nMiss}; n_excl_mask_ou_rev=${nMaskExcl + nRevExcl}`,
         stepByStep: [
-          `Total de registros avaliados no recorte: ${targetCells.length}.`,
-          `Valores numéricos válidos e admissíveis: ${nDefined} (${nObservedReal} oficial(is) observado(s) e ${nSimulated} simulado(s)).`,
-          `Registros com ausência explícita: ${nMiss}.`,
+          `Total de registros avaliados no recorte: ${allMatchingScope.length}.`,
+          `Valores numéricos válidos e admissíveis: ${nDefined} (${nObservedReal} oficial(is) observado(s) e ${nSimulated} simulado(s)${nDerivedReal > 0 ? `, ${nDerivedReal} derivado(s)` : ''}).`,
+          `Registros com ausência explícita: ${nMiss}${nMaskExcl > 0 ? `; excluídos por máscara/tipo: ${nMaskExcl}` : ''}${nRevExcl > 0 ? `; revogados/quarentena: ${nRevExcl}` : ''}.`,
         ],
         blockReason: null,
-        inputCellsUsed: targetCells,
+        inputCellsUsed: numericCells,
+        epistemicStateOverride: nSimulated > 0 ? 'ESTIMADO' : 'CALCULADO',
       });
     }
 
     case 'COUNT_UNIQUE_ENTITIES': {
-      const uniqueEntities = new Set(targetCells.map((c) => c.scopeBinding?.territoryId || c.entity_id || c.territory));
+      const resolvedKeys = new Set<string>();
+      const missingEntityIds: string[] = [];
+      for (const c of activeCells) {
+        const k = getStrictEntityKey(c);
+        if (k) {
+          resolvedKeys.add(k);
+        } else {
+          missingEntityIds.push(c.cell_id);
+        }
+      }
+      if (missingEntityIds.length > 0 && resolvedKeys.size === 0) {
+        const reason = `Contagem de entidades únicas bloqueada: nenhuma célula possui scopeBinding.entityKey ou entity_id explícito (proibido usar fallback em nome de território).`;
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (identificador de entidade ausente)',
+          unit: 'entidades',
+          formulaExpression: 'n_uniq = |{entity_id(c) : c ∈ C}|',
+          substitutedExpression: `Chave de entidade ausente em ${missingEntityIds.length} célula(s)`,
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'MISSING_ENTITY_KEY',
+          inputCellsUsed: [],
+        });
+      }
+      const limitations =
+        missingEntityIds.length > 0
+          ? [
+              `${missingEntityIds.length} célula(s) sem entity_id/scopeBinding.entityKey explícito não foram agrupadas para evitar colisão nominal.`,
+            ]
+          : [];
       return wrapResult({
         admissible: true,
-        value: uniqueEntities.size,
-        formattedValue: `${uniqueEntities.size} unidade(s) distinta(s)`,
+        value: resolvedKeys.size,
+        formattedValue: `${resolvedKeys.size} unidade(s) distinta(s)`,
         unit: 'entidades',
         formulaExpression: 'n_uniq = |{entity_key(c) : c ∈ C}|',
-        substitutedExpression: `n_uniq = |{${Array.from(uniqueEntities).join(', ')}}| = ${uniqueEntities.size}`,
+        substitutedExpression: `n_uniq = |{${Array.from(resolvedKeys).join(', ')}}| = ${resolvedKeys.size}`,
         stepByStep: [
-          `Identificadas ${uniqueEntities.size} chave(s) de entidade/território distinta(s) entre ${targetCells.length} célula(s).`,
+          `Identificadas ${resolvedKeys.size} chave(s) explícita(s) de entidade (entityKey/entity_id) entre ${activeCells.length} célula(s) ativa(s).`,
         ],
         blockReason: null,
-        inputCellsUsed: targetCells,
+        limitations,
+        inputCellsUsed: activeCells.filter((c) => getStrictEntityKey(c) !== null),
       });
     }
 
     case 'SUM_ADDITIVE': {
       if (numericCells.length === 0) {
+        const reason =
+          maskExcludedCells.length > 0
+            ? 'Soma bloqueada: parcelas disponíveis possuem máscara ausente ou inadmissível.'
+            : 'Nenhuma célula numérica disponível para soma aditiva.';
         return wrapResult({
           admissible: false,
           value: null,
@@ -2366,11 +2619,15 @@ export function executeElementaryOperation(params: {
           unit: null,
           formulaExpression: 'S = ∑_{i=1}^n x_i',
           substitutedExpression: '∑ ∅ = ⊥ (ausência nunca é convertida em 0)',
-          stepByStep: ['Nenhuma parcela numérica disponível; soma bloqueada para não converter ausência (⊥) em zero.'],
-          blockReason: 'Nenhuma célula numérica disponível para soma aditiva.',
+          stepByStep: [
+            'Nenhuma parcela numérica válida disponível; soma bloqueada para não converter ausência (⊥) em zero.',
+          ],
+          blockReason: reason,
+          errorCode: maskExcludedCells.length > 0 ? 'MASK_BLOCKED' : 'NO_NUMERIC_ADDENDS',
           inputCellsUsed: [],
         });
       }
+
       const distinctUnits = Array.from(new Set(numericCells.map((c) => c.unit.trim())));
       if (distinctUnits.length > 1) {
         const reason = `Soma aditiva bloqueada: proibida soma entre unidades heterogêneas (${distinctUnits.join(' + ')}).`;
@@ -2383,12 +2640,14 @@ export function executeElementaryOperation(params: {
           substitutedExpression: `Unidades incompatíveis: ${distinctUnits.join(' ≠ ')}`,
           stepByStep: [reason],
           blockReason: reason,
-          inputCellsUsed: numericCells,
+          errorCode: 'UNIT_MISMATCH',
+          inputCellsUsed: [],
         });
       }
+
       const unit0 = distinctUnits[0] ?? '';
-      if (unit0.includes('%') || /por\s+\d+|taxa|propor[çc][ãa]o|índice/i.test(unit0)) {
-        const reason = `Soma aditiva bloqueada: a unidade '${unit0}' representa grandeza intensiva (taxa, proporção ou índice) que não pode ser somada diretamente.`;
+      if (isIntensiveOrRatioUnit(unit0)) {
+        const reason = `Soma aditiva bloqueada: a unidade '${unit0}' representa grandeza intensiva ou razão (taxa, proporção, p.p., índice ou valor per capita) que não pode ser somada diretamente.`;
         return wrapResult({
           admissible: false,
           value: null,
@@ -2398,17 +2657,47 @@ export function executeElementaryOperation(params: {
           substitutedExpression: `Unidade intensiva '${unit0}' não admite soma direta`,
           stepByStep: [reason],
           blockReason: reason,
-          inputCellsUsed: numericCells,
+          errorCode: 'INTENSIVE_UNIT_BLOCKED',
+          inputCellsUsed: [],
         });
       }
-      const byTerrVar = new Map<string, string[]>();
+
+      // Check cumulative/overlapping periods AND summing stock variables across periods (EX14)
+      const byTerrVarStratum = new Map<string, Set<string>>();
+      const stockCellsPeriods = new Map<string, Set<string>>();
       for (const c of numericCells) {
-        const k = `${c.territory}::${c.variable_id}`;
-        const list = byTerrVar.get(k) ?? [];
-        list.push(c.period);
-        byTerrVar.set(k, list);
+        const k = `${c.territory}::${c.variable_id}::${c.stratum}`;
+        const pSet = byTerrVarStratum.get(k) ?? new Set<string>();
+        pSet.add(c.period);
+        byTerrVarStratum.set(k, pSet);
+
+        if (isStockVariableCell(c, operation)) {
+          const sp = stockCellsPeriods.get(k) ?? new Set<string>();
+          sp.add(c.period);
+          stockCellsPeriods.set(k, sp);
+        }
       }
-      for (const [tvKey, pList] of byTerrVar.entries()) {
+
+      for (const [k, periods] of stockCellsPeriods.entries()) {
+        if (periods.size > 1) {
+          const reason = `Soma aditiva bloqueada em ${k}: variável de estoque (${Array.from(periods).join(', ')}) não pode ser somada entre períodos distintos para evitar dupla contagem.`;
+          return wrapResult({
+            admissible: false,
+            value: null,
+            formattedValue: 'Bloqueado (estoque em múltiplos períodos)',
+            unit: unit0,
+            formulaExpression: 'Estoque não aditivo no tempo',
+            substitutedExpression: `Proibida soma temporal de estoque (${Array.from(periods).join(' + ')})`,
+            stepByStep: [reason],
+            blockReason: reason,
+            errorCode: 'STOCK_TEMPORAL_SUM_BLOCKED',
+            inputCellsUsed: [],
+          });
+        }
+      }
+
+      for (const [tvKey, pSet] of byTerrVarStratum.entries()) {
+        const pList = Array.from(pSet);
         const hasRange = pList.some((p) => /^\d{4}-\d{4}$/.test(p));
         if (hasRange && pList.length > 1) {
           const reason = `Soma aditiva bloqueada em ${tvKey}: períodos cumulativos/sobrepostos (${pList.join(', ')}) não podem ser somados sem desagregação de fluxo.`;
@@ -2421,24 +2710,99 @@ export function executeElementaryOperation(params: {
             substitutedExpression: `Períodos sobrepostos: ${pList.join(' + ')}`,
             stepByStep: [reason],
             blockReason: reason,
-            inputCellsUsed: numericCells,
+            errorCode: 'OVERLAPPING_PERIODS',
+            inputCellsUsed: [],
           });
         }
       }
 
-      const sum = Number(numericCells.reduce((acc, c) => acc + c.value, 0).toFixed(4));
+      // Check version homogeneity across cells of the same variable
+      const versions = Array.from(new Set(numericCells.map(getCellDefinitionVersion)));
+      if (versions.length > 1) {
+        const reason = `Soma aditiva bloqueada: versões de definição incompatíveis (${versions.join(' vs ')}).`;
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (versões distintas)',
+          unit: unit0,
+          formulaExpression: 'S = ∑_{i=1}^n x_i',
+          substitutedExpression: `Definições incompatíveis: ${versions.join(' ≠ ')}`,
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'DEFINITION_VERSION_MISMATCH',
+          inputCellsUsed: [],
+        });
+      }
+
+      const rawSum = numericCells.reduce((acc, c) => acc + c.value, 0);
+      if (!Number.isFinite(rawSum)) {
+        const reason = 'Soma aditiva bloqueada: resultado não finito.';
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (valor não finito)',
+          unit: unit0,
+          formulaExpression: 'S = ∑_{i=1}^n x_i',
+          substitutedExpression: 'Overflow numérico',
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'NON_FINITE_RESULT',
+          inputCellsUsed: [],
+        });
+      }
+
+      const hasIncompleteCoverage =
+        missingCells.length > 0 ||
+        maskExcludedCells.length > 0 ||
+        revokedCells.length > 0 ||
+        quarantinedCells.length > 0 ||
+        (typeof operation.expectedUniverseCount === 'number' &&
+          operation.expectedUniverseCount > numericCells.length);
+
+      let partialEnvelopeLimitations: string[] = [];
+      let sumLabelPrefix = 'Soma calculada';
+      if (hasIncompleteCoverage) {
+        const nonNegative = !numericCells.some((c) => c.value < 0) && !/saldo|resultado|superávit|déficit|variação/i.test(unit0 + numericCells[0].variable_name);
+        const env = evaluatePartialSumEnvelope({
+          targetId: `OP::SUM::${numericCells[0].variable_id}`,
+          label: `Subtotal observado — ${numericCells[0].variable_name}`,
+          items: [
+            ...numericCells.map((c) => ({
+              id: c.cell_id,
+              cellId: c.cell_id,
+              value: c.value,
+              dataNature: c.data_nature,
+            })),
+            ...missingCells.map((c) => ({
+              id: c.cell_id,
+              cellId: c.cell_id,
+              value: null,
+              dataNature: c.data_nature,
+            })),
+          ],
+          unit: unit0,
+          nonNegativeDomain: nonNegative,
+          expectedCount: operation.expectedUniverseCount ?? allMatchingScope.length,
+        });
+        partialEnvelopeLimitations = env.limitations;
+        sumLabelPrefix = 'Subtotal parcial observado (não representa total completo do universo)';
+      }
+
+      const sum = roundForDisplay(rawSum, 6);
       const termsStr = numericCells.map((c) => `${c.value}`).join(' + ');
       return wrapResult({
         admissible: true,
         value: sum,
-        formattedValue: fmtNum(sum, unit0),
+        formattedValue: `${fmtNum(sum, unit0)}${hasIncompleteCoverage ? ' (subtotal parcial)' : ''}`,
         unit: unit0,
-        formulaExpression: 'S = ∑_{i=1}^n x_i',
-        substitutedExpression: `S = ${termsStr} = ${sum} ${unit0}`,
+        formulaExpression: hasIncompleteCoverage ? 'S_obs = ∑_{i ∈ Obs} x_i (subconjunto com lacunas)' : 'S = ∑_{i=1}^n x_i',
+        substitutedExpression: `${hasIncompleteCoverage ? 'S_obs' : 'S'} = ${termsStr} = ${fmtNum(sum, unit0)}`,
         stepByStep: [
-          `Verificada homogeneidade de unidade canônica ('${unit0}') e natureza extensiva aditiva em ${numericCells.length} célula(s).`,
-          `Soma calculada: ${termsStr} = ${fmtNum(sum, unit0)}.`,
+          `Verificada homogeneidade de unidade canônica ('${unit0}') e natureza aditiva em ${numericCells.length} célula(s).`,
+          `${sumLabelPrefix}: ${termsStr} = ${fmtNum(sum, unit0)}.`,
+          ...partialEnvelopeLimitations,
         ],
+        limitations: partialEnvelopeLimitations,
         blockReason: null,
         inputCellsUsed: numericCells,
       });
@@ -2455,6 +2819,7 @@ export function executeElementaryOperation(params: {
           substitutedExpression: 'n = 0 → ⊥',
           stepByStep: ['Não há valores numéricos válidos para calcular a média no recorte escolhido.'],
           blockReason: 'Não há valores numéricos válidos para calcular este resultado no recorte escolhido.',
+          errorCode: maskExcludedCells.length > 0 ? 'MASK_BLOCKED' : 'NO_VALID_DATA',
           inputCellsUsed: [],
         });
       }
@@ -2470,12 +2835,31 @@ export function executeElementaryOperation(params: {
           substitutedExpression: `Unidades distintas: ${distinctUnits.join(' ≠ ')}`,
           stepByStep: [reason],
           blockReason: reason,
-          inputCellsUsed: numericCells,
+          errorCode: 'UNIT_MISMATCH',
+          inputCellsUsed: [],
         });
       }
       const unit0 = distinctUnits[0] ?? '';
+      // EX14: Block unweighted simple mean of rates/proportions across multiple observations (requires weighted N/D)
+      if (numericCells.length >= 2 && isIntensiveOrRatioUnit(unit0)) {
+        const reason = `Média aritmética simples bloqueada para unidade '${unit0}': taxas, proporções e índices não podem ser combinados por média simples entre unidades/períodos sem ponderação explícita pelo denominador (∑ N_i / ∑ D_i).`;
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (exige média ponderada)',
+          unit: unit0,
+          formulaExpression: 'Razão ponderada = (∑ N_i / ∑ D_i) × k',
+          substitutedExpression: `Média simples não ponderada proibida para '${unit0}' (n=${numericCells.length})`,
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'UNWEIGHTED_RATE_MEAN_BLOCKED',
+          inputCellsUsed: [],
+        });
+      }
+
       const sum = numericCells.reduce((acc, c) => acc + c.value, 0);
-      const mean = Number((sum / numericCells.length).toFixed(4));
+      const rawMean = sum / numericCells.length;
+      const mean = roundForDisplay(rawMean, 6);
       return wrapResult({
         admissible: true,
         value: mean,
@@ -2485,7 +2869,7 @@ export function executeElementaryOperation(params: {
         substitutedExpression: `x̄ = (${numericCells.map((c) => c.value).join(' + ')}) / ${numericCells.length} = ${mean} ${unit0}`,
         stepByStep: [
           `Reunidas n = ${numericCells.length} célula(s) com unidade '${unit0}'.`,
-          `Soma = ${sum.toFixed(4)}; Média aritmética simples x̄ = ${fmtNum(mean, unit0)}.`,
+          `Soma = ${sum}; Média aritmética x̄ = ${fmtNum(mean, unit0)}.`,
         ],
         blockReason: null,
         inputCellsUsed: numericCells,
@@ -2503,6 +2887,7 @@ export function executeElementaryOperation(params: {
           substitutedExpression: 'n = 0 → ⊥',
           stepByStep: ['Não há valores numéricos válidos para calcular a mediana no recorte escolhido.'],
           blockReason: 'Não há valores numéricos válidos para calcular este resultado no recorte escolhido.',
+          errorCode: maskExcludedCells.length > 0 ? 'MASK_BLOCKED' : 'NO_VALID_DATA',
           inputCellsUsed: [],
         });
       }
@@ -2518,14 +2903,15 @@ export function executeElementaryOperation(params: {
           substitutedExpression: `Unidades distintas: ${distinctUnits.join(' ≠ ')}`,
           stepByStep: [reason],
           blockReason: reason,
-          inputCellsUsed: numericCells,
+          errorCode: 'UNIT_MISMATCH',
+          inputCellsUsed: [],
         });
       }
       const sorted = [...numericCells].sort((a, b) => a.value - b.value);
       const n = sorted.length;
       const mid = Math.floor(n / 2);
-      const median =
-        n % 2 === 1 ? sorted[mid].value : Number(((sorted[mid - 1].value + sorted[mid].value) / 2).toFixed(4));
+      const rawMedian = n % 2 === 1 ? sorted[mid].value : (sorted[mid - 1].value + sorted[mid].value) / 2;
+      const median = roundForDisplay(rawMedian, 6);
       const unit0 = distinctUnits[0] ?? '';
       return wrapResult({
         admissible: true,
@@ -2546,103 +2932,237 @@ export function executeElementaryOperation(params: {
     case 'PROPORTION':
     case 'COVERAGE_RATIO':
     case 'RATE': {
-      const numCell = operation.numeratorFieldId
-        ? activeCells.find((c) => matchField(c, operation.numeratorFieldId!))
-        : numericCells[0];
-      const denCell = operation.denominatorFieldId
-        ? activeCells.find((c) => matchField(c, operation.denominatorFieldId!))
-        : numericCells[1];
+      // RATE must have explicit scaleFactor unless denominator unit defines population/exposure base explicitly
+      if (operation.id === 'RATE' && (typeof operation.scaleFactor !== 'number' || !Number.isFinite(operation.scaleFactor) || operation.scaleFactor <= 0)) {
+        const reason = 'Operação RATE bloqueada: exige escala contratada explícita (scaleFactor > 0, ex.: 1.000 ou 100.000); proibido assumir base silenciosamente.';
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (escala de taxa não contratada)',
+          unit: params.unit ?? 'taxa sem escala',
+          formulaExpression: '(N / D) × k',
+          substitutedExpression: 'scaleFactor ausente',
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'MISSING_RATE_SCALE',
+          inputCellsUsed: [],
+        });
+      }
 
-      if (
-        !numCell ||
-        !denCell ||
-        typeof numCell.value !== 'number' ||
-        typeof denCell.value !== 'number'
-      ) {
-        const reason = `Operação ${operation.id} exige numerador N e denominador D numéricos observados no mesmo escopo.`;
+      const numCandidates = operation.numeratorFieldId
+        ? activeCells.filter((c) => matchField(c, operation.numeratorFieldId!))
+        : numericCells[0]
+          ? [numericCells[0]]
+          : [];
+      const denCandidates = operation.denominatorFieldId
+        ? activeCells.filter((c) => matchField(c, operation.denominatorFieldId!))
+        : numericCells[1]
+          ? [numericCells[1]]
+          : [];
+
+      const validNumByGrain = new Map<string, MISUSDataCell & { value: number }>();
+      const validDenByGrain = new Map<string, MISUSDataCell & { value: number }>();
+      for (const c of numCandidates) {
+        if (isStrictMaskValid(c)) validNumByGrain.set(getCellPairGrainKey(c), c);
+      }
+      for (const c of denCandidates) {
+        if (isStrictMaskValid(c)) validDenByGrain.set(getCellPairGrainKey(c), c);
+      }
+
+      // Check unit compatibility inside numerator set and denominator set
+      const numUnits = Array.from(new Set(Array.from(validNumByGrain.values()).map((c) => c.unit.trim())));
+      const denUnits = Array.from(new Set(Array.from(validDenByGrain.values()).map((c) => c.unit.trim())));
+      if (numUnits.length > 1 || denUnits.length > 1) {
+        const reason = `Operação ${operation.id} bloqueada: unidades heterogêneas em numerador (${numUnits.join(', ')}) ou denominador (${denUnits.join(', ')}).`;
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (unidades heterogêneas)',
+          unit: operation.id === 'RATE' ? `por ${operation.scaleFactor?.toLocaleString('pt-BR')}` : '%',
+          formulaExpression: operation.id === 'RATE' ? '(∑ N_i / ∑ D_i) × k' : '(∑ N_i / ∑ D_i) × 100',
+          substitutedExpression: `Unidades heterogêneas`,
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'UNIT_MISMATCH',
+          inputCellsUsed: [],
+        });
+      }
+
+      const allGrainKeys = Array.from(new Set([...validNumByGrain.keys(), ...validDenByGrain.keys()]));
+      const matchedPairs: Array<{ grainKey: string; num: MISUSDataCell & { value: number }; den: MISUSDataCell & { value: number } }> = [];
+      for (const gk of allGrainKeys) {
+        const nCell = validNumByGrain.get(gk);
+        const dCell = validDenByGrain.get(gk);
+        if (nCell && dCell) {
+          matchedPairs.push({ grainKey: gk, num: nCell, den: dCell });
+        }
+      }
+
+      // Detect scope/version mismatch explicitly when both exist in candidates but on different grains
+      if (matchedPairs.length === 0 && validNumByGrain.size > 0 && validDenByGrain.size > 0) {
+        const nSample = Array.from(validNumByGrain.values())[0];
+        const dSample = Array.from(validDenByGrain.values())[0];
+        const reason = `Operação ${operation.id} bloqueada: numerador (${getCellPairGrainKey(nSample)}) e denominador (${getCellPairGrainKey(dSample)}) não estão no mesmo escopo/período/estrato/versão.`;
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (desalinhamento de escopo N vs D)',
+          unit: operation.id === 'RATE' ? `por ${operation.scaleFactor?.toLocaleString('pt-BR')}` : '%',
+          formulaExpression: operation.id === 'RATE' ? '(N / D) × k' : '(N / D) × 100',
+          substitutedExpression: `Escopo N ≠ Escopo D`,
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'SCOPE_MISMATCH',
+          inputCellsUsed: [],
+        });
+      }
+
+      if (matchedPairs.length === 0) {
+        const reason = `Operação ${operation.id} exige numerador N e denominador D válidos no mesmo escopo (território, período, estrato e versão).`;
         return wrapResult({
           admissible: false,
           value: null,
           formattedValue: '⊥ (Numerador/denominador ausente)',
-          unit: operation.id === 'RATE' ? 'por base k' : '%',
+          unit: operation.id === 'RATE' ? `por ${operation.scaleFactor?.toLocaleString('pt-BR') ?? 'base k'}` : '%',
           formulaExpression: operation.id === 'RATE' ? '(N / D) × k' : '(N / D) × 100',
-          substitutedExpression: `N=${numCell?.value ?? '⊥'}, D=${denCell?.value ?? '⊥'}`,
+          substitutedExpression: `Pares válidos = 0`,
           stepByStep: [reason],
           blockReason: reason,
-          inputCellsUsed: [numCell, denCell].filter((x): x is MISUSDataCell => Boolean(x)),
+          errorCode: 'UNMATCHED_PAIR',
+          inputCellsUsed: [],
         });
       }
 
-      if (denCell.value <= 0) {
-        const reason = `Operação ${operation.id} bloqueada: denominador D = ${denCell.value} ≤ 0 (divisão por zero ou universo nulo).`;
+      const k = operation.id === 'RATE' ? operation.scaleFactor! : (operation.scaleFactor ?? 100);
+      const unitOut = params.unit ?? (operation.id === 'RATE' ? `por ${k.toLocaleString('pt-BR')}` : '%');
+      const isProp = operation.id === 'PROPORTION' || operation.id === 'COVERAGE_RATIO';
+
+      const rateEnvelope = evaluateMatchedPairRate({
+        targetId: `OP::${operation.id}`,
+        label: operation.label,
+        pairs: allGrainKeys.map((gk) => {
+          const nCell = validNumByGrain.get(gk);
+          const dCell = validDenByGrain.get(gk);
+          return {
+            id: gk,
+            numerator: nCell ? nCell.value : null,
+            denominator: dCell ? dCell.value : null,
+            dataNature: nCell && dCell ? (nCell.data_nature === 'REAL' && dCell.data_nature === 'REAL' ? 'REAL' : 'HÍBRIDO') : undefined,
+          };
+        }),
+        scale: k,
+        unit: unitOut,
+        isProportion: isProp,
+      });
+
+      if (rateEnvelope.value === null) {
+        const reason = rateEnvelope.limitations[0] ?? rateEnvelope.gaps[0]?.reason ?? `Operação ${operation.id} bloqueada por violação de domínio (D ≤ 0 ou N fora de [0, D]).`;
         return wrapResult({
           admissible: false,
           value: null,
-          formattedValue: 'Bloqueado (D ≤ 0)',
-          unit: operation.id === 'RATE' ? 'por base k' : '%',
-          formulaExpression: operation.id === 'RATE' ? '(N / D) × k' : '(N / D) × 100',
-          substitutedExpression: `N=${numCell.value}, D=${denCell.value} ≤ 0`,
+          formattedValue: 'Bloqueado (violação de domínio N/D)',
+          unit: unitOut,
+          formulaExpression: isProp ? '(N / D) × 100, com 0 ≤ N ≤ D' : '(N / D) × k',
+          substitutedExpression: reason,
           stepByStep: [reason],
           blockReason: reason,
-          inputCellsUsed: [numCell, denCell],
+          errorCode: rateEnvelope.errorCode ?? 'INVALID_RATIO_DOMAIN',
+          inputCellsUsed: [],
         });
       }
 
-      if ((operation.id === 'PROPORTION' || operation.id === 'COVERAGE_RATIO') && (numCell.value < 0 || numCell.value > denCell.value)) {
-        const reason = `Proporção/cobertura bloqueada: numerador N = ${numCell.value} fora do universo do denominador D = ${denCell.value} (exige 0 ≤ N ≤ D).`;
-        return wrapResult({
-          admissible: false,
-          value: null,
-          formattedValue: 'Bloqueado (N fora de [0, D])',
-          unit: '%',
-          formulaExpression: '(N / D) × 100, com 0 ≤ N ≤ D',
-          substitutedExpression: `N=${numCell.value} > D=${denCell.value}`,
-          stepByStep: [reason],
-          blockReason: reason,
-          inputCellsUsed: [numCell, denCell],
-        });
-      }
+      const validMatched = matchedPairs.filter(
+        (mp) => mp.den.value > 0 && (!isProp || (mp.num.value >= 0 && mp.num.value <= mp.den.value)),
+      );
+      const sumN = validMatched.reduce((acc, p) => acc + p.num.value, 0);
+      const sumD = validMatched.reduce((acc, p) => acc + p.den.value, 0);
+      const rawRatioVal = (sumN / sumD) * k;
+      const val = roundForDisplay(rawRatioVal, 6);
+      const partialNote =
+        rateEnvelope.excludedUnmatchedIds.length > 0
+          ? [
+              `${rateEnvelope.excludedUnmatchedIds.length} par(es) incompleto(s) ou inválido(s) excluído(s) (${rateEnvelope.excludedUnmatchedIds.join(', ')}); taxa restrita aos pares completos.`,
+            ]
+          : [];
 
-      const k = operation.scaleFactor ?? (operation.id === 'RATE' ? 100_000 : 100);
-      const val = Number(((numCell.value / denCell.value) * k).toFixed(4));
-      const unitOut = operation.id === 'RATE' ? `por ${k.toLocaleString('pt-BR')}` : '%';
+      const usedCells = validMatched.flatMap((p) => [p.num, p.den]);
       return wrapResult({
         admissible: true,
         value: val,
-        formattedValue: fmtNum(val, unitOut),
+        formattedValue: `${fmtNum(val, unitOut)}${rateEnvelope.excludedUnmatchedIds.length > 0 ? ' (pares completos)' : ''}`,
         unit: unitOut,
-        formulaExpression: `(N / D) × ${k}`,
-        substitutedExpression: `(${numCell.value} / ${denCell.value}) × ${k} = ${val} ${unitOut}`,
+        formulaExpression: validMatched.length > 1 ? `(∑ N_i / ∑ D_i) × ${k}` : `(N / D) × ${k}`,
+        substitutedExpression: `(${sumN} / ${sumD}) × ${k} = ${val} ${unitOut}`,
         stepByStep: [
-          `Numerador N (${numCell.variable_name}) = ${numCell.value} ${numCell.unit}.`,
-          `Denominador D (${denCell.variable_name}) = ${denCell.value} ${denCell.unit} (D > 0 verificado).`,
-          `Resultado = (${numCell.value} / ${denCell.value}) × ${k} = ${fmtNum(val, unitOut)}.`,
+          `Pares alinhados por território, período, estrato e versão: ${validMatched.length} de ${allGrainKeys.length}.`,
+          `Numerador somado ∑N = ${sumN} (${validMatched[0].num.unit}); Denominador somado ∑D = ${sumD} (${validMatched[0].den.unit}) (D > 0 verificado).`,
+          `Resultado = (${sumN} / ${sumD}) × ${k} = ${fmtNum(val, unitOut)}.`,
+          ...partialNote,
         ],
+        limitations: partialNote,
         blockReason: null,
-        inputCellsUsed: [numCell, denCell],
+        inputCellsUsed: usedCells,
       });
     }
 
     case 'ABS_DIFF':
     case 'REL_DIFF': {
+      // When cells are passed, NEVER let numeratorValue/denominatorValue bypass invalid masks/revocation/unit mismatch
+      if (cells.length > 0 && numericCells.length < 2) {
+        const reason =
+          revokedCells.length > 0
+            ? `Comparação ${operation.id} bloqueada: célula(s) revogada(s) impedem o par válido.`
+            : maskExcludedCells.length > 0
+              ? `Comparação ${operation.id} bloqueada: máscara de definição/admissibilidade ausente ou inválida em uma das células.`
+              : `Comparação ${operation.id} exige pelo menos 2 células numéricas válidas.`;
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: '⊥ (Exige ≥ 2 pontos válidos)',
+          unit: null,
+          formulaExpression: operation.id === 'ABS_DIFF' ? 'Δ = x_2 − x_1' : 'Δ_% = ((x_2 − x_1)/x_1) × 100',
+          substitutedExpression: `n_valid = ${numericCells.length} < 2`,
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: maskExcludedCells.length > 0 ? 'MASK_BLOCKED' : 'INSUFFICIENT_POINTS',
+          inputCellsUsed: [],
+        });
+      }
+
       const hasExplicitPair =
-        typeof params.numeratorValue === 'number' && typeof params.denominatorValue === 'number';
+        cells.length === 0 &&
+        typeof params.numeratorValue === 'number' &&
+        Number.isFinite(params.numeratorValue) &&
+        typeof params.denominatorValue === 'number' &&
+        Number.isFinite(params.denominatorValue);
+
       if (numericCells.length < 2 && !hasExplicitPair) {
-        const reason = `Comparação ${operation.id} exige pelo menos 2 células numéricas observadas (ex.: 2 períodos ou 2 territórios).`;
+        const reason = `Comparação ${operation.id} exige pelo menos 2 células numéricas válidas e admissíveis.`;
         return wrapResult({
           admissible: false,
           value: null,
           formattedValue: '⊥ (Exige ≥ 2 pontos)',
           unit: null,
-          formulaExpression: operation.id === 'ABS_DIFF' ? 'Δ = x_2 − x_1' : 'Δ_% = ((x_2 − x_1)/|x_1|) × 100',
+          formulaExpression: operation.id === 'ABS_DIFF' ? 'Δ = x_2 − x_1' : 'Δ_% = ((x_2 − x_1)/x_1) × 100',
           substitutedExpression: `n = ${numericCells.length} < 2`,
           stepByStep: [reason],
           blockReason: reason,
-          inputCellsUsed: numericCells,
+          errorCode: 'INSUFFICIENT_POINTS',
+          inputCellsUsed: [],
         });
       }
-      const c1 = numericCells[0];
-      const c2 = numericCells[numericCells.length - 1];
+
+      // Sort chronologically when multiple periods exist for deterministic base -> target ordering
+      const ordered = [...numericCells];
+      if (ordered.length >= 2) {
+        const samePeriod = ordered.every((c) => c.period === ordered[0].period);
+        if (!samePeriod) {
+          ordered.sort((a, b) => a.period.localeCompare(b.period));
+        }
+      }
+
+      const c1 = ordered[0];
+      const c2 = ordered[ordered.length - 1];
       if (!hasExplicitPair && c1 && c2 && c1.unit.trim() !== c2.unit.trim()) {
         const reason = `Comparação ${operation.id} bloqueada: unidades distintas ('${c1.unit}' vs '${c2.unit}').`;
         return wrapResult({
@@ -2650,65 +3170,148 @@ export function executeElementaryOperation(params: {
           value: null,
           formattedValue: 'Bloqueado (unidades distintas)',
           unit: null,
-          formulaExpression: operation.id === 'ABS_DIFF' ? 'Δ = x_2 − x_1' : 'Δ_% = ((x_2 − x_1)/|x_1|) × 100',
+          formulaExpression: operation.id === 'ABS_DIFF' ? 'Δ = x_2 − x_1' : 'Δ_% = ((x_2 − x_1)/x_1) × 100',
           substitutedExpression: `${c1.unit} ≠ ${c2.unit}`,
           stepByStep: [reason],
           blockReason: reason,
-          inputCellsUsed: [c1, c2],
+          errorCode: 'UNIT_MISMATCH',
+          inputCellsUsed: [],
         });
       }
+
+      if (!hasExplicitPair && c1 && c2) {
+        const v1 = getCellDefinitionVersion(c1);
+        const v2 = getCellDefinitionVersion(c2);
+        if (v1 !== v2) {
+          const reason = `Comparação ${operation.id} bloqueada: versões de definição distintas (${v1} vs ${v2}).`;
+          return wrapResult({
+            admissible: false,
+            value: null,
+            formattedValue: 'Bloqueado (versões distintas)',
+            unit: null,
+            formulaExpression: operation.id === 'ABS_DIFF' ? 'Δ = x_2 − x_1' : 'Δ_% = ((x_2 − x_1)/x_1) × 100',
+            substitutedExpression: `${v1} ≠ ${v2}`,
+            stepByStep: [reason],
+            blockReason: reason,
+            errorCode: 'DEFINITION_VERSION_MISMATCH',
+            inputCellsUsed: [],
+          });
+        }
+      }
+
       const x1 = hasExplicitPair ? params.denominatorValue! : c1.value;
       const x2 = hasExplicitPair ? params.numeratorValue! : c2.value;
-      const unitUsed = params.unit ?? c1?.unit ?? '';
+      const baseUnit = params.unit ?? c1?.unit ?? '';
 
-      if (operation.id === 'REL_DIFF' && x1 === 0) {
+      // Compute rawDiff WITHOUT premature rounding (EX15)
+      const rawDiff = x2 - x1;
+      if (!Number.isFinite(rawDiff)) {
+        const reason = 'Diferença bloqueada: resultado não finito.';
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (não finito)',
+          unit: baseUnit,
+          formulaExpression: 'Δ = x_2 − x_1',
+          substitutedExpression: 'Overflow numérico',
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'NON_FINITE_RESULT',
+          inputCellsUsed: [],
+        });
+      }
+
+      const pairUsed = hasExplicitPair ? [] : [c1, c2];
+
+      if (operation.id === 'ABS_DIFF') {
+        const diff = roundForDisplay(rawDiff, 6);
+        // Differences between '%' series must be expressed in 'p.p.' (pontos percentuais), NEVER '%'
+        const diffUnit = baseUnit.trim() === '%' ? 'p.p.' : baseUnit;
+        return wrapResult({
+          admissible: true,
+          value: diff,
+          formattedValue: fmtNum(diff, diffUnit),
+          unit: diffUnit,
+          formulaExpression: 'Δ = x_2 − x_1',
+          substitutedExpression: `Δ = ${x2} − ${x1} = ${diff} ${diffUnit}`.trim(),
+          stepByStep: [
+            `Base x_1 = ${x1} ${baseUnit}.`,
+            `Comparado x_2 = ${x2} ${baseUnit}.`,
+            `Variação absoluta Δ = ${fmtNum(diff, diffUnit)}${baseUnit.trim() === '%' ? ' (diferença entre percentuais expressa em pontos percentuais, p.p.)' : ''}.`,
+          ],
+          blockReason: null,
+          inputCellsUsed: pairUsed,
+        });
+      }
+
+      // REL_DIFF (EX15)
+      if (x1 === 0) {
         const reason = 'Variação relativa (REL_DIFF) bloqueada: valor de base x_1 = 0 (divisão por zero).';
         return wrapResult({
           admissible: false,
           value: null,
           formattedValue: 'Bloqueado (base x_1 = 0)',
           unit: '%',
-          formulaExpression: 'Δ_% = ((x_2 − x_1)/|x_1|) × 100',
+          formulaExpression: 'Δ_% = ((x_2 − x_1)/x_1) × 100',
           substitutedExpression: `x_1 = 0, x_2 = ${x2}`,
           stepByStep: [reason],
           blockReason: reason,
-          inputCellsUsed: numericCells,
+          errorCode: 'ZERO_RELATIVE_BASE',
+          inputCellsUsed: [],
         });
       }
 
-      const diff = Number((x2 - x1).toFixed(4));
-      if (operation.id === 'ABS_DIFF') {
+      if (x1 < 0 && operation.allowSignedRelativeBase !== true) {
+        const reason = `Variação relativa (REL_DIFF) bloqueada: base x_1 = ${x1} < 0 sem contrato explícito para base assinada (allowSignedRelativeBase). Evita distorção de sinal pelo denominador |x_1|.`;
         return wrapResult({
-          admissible: true,
-          value: diff,
-          formattedValue: fmtNum(diff, unitUsed),
-          unit: unitUsed,
-          formulaExpression: 'Δ = x_2 − x_1',
-          substitutedExpression: `Δ = ${x2} − ${x1} = ${diff} ${unitUsed}`,
-          stepByStep: [
-            `Base x_1 = ${x1} ${unitUsed}.`,
-            `Comparado x_2 = ${x2} ${unitUsed}.`,
-            `Variação absoluta Δ = ${fmtNum(diff, unitUsed)}.`,
-          ],
-          blockReason: null,
-          inputCellsUsed: numericCells,
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (base negativa sem contrato)',
+          unit: '%',
+          formulaExpression: 'Δ_% = ((x_2 − x_1)/x_1) × 100 (exige x_1 > 0)',
+          substitutedExpression: `x_1 = ${x1} < 0`,
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'NEGATIVE_RELATIVE_BASE_BLOCKED',
+          inputCellsUsed: [],
         });
       }
-      const rel = Number(((diff / Math.abs(x1)) * 100).toFixed(2));
+
+      const rawRel = ((rawDiff / (operation.allowSignedRelativeBase ? Math.abs(x1) : x1)) * 100);
+      if (!Number.isFinite(rawRel)) {
+        const reason = 'Variação relativa bloqueada: resultado não finito (overflow).';
+        return wrapResult({
+          admissible: false,
+          value: null,
+          formattedValue: 'Bloqueado (overflow)',
+          unit: '%',
+          formulaExpression: 'Δ_% = ((x_2 − x_1)/x_1) × 100',
+          substitutedExpression: 'Não finito',
+          stepByStep: [reason],
+          blockReason: reason,
+          errorCode: 'NON_FINITE_RESULT',
+          inputCellsUsed: [],
+        });
+      }
+
+      const rel = roundForDisplay(rawRel, 6);
+      const denomExpr = operation.allowSignedRelativeBase ? `|${x1}|` : `${x1}`;
       return wrapResult({
         admissible: true,
         value: rel,
-        formattedValue: `${rel.toLocaleString('pt-BR')}%`,
+        formattedValue: `${rel.toLocaleString('pt-BR', { maximumFractionDigits: 4 })}%`,
         unit: '%',
-        formulaExpression: 'Δ_% = ((x_2 − x_1)/|x_1|) × 100',
-        substitutedExpression: `((${x2} − ${x1}) / |${x1}|) × 100 = ${rel}%`,
+        formulaExpression: operation.allowSignedRelativeBase
+          ? 'Δ_% = ((x_2 − x_1)/|x_1|) × 100'
+          : 'Δ_% = ((x_2 − x_1)/x_1) × 100',
+        substitutedExpression: `((${x2} − ${x1}) / ${denomExpr}) × 100 = ${rel}%`,
         stepByStep: [
-          `Base x_1 = ${x1} ${unitUsed} (x_1 ≠ 0).`,
-          `Comparado x_2 = ${x2} ${unitUsed}.`,
-          `Variação relativa Δ_% = ${rel.toLocaleString('pt-BR')}%.`,
+          `Base x_1 = ${x1} ${baseUnit} (${operation.allowSignedRelativeBase ? 'base assinada explicitamente contratada' : 'x_1 > 0 verificado'}).`,
+          `Comparado x_2 = ${x2} ${baseUnit}.`,
+          `Diferença bruta não arredondada = ${rawDiff}; Variação relativa Δ_% = ${rel.toLocaleString('pt-BR', { maximumFractionDigits: 4 })}%.`,
         ],
         blockReason: null,
-        inputCellsUsed: numericCells,
+        inputCellsUsed: pairUsed,
       });
     }
 
@@ -2723,10 +3326,12 @@ export function executeElementaryOperation(params: {
         substitutedExpression: 'Insumos dedicados ausentes',
         stepByStep: [reason],
         blockReason: reason,
-        inputCellsUsed: numericCells,
+        errorCode: 'MISSING_DEDICATED_PARAMETERS',
+        inputCellsUsed: [],
       });
     }
   }
 }
+
 
 

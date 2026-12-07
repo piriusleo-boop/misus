@@ -408,8 +408,9 @@ export const misusApi = {
       relationships: TaskRelationshipSummary[];
       hyperedgeEvaluations: HyperedgeEvaluationResult[];
     }>(`/api/analysis/tasks/${encodeURIComponent(taskId)}/metamatrix`),
-  getCellAnalysisReport: (taskId: string, reportKey: string) =>
+  getCellAnalysisReport: (taskId: string, reportKey: string, signal?: AbortSignal) =>
     requestJson<CellAnalysisReportRecord>(
       `/api/analysis/tasks/${encodeURIComponent(taskId)}/cells/${encodeURIComponent(reportKey)}`,
+      signal ? { signal } : undefined,
     ),
 };

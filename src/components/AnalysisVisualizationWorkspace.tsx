@@ -65,47 +65,105 @@ export function useCellReportInspector(task: AnalysisTaskRecord | null) {
   const [activeReport, setActiveReport] = useState<CellAnalysisReportRecord | null>(null);
   const [loadingReport, setLoadingReport] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const revokedCount =
+    task?.revocationState?.revokedNodeIds?.length ??
+    task?.revocationState?.activeRevocationsCount ??
+    0;
 
   useEffect(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    reqSeqRef.current += 1;
     setActiveReportKey(null);
     setActiveReport(null);
+    setLoadingReport(false);
     setReportError(null);
   }, [task?.taskId]);
+
+  useEffect(() => {
+    if (!task || !activeReportKey || revokedCount === 0) return;
+    const seq = ++reqSeqRef.current;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setLoadingReport(true);
+    misusApi
+      .getCellAnalysisReport(task.taskId, activeReportKey, controller.signal)
+      .then((fetched) => {
+        if (seq === reqSeqRef.current && !controller.signal.aborted) {
+          setActiveReport(fetched);
+          setReportError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+        setReportError(
+          sanitizeUserError(err, `Não foi possível atualizar o relatório da célula (${activeReportKey}).`),
+        );
+      })
+      .finally(() => {
+        if (seq === reqSeqRef.current && !controller.signal.aborted) {
+          setLoadingReport(false);
+        }
+      });
+  }, [task, revokedCount, activeReportKey]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const openReportKey = useCallback(
     async (reportKey: string) => {
       if (!task) return;
+      abortControllerRef.current?.abort();
+      const seq = ++reqSeqRef.current;
       setActiveReportKey(reportKey);
       setReportError(null);
 
-      // 1. Lookup local instantâneo se já estiver em task.cellReportsByKey
-      const localFound = task.cellReportsByKey?.[reportKey];
+      // 1. Lookup local instantâneo apenas se não houver revogação ativa (evita leitura obsoleta pós-F23)
+      const localFound = revokedCount === 0 ? task.cellReportsByKey?.[reportKey] : undefined;
       if (localFound) {
         setActiveReport(localFound);
         setLoadingReport(false);
         return;
       }
 
-      // 2. Fallback passivo GET /api/analysis/tasks/:taskId/cells/:reportKey
+      // 2. Fallback passivo GET /api/analysis/tasks/:taskId/cells/:reportKey com AbortController
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
       setLoadingReport(true);
       try {
-        const fetched = await misusApi.getCellAnalysisReport(task.taskId, reportKey);
-        setActiveReport(fetched);
+        const fetched = await misusApi.getCellAnalysisReport(task.taskId, reportKey, controller.signal);
+        if (seq === reqSeqRef.current && !controller.signal.aborted) {
+          setActiveReport(fetched);
+        }
       } catch (err: unknown) {
+        if (controller.signal.aborted || seq !== reqSeqRef.current) return;
         setActiveReport(null);
         setReportError(
           sanitizeUserError(err, `Não foi possível carregar o relatório da célula (${reportKey}).`),
         );
       } finally {
-        setLoadingReport(false);
+        if (seq === reqSeqRef.current && !controller.signal.aborted) {
+          setLoadingReport(false);
+        }
       }
     },
-    [task],
+    [task, revokedCount],
   );
 
   const closeReport = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    reqSeqRef.current += 1;
     setActiveReportKey(null);
     setActiveReport(null);
+    setLoadingReport(false);
     setReportError(null);
   }, []);
 
@@ -867,6 +925,60 @@ export const AnalysisSelectionPanel: React.FC<{
 /* ============================================================================
  * 4. COMPONENTE DE GRADE DE MATRIZ E PROJEÇÕES (P06 — MatrixDataGrid)
  * ============================================================================ */
+function formatViewKindHuman(viewKind: MatrixViewSpec['viewKind']): string {
+  switch (viewKind) {
+    case 'CANONICAL_CONTRACT':
+    case 'CANONICAL_CONTRACT_TABLE':
+      return 'Tabela completa';
+    case 'PROJECTION_1D':
+      return 'Recorte unidimensional';
+    case 'PROJECTION_2D':
+      return 'Grade bidimensional';
+    case 'TEMPORAL_COMPARISON':
+      return 'Evolução no tempo';
+    case 'TERRITORIAL_COMPARISON':
+      return 'Comparação entre territórios';
+    case 'BLOCKED_OR_EMPTY':
+      return 'Sem dados no recorte';
+    default:
+      return 'Visão analítica';
+  }
+}
+
+function formatMatrixViewCellSublabel(
+  cell: NonNullable<MatrixViewSpec['rows'][number]['cells'][string]>,
+  colRole: MatrixViewSpec['columns'][number]['role'],
+): string {
+  if (cell.revoked || cell.cellKind === 'REVOKED') {
+    return 'Revogado — revisão necessária';
+  }
+  if (cell.cellKind === 'CONFLICT') {
+    return 'Divergência entre fontes';
+  }
+  if (cell.cellKind === 'DIMENSION' || colRole === 'DIMENSION') {
+    return 'Identificador do recorte';
+  }
+  if (cell.cellKind === 'GAP' || (cell.operationalStatus !== 'PASS' && cell.formattedValue === 'Sem dado disponível')) {
+    return 'Lacuna explícita (sem dado)';
+  }
+  if (cell.cellKind === 'EMPTY') {
+    return 'Sem registro nesta célula';
+  }
+  if (cell.cellKind === 'ZERO_MEASURED') {
+    return `Zero medido · ${formatDataNatureShort(cell.dataNature)}`;
+  }
+  if (cell.cellKind === 'DIFF' || colRole === 'DIFF') {
+    return `Variação calculada · ${formatDataNatureShort(cell.dataNature)}`;
+  }
+  if (cell.cellKind === 'AGGREGATE') {
+    return `Resumo calculado · ${formatDataNatureShort(cell.dataNature)}`;
+  }
+  if (cell.cellKind === 'SYNTHETIC' || cell.dataNature === 'SINTÉTICO') {
+    return 'Simulado (uso demonstrativo)';
+  }
+  return `${formatEpistemicStateShort(cell.epistemicState)} · ${formatDataNatureShort(cell.dataNature)}`;
+}
+
 export const MatrixDataGrid: React.FC<{
   task: AnalysisTaskRecord;
   selectedMatrixId?: string;
@@ -912,11 +1024,10 @@ export const MatrixDataGrid: React.FC<{
         <div>
           <h4 className="flex items-center gap-1.5 text-sm font-bold text-[#16324F]">
             <Table2 className="h-4 w-4 text-[#1D4E7A]" />
-            Matrizes Resultantes, Projeções 1D/2D e Comparações (P06)
+            Quadros de Dados, Projeções e Comparações
           </h4>
           <p className="mt-0.5 text-[11px] text-[#52657A]">
-            Clique em qualquer célula (observada, sintética, projeção ou lacuna bloqueada) para abrir o Relatório
-            Analítico da Célula com 8 seções e 24 campos de proveniência.
+            Clique em qualquer valor, identificador, total ou lacuna para abrir a explicação completa em português claro.
           </p>
         </div>
 
@@ -933,22 +1044,26 @@ export const MatrixDataGrid: React.FC<{
                     ? 'border-[#1D4E7A] bg-[#1D4E7A] text-[#FFFFFF]'
                     : 'border-[#CBD8E4] bg-[#F7FAFC] text-[#1E2F42] hover:bg-[#E8F2FC]'
                 }`}
+                title={formatMatrixNameHuman(mid)}
               >
-                {mid}
+                {mid} · {formatMatrixNameHuman(mid)}
               </button>
             ))}
           </div>
         )}
       </div>
 
-      {/* Seletor de Visão (Tabela Canônica, Projeção 1D, Projeção 2D, Comparação Temporal/Territorial) */}
+      {/* Seletor de Visão (Tabela Completa, Projeção 1D/2D por indicador, Comparação Temporal/Territorial) */}
       {viewsForMatrix.length > 1 && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-semibold text-[#52657A]">Visões da matriz {activeMatrixId}:</span>
+          <span className="text-[11px] font-semibold text-[#52657A]">
+            Visões de {formatMatrixNameHuman(activeMatrixId)}:
+          </span>
           {viewsForMatrix.map((v) => (
             <button
               key={v.viewId}
               type="button"
+              data-testid={`matrix-subview-btn-${v.viewId}`}
               onClick={() => setSelectedViewId(v.viewId)}
               className={`rounded-sm border px-2.5 py-1 text-[11px] font-medium ${
                 activeView?.viewId === v.viewId
@@ -956,7 +1071,7 @@ export const MatrixDataGrid: React.FC<{
                   : 'border-[#E2E8F0] bg-[#F7FAFC] text-[#4F647A]'
               }`}
             >
-              {v.title} ({v.viewKind})
+              {v.title} ({formatViewKindHuman(v.viewKind)})
             </button>
           ))}
         </div>
@@ -983,6 +1098,28 @@ export const MatrixDataGrid: React.FC<{
             </div>
           </div>
 
+          {/* Explicação executiva em português claro do recorte exibido */}
+          {activeView.explanation && (
+            <div
+              data-testid="matrix-view-explanation"
+              className="rounded-sm border border-[#D3DEE8] bg-[#F9FBFD] px-3 py-2 text-[11px] text-[#25364A]"
+            >
+              <div className="font-semibold text-[#16324F]">{activeView.explanation.shortAnswer}</div>
+              <div className="mt-0.5 text-[#52657A]">{activeView.explanation.whatItAnswers}</div>
+              {activeView.explanation.coverageAndQuality?.coverageText && (
+                <div className="mt-0.5 text-[#31465B]">
+                  {activeView.explanation.coverageAndQuality.coverageText}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeView.disambiguationNote && (
+            <div className="rounded-sm border border-[#BBD5EE] bg-[#E8F2FC]/60 px-3 py-2 text-[11px] text-[#163D61]">
+              <strong>Nota de desambiguação:</strong> {activeView.disambiguationNote}
+            </div>
+          )}
+
           {activeView.provenanceSummary.realCount === 0 && activeView.provenanceSummary.syntheticCount > 0 && (
             <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-2.5 text-xs text-[#5C3A00]">
               <strong>Atenção sobre a origem:</strong> Não foram obtidas informações oficiais válidas para este recorte. A análise apresenta valores simulados — utilize para exploração metodológica, não como diagnóstico oficial.
@@ -991,7 +1128,7 @@ export const MatrixDataGrid: React.FC<{
 
           {activeView.emptyOrBlockReason && (
             <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-2.5 text-xs text-[#5C3A00]">
-              <strong>Nota de estado da matriz:</strong> {formatMatrixBlockHuman(activeView.emptyOrBlockReason)}
+              <strong>Nota de estado do quadro:</strong> {formatMatrixBlockHuman(activeView.emptyOrBlockReason)}
             </div>
           )}
 
@@ -1009,7 +1146,13 @@ export const MatrixDataGrid: React.FC<{
                         <div>{cleanInternalCodes(col.label)}</div>
                         <div className="text-[10px] font-normal text-[#52657A]">
                           {col.unit ? `Unidade: ${col.unit} · ` : ''}
-                          {col.role}
+                          {col.role === 'DIMENSION'
+                            ? 'Dimensão'
+                            : col.role === 'DIFF'
+                              ? 'Variação'
+                              : col.role === 'MEASURE'
+                                ? 'Medida'
+                                : 'Contexto'}
                         </div>
                       </th>
                     ))}
@@ -1027,20 +1170,26 @@ export const MatrixDataGrid: React.FC<{
                           return (
                             <td
                               key={col.key}
-                              className="border-r border-[#E2E8F0] px-3 py-2 text-center text-[#8FA2B5] last:border-r-0"
+                              className="border-r border-[#E2E8F0] px-3 py-2 text-center text-[11px] text-[#52657A] last:border-r-0"
                             >
-                              —
+                              Sem dado disponível
                             </td>
                           );
                         }
                         const badgeCls =
-                          cell.operationalStatus === 'PASS' && cell.dataNature === 'REAL'
-                            ? 'border-[#9EC6B0] bg-[#EFF8F3] text-[#185C37]'
-                            : cell.operationalStatus === 'PASS' && cell.dataNature === 'SINTÉTICO'
-                              ? 'border-[#E6C98B] bg-[#FFF8E6] text-[#7A4B00]'
-                              : cell.operationalStatus === 'PASS'
-                                ? 'border-[#9EC0DE] bg-[#E8F2FC] text-[#163D61]'
-                                : 'border-[#E2A6A6] bg-[#FDF2F2] text-[#7A2020]';
+                          cell.revoked || cell.cellKind === 'REVOKED' || cell.cellKind === 'CONFLICT'
+                            ? 'border-[#D48484] bg-[#FDF2F2] text-[#7A2020]'
+                            : cell.cellKind === 'DIMENSION' || col.role === 'DIMENSION'
+                              ? 'border-[#CBD8E4] bg-[#F7FAFC] text-[#1E2F42]'
+                              : cell.cellKind === 'EMPTY'
+                                ? 'border-[#CBD8E4] bg-[#F8FAFC] text-[#52657A]'
+                                : cell.operationalStatus === 'PASS' && cell.dataNature === 'REAL'
+                                  ? 'border-[#9EC6B0] bg-[#EFF8F3] text-[#185C37]'
+                                  : cell.operationalStatus === 'PASS' && cell.dataNature === 'SINTÉTICO'
+                                    ? 'border-[#E6C98B] bg-[#FFF8E6] text-[#7A4B00]'
+                                    : cell.operationalStatus === 'PASS'
+                                      ? 'border-[#9EC0DE] bg-[#E8F2FC] text-[#163D61]'
+                                      : 'border-[#E2A6A6] bg-[#FDF2F2] text-[#7A2020]';
                         return (
                           <td
                             key={col.key}
@@ -1050,15 +1199,13 @@ export const MatrixDataGrid: React.FC<{
                               type="button"
                               data-testid={`matrix-cell-btn-${cell.reportKey}`}
                               onClick={() => onOpenCellReport(cell.reportKey)}
+                              title={cell.shortExplanation ?? `Inspecionar explicação de ${col.label}`}
+                              aria-label={`${row.rowLabel}, ${col.label}: ${cell.formattedValue}`}
                               className={`flex w-full flex-col items-end rounded-sm border px-2.5 py-1.5 text-right transition-colors hover:outline hover:outline-1 hover:outline-[#1D4E7A] ${badgeCls}`}
                             >
                               <span className="font-mono text-xs font-bold">{cell.formattedValue}</span>
                               <span className="mt-0.5 text-[10px]">
-                                {col.role === 'DIMENSION'
-                                  ? 'Identificador do recorte'
-                                  : cell.operationalStatus !== 'PASS' && cell.formattedValue === 'Sem dado disponível'
-                                    ? 'Lacuna explícita (sem dado oficial)'
-                                    : `${formatEpistemicStateShort(cell.epistemicState)} · ${formatDataNatureShort(cell.dataNature)}`}
+                                {formatMatrixViewCellSublabel(cell, col.role)}
                               </span>
                             </button>
                           </td>
@@ -1078,7 +1225,9 @@ export const MatrixDataGrid: React.FC<{
                 <button
                   key={colKey}
                   type="button"
+                  data-testid={`matrix-total-btn-${totCell.reportKey}`}
                   onClick={() => onOpenCellReport(totCell.reportKey)}
+                  title={totCell.shortExplanation ?? `Inspecionar resumo de ${colKey}`}
                   className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2.5 py-1 text-[11px] hover:border-[#1D4E7A] hover:bg-[#E8F2FC]"
                 >
                   <span className="font-semibold text-[#16324F]">{cleanInternalCodes(colKey)}: </span>
@@ -1096,6 +1245,27 @@ export const MatrixDataGrid: React.FC<{
 /* ============================================================================
  * 5. GRADE DA METAMATRIZ DIRECIONADA 20×20 K COMPLETA (P07 — MetaMatrixGrid)
  * ============================================================================ */
+function formatDirectedRelationStatusHuman(rec: DirectedRelationExecutionRecord | undefined): string {
+  if (!rec) return 'Não avaliada neste recorte';
+  switch (rec.executionStatus) {
+    case 'COMPATIBLE':
+      return rec.isDiagonal ? 'Autotransformação na dimensão (não é identidade trivial)' : 'Compatível neste recorte';
+    case 'PARTIALLY_EXECUTED':
+      return 'Executada parcialmente (com partições em quarentena)';
+    case 'BLOCKED_COMPAT_R':
+      return 'Bloqueada por critério de compatibilidade ou duplicidade';
+    case 'BLOCKED_CANDIDATE':
+      return 'Bloqueada por fonte candidata não pactuada';
+    case 'INSUFFICIENT_DATA':
+      return 'Sem dados suficientes no recorte';
+    case 'FORBIDDEN_UNCONTRACTED':
+      return 'Sem contrato direto entre estas dimensões';
+    case 'NOT_EVALUATED':
+    default:
+      return 'Não avaliada neste recorte (fora das dimensões selecionadas)';
+  }
+}
+
 export const MetaMatrixGrid: React.FC<{
   task: AnalysisTaskRecord;
   onOpenCellReport: (reportKey: string) => void;
@@ -1130,11 +1300,11 @@ export const MetaMatrixGrid: React.FC<{
         <div>
           <h4 className="flex items-center gap-1.5 text-sm font-bold text-[#16324F]">
             <Grid3X3 className="h-4 w-4 text-[#1D4E7A]" />
-            Metamatriz Direcionada 20×20 K Completa (P07 · K[i,j] ≠ K[j,i] · Diagonal SELF_TRANSFORM)
+            Metamatriz Direcionada 20×20 K Completa (Linha = Origem → Coluna = Destino)
           </h4>
           <p className="mt-0.5 text-[11px] text-[#52657A]">
-            Clique em qualquer posição K[origem, destino] para inspecionar os 8 invariantes K01–K08, cardinalidade de
-            junção, motivo de assimetria e contrato direcionado.
+            Esta grade mostra todas as 400 relações direcionadas possíveis entre as 20 dimensões do SUS. A direção importa:
+            cruzar A → B é diferente de B → A, e a diagonal principal representa transformação interna da própria dimensão.
           </p>
         </div>
         <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[#1E2F42]">
@@ -1147,24 +1317,36 @@ export const MetaMatrixGrid: React.FC<{
         </label>
       </div>
 
+      <div
+        data-testid="metamatrix-guide-banner"
+        className="rounded-sm border border-[#D3DEE8] bg-[#F7FAFC] px-3 py-2 text-[11px] text-[#25364A]"
+      >
+        <strong>Como ler esta grade:</strong> escolha uma linha (dimensão de origem) e siga até a coluna (dimensão de destino).
+        Clique em qualquer uma das 400 casas — inclusive nas não avaliadas ou bloqueadas — para ler o significado da relação,
+        os 8 critérios de compatibilidade, a cardinalidade e o motivo exato do status.
+      </div>
+
       <div className="flex flex-wrap gap-2 text-[11px]">
         <span className="rounded-sm border border-[#9EC6B0] bg-[#EFF8F3] px-2 py-0.5 font-semibold text-[#185C37]">
-          ■ OK: Compatível (Compat_r = 1)
+          → Compatível no recorte
         </span>
         <span className="rounded-sm border border-[#9EC0DE] bg-[#E8F2FC] px-2 py-0.5 font-semibold text-[#163D61]">
-          ■ PARC: Executada parcialmente (partições válidas + quarentena)
+          ◐ Executada parcialmente (com quarentena)
         </span>
         <span className="rounded-sm border border-[#C3B1E1] bg-[#F3EEFA] px-2 py-0.5 font-semibold text-[#4C2C7A]">
-          ■ DIAG: Diagonal SELF_TRANSFORM (não-identidade)
+          ⟳ Diagonal (autotransformação, não identidade)
         </span>
         <span className="rounded-sm border border-[#E2A6A6] bg-[#FDF2F2] px-2 py-0.5 font-semibold text-[#7A2020]">
-          ■ VET: Bloqueado (Compat_r = 0 / Fan-out M:N)
+          ✕ Bloqueada por compatibilidade / duplicidade
         </span>
         <span className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] px-2 py-0.5 font-semibold text-[#7A4B00]">
-          ■ LAC: Dados insuficientes no recorte
+          ! Sem dados suficientes no recorte
         </span>
         <span className="rounded-sm border border-[#CBD8E4] bg-[#F7FAFC] px-2 py-0.5 text-[#52657A]">
-          ■ ∅ / ·: Sem contrato direto ou fora do recorte (não avaliada)
+          ∅ Sem contrato direto
+        </span>
+        <span className="rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-0.5 text-[#52657A]">
+          · Não avaliada neste recorte
         </span>
       </div>
 
@@ -1178,6 +1360,7 @@ export const MetaMatrixGrid: React.FC<{
               {displayedMatrices.map((colId) => (
                 <th
                   key={colId}
+                  title={formatMatrixNameHuman(colId)}
                   className="border border-[#CBD8E4] bg-[#F0F5FA] px-1.5 py-1 text-center font-mono font-bold text-[#1D4E7A]"
                 >
                   {colId}
@@ -1188,7 +1371,10 @@ export const MetaMatrixGrid: React.FC<{
           <tbody>
             {displayedMatrices.map((rowId) => (
               <tr key={rowId}>
-                <th className="border border-[#CBD8E4] bg-[#F9FBFD] px-2 py-1 text-left font-mono font-bold text-[#1E2F42]">
+                <th
+                  title={formatMatrixNameHuman(rowId)}
+                  className="border border-[#CBD8E4] bg-[#F9FBFD] px-2 py-1 text-left font-mono font-bold text-[#1E2F42]"
+                >
                   {rowId}
                 </th>
                 {displayedMatrices.map((colId) => {
@@ -1206,7 +1392,7 @@ export const MetaMatrixGrid: React.FC<{
                     } else if (rec.executionStatus === 'PARTIALLY_EXECUTED') {
                       cls = 'bg-[#E8F2FC] text-[#163D61] font-bold';
                       glyph = '◐';
-                    } else if (rec.executionStatus === 'BLOCKED_COMPAT_R') {
+                    } else if (rec.executionStatus === 'BLOCKED_COMPAT_R' || rec.executionStatus === 'BLOCKED_CANDIDATE') {
                       cls = 'bg-[#FDF2F2] text-[#7A2020] font-bold';
                       glyph = '✕';
                     } else if (rec.executionStatus === 'INSUFFICIENT_DATA') {
@@ -1220,13 +1406,16 @@ export const MetaMatrixGrid: React.FC<{
                       glyph = isDiag ? '⟳' : '∅';
                     }
                   }
+                  const statusHuman = formatDirectedRelationStatusHuman(rec);
+                  const ariaText = `Linha ${rowId} (${formatMatrixNameHuman(rowId)}) para Coluna ${colId} (${formatMatrixNameHuman(colId)}): ${statusHuman}`;
                   return (
                     <td key={colId} className="border border-[#CBD8E4] p-0">
                       <button
                         type="button"
                         data-testid={`k-grid-cell-${rowId}-${colId}`}
                         onClick={() => onOpenCellReport(reportKey)}
-                        title={`${rowId} → ${colId}: ${rec?.executionStatus ?? 'Inspecionar posição K'}`}
+                        aria-label={ariaText}
+                        title={ariaText}
                         className={`block h-6 w-8 text-center transition-colors hover:outline hover:outline-1 hover:outline-[#1D4E7A] ${cls}`}
                       >
                         {glyph}
@@ -1290,8 +1479,9 @@ export const AnalysisVisualizationWorkspace: React.FC<{
       (c) =>
         typeof c.value === 'number' &&
         Number.isFinite(c.value) &&
-        c.value_defined_mask !== 0 &&
-        c.admissibility_mask !== 0 &&
+        c.value_defined_mask === 1 &&
+        c.admissibility_mask === 1 &&
+        !c.revoked &&
         (selectedUnitFilter === 'ALL' || c.unit === selectedUnitFilter),
     );
   }, [task.cells, selectedUnitFilter]);
@@ -1308,6 +1498,12 @@ export const AnalysisVisualizationWorkspace: React.FC<{
     );
   }, [task.cellReportsByKey]);
 
+  const comparativeViews = useMemo(() => {
+    return (task.matrixViews ?? []).filter(
+      (v) => v.viewKind === 'TEMPORAL_COMPARISON' || v.viewKind === 'TERRITORIAL_COMPARISON',
+    );
+  }, [task.matrixViews]);
+
   return (
     <div data-testid="analysis-visualization-workspace" className="space-y-4">
       {/* Barra de seleção de visualização Web Data Visualization (P10) */}
@@ -1315,10 +1511,10 @@ export const AnalysisVisualizationWorkspace: React.FC<{
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-bold text-[#16324F]">
             <BarChart3 className="h-4 w-4 text-[#1D4E7A]" />
-            Roteador de Visualizações Analíticas e Gráficos Interativos (P10)
+            Roteador de Visualizações Analíticas e Gráficos Interativos
           </div>
           <span className="text-[11px] text-[#52657A]">
-            Todo ponto, barra, célula ou posição de K abre o Relatório Analítico da Célula ao ser clicado.
+            Todo ponto, barra, célula ou posição da metamatriz abre uma explicação completa ao ser clicado.
           </span>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -1367,8 +1563,8 @@ export const AnalysisVisualizationWorkspace: React.FC<{
                 Gráfico de Barras por Unidade Homogênea (Base Zero · Sem Mistura de Unidades)
               </h4>
               <p className="text-[11px] text-[#52657A]">
-                Em conformidade com WV12/WV25, cada eixo numérico agrupa exclusivamente indicadores de mesma unidade de
-                medida. Clique em qualquer barra para abrir o relatório analítico da célula.
+                Cada eixo agrupa exclusivamente medidas com a mesma unidade, excluindo valores ausentes ou revogados.
+                Clique em qualquer barra para abrir o relatório analítico completo.
               </p>
             </div>
             {distinctUnits.length > 0 && (
@@ -1391,7 +1587,7 @@ export const AnalysisVisualizationWorkspace: React.FC<{
 
           {numericCellsForSelectedUnit.length === 0 ? (
             <div className="rounded-sm border border-[#E6C98B] bg-[#FFF8E6] p-3 text-xs text-[#5C3A00]">
-              Não há valores numéricos válidos para construir o gráfico na unidade selecionada neste recorte.
+              Não há valores numéricos válidos e não revogados para construir o gráfico na unidade selecionada neste recorte.
             </div>
           ) : (
             <div className="space-y-2">
@@ -1402,7 +1598,7 @@ export const AnalysisVisualizationWorkspace: React.FC<{
               )}
               {numericCellsForSelectedUnit.map((c) => {
                 const val = Number(c.value);
-                const widthPct = Math.max(4, Math.min(100, Math.round((Math.abs(val) / maxAbsVal) * 100)));
+                const widthPct = val === 0 ? 2 : Math.max(4, Math.min(100, Math.round((Math.abs(val) / maxAbsVal) * 100)));
                 return (
                   <button
                     key={c.cell_id}
@@ -1413,10 +1609,11 @@ export const AnalysisVisualizationWorkspace: React.FC<{
                   >
                     <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                       <span className="font-semibold text-[#16324F]">
-                        [{c.matrix_id}] {cleanInternalCodes(c.variable_name)} — {c.territory} ({c.period})
+                        {formatMatrixNameHuman(c.matrix_id)} — {cleanInternalCodes(c.variable_name)} · {c.territory} ({c.period})
                       </span>
                       <span className="font-mono font-bold text-[#1D4E7A]">
-                        {val.toLocaleString('pt-BR')} ({c.unit}) · {c.data_nature}
+                        {val.toLocaleString('pt-BR')} {c.unit} · {formatDataNatureShort(c.data_nature)}
+                        {val === 0 ? ' (zero medido)' : ''}
                       </span>
                     </div>
                     <div className="h-3 w-full rounded-sm bg-[#E2E8F0]">
@@ -1426,6 +1623,9 @@ export const AnalysisVisualizationWorkspace: React.FC<{
                         }`}
                         style={{ width: `${widthPct}%` }}
                       />
+                    </div>
+                    <div className="mt-1 text-[10px] text-[#52657A]">
+                      {formatEpistemicStateShort(c.epistemic_state)} · estrato {c.stratum}
                     </div>
                   </button>
                 );
@@ -1441,9 +1641,24 @@ export const AnalysisVisualizationWorkspace: React.FC<{
           data-testid="viz-time-series"
           className="space-y-3 rounded-sm border border-[#CBD8E4] bg-[#FFFFFF] p-4 text-xs text-[#1E2F42]"
         >
-          <h4 className="font-bold text-[#16324F]">
-            Comparações Temporais / Territoriais e Operações Elementares Auditadas (P08)
-          </h4>
+          <div>
+            <h4 className="font-bold text-[#16324F]">
+              Comparações Temporais / Territoriais e Operações Elementares Auditadas
+            </h4>
+            <p className="mt-0.5 text-[11px] text-[#52657A]">
+              Exibe variações, totais e diferenças calculadas apenas sobre dados admissíveis, sem substituir lacunas por zero.
+            </p>
+          </div>
+          {comparativeViews.length > 0 && (
+            <div className="space-y-1.5 rounded-sm border border-[#D3DEE8] bg-[#F7FAFC] p-3 text-[11px]">
+              <div className="font-bold text-[#16324F]">Visões comparativas disponíveis no recorte:</div>
+              {comparativeViews.map((cv) => (
+                <div key={cv.viewId} className="text-[#31465B]">
+                  <strong>{cv.title}:</strong> {cv.explanation?.shortAnswer ?? cv.subtitle}
+                </div>
+              ))}
+            </div>
+          )}
           {projAndDiffReports.length > 0 ? (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {projAndDiffReports.map((opRep) => (
@@ -1456,21 +1671,31 @@ export const AnalysisVisualizationWorkspace: React.FC<{
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-[#16324F]">
-                      [{opRep.identification.matrixId}] {opRep.identification.fieldLabel}
+                      {formatMatrixNameHuman(opRep.identification.matrixId ?? '')} — {opRep.identification.fieldLabel}
                     </span>
                     <span className="font-mono font-bold text-[#1D4E7A]">
                       {opRep.valueAndSemantics.formattedValue}
                     </span>
                   </div>
+                  {opRep.explanation?.shortAnswer && (
+                    <div className="mt-1 text-[11px] font-medium text-[#1E2F42]">
+                      {opRep.explanation.shortAnswer}
+                    </div>
+                  )}
                   <div className="mt-1 font-mono text-[11px] text-[#52657A]">
                     {opRep.formulaAndCalculation.stepByStepSubstitution}
                   </div>
+                  {opRep.explanation?.coverageAndQuality?.coverageText && (
+                    <div className="mt-1 text-[10px] text-[#52657A]">
+                      {opRep.explanation.coverageAndQuality.coverageText}
+                    </div>
+                  )}
                 </button>
               ))}
             </div>
           ) : (
             <div className="rounded-sm border border-[#E2E8F0] bg-[#F7FAFC] p-3 text-[#52657A]">
-              Clique em qualquer célula nas tabelas para inspecionar sua fórmula e substituição passo a passo.
+              Clique em qualquer célula nas tabelas para inspecionar sua fórmula, cobertura e explicação passo a passo.
             </div>
           )}
         </div>

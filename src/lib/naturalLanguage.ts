@@ -400,13 +400,16 @@ export function formatVerificationStatusHuman(status: string): {
   switch (status) {
     case 'VERIFICADO':
     case 'CONFORME':
+      return { label: 'Verificado no recorte', tone: 'emerald' };
     case 'PASS':
+      return { label: 'Critérios atendidos no recorte', tone: 'emerald' };
     case 'ELEGIVEL':
-      return { label: 'Confirmado', tone: 'emerald' };
+      return { label: 'Elegível no recorte', tone: 'emerald' };
     case 'CONFORME_COM_RESSALVA':
     case 'PARCIAL':
+      return { label: 'Atendido parcialmente (com ressalvas)', tone: 'amber' };
     case 'ESTIMADO':
-      return { label: 'Confirmado com ressalvas', tone: 'amber' };
+      return { label: 'Estimado por método analítico ou estatístico', tone: 'amber' };
     case 'INCOMPLETO':
     case 'NAO_VERIFICADO':
     case 'NÃO_VERIFICADO':
@@ -432,9 +435,15 @@ export function formatNumberPtBr(value: number | string | null | undefined, unit
     return 'Sem dado disponível';
   }
   if (typeof value === 'string') {
-    const parsed = Number(value);
+    const trimmed = value.trim();
+    if (!trimmed) return 'Sem dado disponível';
+    // Preserva códigos e identificadores numéricos com zeros à esquerda (ex.: '00123', CNES/IBGE/SIA)
+    if (/^0\d+$/.test(trimmed)) {
+      return trimmed;
+    }
+    const parsed = Number(trimmed);
     if (!Number.isFinite(parsed)) {
-      return cleanInternalCodes(value);
+      return cleanInternalCodes(trimmed);
     }
     value = parsed;
   }
@@ -444,8 +453,11 @@ export function formatNumberPtBr(value: number | string | null | undefined, unit
 
   const normalizedUnit = (unit ?? '').trim();
   const isCurrency =
-    /^R\$/i.test(normalizedUnit) || /reais|brl/i.test(normalizedUnit);
-  const isPercent = normalizedUnit === '%' || /percent|%/i.test(normalizedUnit);
+    /^R\$/i.test(normalizedUnit) || /\breais\b|\bbrl\b/i.test(normalizedUnit);
+  const isPercentagePoints = /\bp\.?\s*p\.?\b|pontos?\s+percentuais?/i.test(normalizedUnit);
+  const isPercent =
+    !isPercentagePoints &&
+    (normalizedUnit === '%' || (/%|\bpercent/i.test(normalizedUnit) && !normalizedUnit.includes('/')));
   const isIntegerLike = Number.isInteger(value);
 
   const formattedNum = value.toLocaleString('pt-BR', {
@@ -516,18 +528,13 @@ export function cleanInternalCodes(text: string): string {
  */
 export function formatLimitationHuman(text: string): string {
   if (!text) return '';
-  const lower = text.toLowerCase();
-  if (lower.includes('síntese assistida') || lower.includes('auditoria pós-geração') || lower.includes('logits')) {
-    return 'O texto explicativo passou por conferência automática frente aos dados da análise; todos os cálculos e restrições seguem regras fixas e verificáveis.';
+  const trimmed = text.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('nenhum dado primário oficial')) {
+    return 'Nenhum registro oficial de fonte primária do SUS foi utilizado nesta consulta.';
   }
-  if (lower.includes('checkpoint') || lower.includes('sha-256')) {
-    return 'Registro de integridade desta consulta salvo internamente para conferência.';
-  }
-  if (lower.includes('modo determinístico') || lower.includes('fallback determinístico') || lower.includes('sem chave gemini')) {
+  if (/^modo determinístico|^fallback determinístico|^sem chave gemini/i.test(lower)) {
     return 'Resumo redigido diretamente a partir das regras e números apurados na análise, sem auxílio de redação externa.';
-  }
-  if (lower.includes('orçamento de tokens') || lower.includes('limite de uso')) {
-    return 'A redação assistida respeitou o limite operacional de uso; o resumo apresentado utiliza os resultados verificados.';
   }
   if (lower.includes('unsupported_numeric_claim') || lower.includes('sem vínculo no snapshot')) {
     return 'A redação automática inicial mencionou um número sem respaldo nos dados apurados e foi substituída por esta síntese conferida.';
@@ -535,10 +542,7 @@ export function formatLimitationHuman(text: string): string {
   if (lower.includes('prohibited_') || lower.includes('origin_mismatch') || lower.includes('missing_disclaimer')) {
     return 'A redação automática inicial deixou de cumprir uma regra obrigatória de transparência e foi substituída por esta síntese conferida.';
   }
-  if (lower.includes('nenhum dado primário oficial')) {
-    return 'Nenhum registro oficial de fonte primária do SUS foi utilizado nesta consulta.';
-  }
-  return cleanInternalCodes(text)
+  return cleanInternalCodes(trimmed)
     .replace(/\b[A-Z][A-Z0-9_]{3,}:\s*/g, '')
     .replace(/\(\s*\/\s*§\d+\s*\)/g, '')
     .replace(/\b§\d+\b/g, '')

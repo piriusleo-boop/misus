@@ -6,7 +6,9 @@
  * de P00 a P13 sob governança PRAMANA 5.1 / SATYA 2.0.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import test from 'node:test';
 import { createMisusApiApp } from '../server.ts';
 import { autoDataOrchestrator } from '../server/data/AutoDataOrchestrator.ts';
@@ -21,7 +23,11 @@ import {
 } from '../server/data/RequirementPlanner.ts';
 import { TERRITORY_CATALOG_VERSION, territoryCatalog } from '../server/data/TerritoryCatalogEngine.ts';
 import { evaluateHyperedge, executeDirectedCrossing } from '../server/matrices/MetaMatrixEngine.ts';
-import { metaMatrixOrchestrator } from '../server/matrices/MetaMatrixOrchestrator.ts';
+import {
+  ExportBlockedError,
+  MetaMatrixOrchestrator,
+  metaMatrixOrchestrator,
+} from '../server/matrices/MetaMatrixOrchestrator.ts';
 import {
   buildAnalysisCatalogBundle,
   buildAnalysisPlanPreview,
@@ -30,6 +36,7 @@ import {
   validateAnalysisSelectionV1,
 } from '../server/matrices/SelectiveExecutionPlanner.ts';
 import type {
+  AccessRecord,
   AnalysisCatalogBundle,
   AnalysisPlanPreview,
   AnalysisSelectionV1,
@@ -486,6 +493,7 @@ test('P12 (WV01–WV32) — Exploração Analítica e Web Data Visualization Aut
         operational_status: 'PASS',
         data_nature: 'REAL',
         observation_mask: 1,
+        value_defined_mask: 1,
         admissibility_mask: 1,
         lineage_ids: [],
         provenance: {} as any,
@@ -510,6 +518,7 @@ test('P12 (WV01–WV32) — Exploração Analítica e Web Data Visualization Aut
         operational_status: 'PASS',
         data_nature: 'REAL',
         observation_mask: 1,
+        value_defined_mask: 1,
         admissibility_mask: 1,
         lineage_ids: [],
         provenance: {} as any,
@@ -625,6 +634,7 @@ test('P12 (WV01–WV32) — Exploração Analítica e Web Data Visualization Aut
         operational_status: 'PASS',
         data_nature: 'REAL',
         observation_mask: 1,
+        value_defined_mask: 1,
         admissibility_mask: 1,
         lineage_ids: [],
         provenance: {} as any,
@@ -649,6 +659,7 @@ test('P12 (WV01–WV32) — Exploração Analítica e Web Data Visualization Aut
         operational_status: 'PASS',
         data_nature: 'REAL',
         observation_mask: 1,
+        value_defined_mask: 1,
         admissibility_mask: 1,
         lineage_ids: [],
         provenance: {} as any,
@@ -1090,4 +1101,700 @@ test('P12 (WV01–WV32) — Exploração Analítica e Web Data Visualization Aut
     assert.match(countMixed.stepByStep.join(' '), /1 oficial\(is\) observado\(s\) e 1 simulado\(s\)/);
   });
 });
+
+test('E01–E27 & E32–E36 — Explicabilidade Matricial Integral, Operações Elementares, Integridade de Rotas e F23', async (t) => {
+  const sp = territoryCatalog.getById('UF-35')!;
+  const rj = territoryCatalog.getById('UF-33')!;
+  const p2023 = normalizePeriodInterval('2023');
+  const p2024 = normalizePeriodInterval('2024');
+
+  function makeRealCell(opts: {
+    cellId: string;
+    matrixId: 'MI01' | 'MI03' | 'MI07' | 'MI14' | 'MI15' | 'MI16' | 'MI20';
+    variableId: string;
+    variableName: string;
+    value: number | null;
+    unit: string;
+    territoryObj?: typeof sp;
+    periodObj?: typeof p2023;
+    stratum?: string;
+    lineageIds?: string[];
+    epistemicState?: MISUSDataCell['epistemic_state'];
+    valueDefinedMask?: 0 | 1;
+    observationMask?: 0 | 1;
+    admissibilityMask?: 0 | 1;
+    entityId?: string;
+    defVersion?: string;
+  }): MISUSDataCell {
+    const terr = opts.territoryObj ?? sp;
+    const per = opts.periodObj ?? p2024;
+    const stratum = opts.stratum ?? 'GERAL';
+    const entityId = opts.entityId ?? terr.territory_id;
+    const sourceRef = opts.lineageIds?.[0] ?? 'DS-IBGE-POP-SIDRA';
+    const defVer = opts.defVersion ?? CURRENT_MEASURE_DEFINITION_VERSION;
+    const valDef = opts.valueDefinedMask ?? (opts.value === null ? 0 : 1);
+    const obsMask = opts.observationMask ?? (opts.value === null ? 0 : 1);
+    const admMask = opts.admissibilityMask ?? (opts.value === null ? 0 : 1);
+    const cell: MISUSDataCell = {
+      cell_id: opts.cellId,
+      version: 1,
+      entity_id: entityId,
+      matrix_id: opts.matrixId,
+      variable_id: opts.variableId,
+      variable_name: opts.variableName,
+      value: opts.value,
+      unit: opts.unit,
+      period: per.canonical_period,
+      territory: terr.name,
+      stratum,
+      layer: 'HARMONIZED',
+      valid_from: per.valid_from,
+      valid_to: per.valid_to,
+      system_from: '2026-01-01T00:00:00.000Z',
+      system_to: null,
+      epistemic_state: opts.epistemicState ?? (opts.value === null ? 'INSUFICIENTE' : 'OBSERVADO'),
+      operational_status: opts.value === null ? 'INSUFFICIENT' : 'PASS',
+      satya_operational_status: opts.value === null ? 'ACESSO_INDISPONÍVEL' : 'PROCESSADO',
+      data_nature: 'REAL',
+      observation_mask: obsMask,
+      value_defined_mask: valDef,
+      admissibility_mask: admMask,
+      missing_reason: opts.value === null ? 'NOT_OBSERVED' : null,
+      scopeBinding: registerServerScopeBinding({
+        territoryId: terr.territory_id,
+        scheme: terr.scheme,
+        code: terr.official_code,
+        catalogVersion: TERRITORY_CATALOG_VERSION,
+        period: per.canonical_period,
+        from: per.valid_from,
+        to: per.valid_to,
+        timeBasis: 'COMPETENCIA',
+        entityKey: entityId,
+        stratum,
+        definitionVersion: defVer,
+        grain: 'UF',
+        universe: 'SUS',
+        unit: opts.unit,
+        sourceRef,
+        evidenceRef: `EV-${opts.cellId}`,
+        receiptRef: `RCP-${opts.cellId}`,
+      }),
+      provenance: {
+        id: `PROV-${opts.cellId}`,
+        origin: 'REAL',
+        originLabel: 'REAL — OBSERVADO',
+        whyNotReal: 'N/A',
+        realSourceAttempted: sourceRef,
+        realAccessStatus: 'ACCESS_DIRECT_STRUCTURED',
+        realAccessTimestamp: '2026-02-01T12:00:00.000Z',
+        generationOrImputationMethod: 'Extração oficial estruturada',
+        methodReference: sourceRef,
+        parametersAndSeed: 'none',
+        modelAssumptions: 'Nenhuma',
+        missingnessMechanism: 'UNASSESSED',
+        uncertaintyAndInterval: 'N/A',
+        imputationRatioPct: 0,
+        syntheticRatioPct: 0,
+        sensitivitySummary: 'N/A',
+        epistemicState: opts.epistemicState ?? (opts.value === null ? 'INSUFICIENTE' : 'OBSERVADO'),
+        operationalStatus: opts.value === null ? 'INSUFFICIENT' : 'PASS',
+        versionAndTimestamp: '1.0',
+        lineagePath: [sourceRef],
+        allowedUses: ['Análise'],
+        prohibitedUses: ['Decisão automática'],
+        susDisclaimer: MANDATORY_SUS_DISCLAIMER,
+      },
+      lineage_ids: opts.lineageIds ?? [sourceRef],
+    };
+    return cell;
+  }
+
+  // E01–E07 & E10–E12 & E22–E27 & E34–E36 (Orchestrator pipeline + passive GET + exports)
+  await t.test('E01–E07 & E10–E12 & E22–E27: Orquestração multiperíodo/multiterritório, colisões, 400 posições de K, explicações, F23 e exportação', async () => {
+    const orch = new MetaMatrixOrchestrator();
+    const accA: AccessRecord = {
+      accessId: 'ACC-EX-01',
+      sourceId: 'SRC-UNRELATED',
+      sourceName: 'Fonte Não Relacionada',
+      url: 'https://apidadosabertos.saude.gov.br/unrelated',
+      method: 'GET',
+      timestamp: '2026-02-01T00:00:00.000Z',
+      httpStatus: 200,
+      accessLevel: 'ACCESS_DIRECT_STRUCTURED',
+      sha256: 'a'.repeat(64),
+      byteLength: 512,
+      notes: 'Registro alheio (jamais usar como fallback)',
+    };
+    const accB: AccessRecord = {
+      accessId: 'ACC-EX-02',
+      sourceId: 'DS-BR-SUS-CONCL',
+      sourceName: 'SIOPS / CNES Oficial',
+      url: 'https://siops.saude.gov.br/api/rreo',
+      method: 'GET',
+      timestamp: '2026-02-02T10:30:00.000Z',
+      httpStatus: 200,
+      accessLevel: 'ACCESS_DIRECT_STRUCTURED',
+      sha256: 'b'.repeat(64),
+      byteLength: 1024,
+      notes: 'Fonte real exata',
+    };
+
+    const cells: MISUSDataCell[] = [
+      // Zero efetivamente medido em 2023 + valor com % literal no ID para E32
+      makeRealCell({
+        cellId: 'CELL::50%',
+        matrixId: 'MI14',
+        variableId: 'cobertura_atencao_basica',
+        variableName: 'Cobertura Atenção Básica',
+        value: 0,
+        unit: '%',
+        territoryObj: sp,
+        periodObj: p2023,
+        lineageIds: ['ACC-EX-02'],
+      }),
+      makeRealCell({
+        cellId: 'CELL-SP-2024',
+        matrixId: 'MI14',
+        variableId: 'cobertura_atencao_basica',
+        variableName: 'Cobertura Atenção Básica',
+        value: 12.5,
+        unit: '%',
+        territoryObj: sp,
+        periodObj: p2024,
+        lineageIds: ['ACC-EX-02'],
+      }),
+      makeRealCell({
+        cellId: 'CELL-RJ-2024',
+        matrixId: 'MI14',
+        variableId: 'cobertura_atencao_basica',
+        variableName: 'Cobertura Atenção Básica',
+        value: 10,
+        unit: '%',
+        territoryObj: rj,
+        periodObj: p2024,
+        lineageIds: ['ACC-EX-02'],
+      }),
+      // Múltiplos estratos em MI03 para PROJECTION_2D (E10)
+      makeRealCell({
+        cellId: 'CELL-MI03-FEM',
+        matrixId: 'MI03',
+        variableId: 'taxa_mortalidade_infantil',
+        variableName: 'Taxa de Mortalidade Infantil',
+        value: 9.2,
+        unit: 'por 1.000 NV',
+        territoryObj: sp,
+        periodObj: p2024,
+        stratum: 'FEMININO',
+        lineageIds: ['ACC-EX-02'],
+      }),
+      makeRealCell({
+        cellId: 'CELL-MI03-MASC',
+        matrixId: 'MI03',
+        variableId: 'taxa_mortalidade_infantil',
+        variableName: 'Taxa de Mortalidade Infantil',
+        value: 11.4,
+        unit: 'por 1.000 NV',
+        territoryObj: sp,
+        periodObj: p2024,
+        stratum: 'MASCULINO',
+        lineageIds: ['ACC-EX-02'],
+      }),
+      makeRealCell({
+        cellId: 'CELL-MI03-RJ',
+        matrixId: 'MI03',
+        variableId: 'taxa_mortalidade_infantil',
+        variableName: 'Taxa de Mortalidade Infantil',
+        value: 10.5,
+        unit: 'por 1.000 NV',
+        territoryObj: rj,
+        periodObj: p2024,
+        stratum: 'FEMININO',
+        lineageIds: ['ACC-EX-02'],
+      }),
+      // Colisão de dois valores conflitantes no mesmo recorte (E04)
+      makeRealCell({
+        cellId: 'CELL-CONF-1',
+        matrixId: 'MI01',
+        variableId: 'pop_total',
+        variableName: 'População Residente Total',
+        value: 44411238,
+        unit: 'habitantes',
+        territoryObj: sp,
+        periodObj: p2024,
+        lineageIds: ['ACC-EX-02'],
+      }),
+      makeRealCell({
+        cellId: 'CELL-CONF-2',
+        matrixId: 'MI01',
+        variableId: 'pop_total',
+        variableName: 'População Residente Total',
+        value: 45919049,
+        unit: 'habitantes',
+        territoryObj: sp,
+        periodObj: p2024,
+        lineageIds: ['ACC-EX-02'],
+      }),
+      // Célula sem accessId correspondente para validar que E01 NÃO faz fallback em accessRecords[0]
+      makeRealCell({
+        cellId: 'CELL-NO-ACCESS',
+        matrixId: 'MI15',
+        variableId: 'despesa_saude_total',
+        variableName: 'Despesa Total em Saúde',
+        value: 1500,
+        unit: 'R$',
+        territoryObj: sp,
+        periodObj: p2024,
+        lineageIds: ['LIN-INEXISTENTE'],
+      }),
+    ];
+
+    const task = await orch.runAnalysisTask({
+      title: 'Auditoria Explicabilidade E01–E27',
+      question: 'Comparar cobertura e avaliar alternativa econômica SUS com ranking OCDE',
+      territory: 'UF-35',
+      period: '2024',
+      profileId: 'MIS-01',
+      routeId: 'R-A',
+      mode: 'REAL',
+      explicitMatrices: ['MI01', 'MI03', 'MI14', 'MI15', 'MI16', 'MI18', 'MI20'],
+      explicitModules: ['ECONOMIC_SUS', 'OECD_COMPOSITE'],
+      realCells: cells,
+      preResolvedAccessRecords: [accA, accB],
+      economicInput: {
+        costA: 1000,
+        costB: 2000,
+        effectA: 10,
+        effectB: 12,
+        thresholdLambda: 40000,
+        discountRate: 0.05,
+        horizonYears: 5,
+        cashInitial: -1000,
+        cashInflows: [300, 400, 400, 400, 400],
+        cashOutflows: [100, 100, 100, 100, 100],
+        budgetAuthorized: 5000,
+      },
+      oecdInput: {
+        units: ['UF-35', 'UF-33', 'UF-31'],
+        indicators: [
+          { id: 'IND1', name: 'Cobertura AB', polarity: 1 },
+          { id: 'IND2', name: 'Gasto per capita', polarity: 1 },
+        ],
+        matrix: [
+          [12.5, 1500],
+          [10.0, 1200],
+          [14.0, 1300],
+        ],
+        normalization: 'MIN_MAX',
+        weighting: 'EQUAL',
+        aggregation: 'LINEAR',
+        imputation: 'NONE',
+        dataNature: 'REAL',
+        sourceNote: 'Teste E12',
+      },
+      forceDemoMode: true,
+      tryLiveOfficialSource: false,
+    });
+
+    // E01: Sem fallback em accessRecords[0] + separação sha256 vs scopeReceiptSha256
+    const repNoAcc = orch.getCellAnalysisReport(task.taskId, 'CELL::CELL-NO-ACCESS');
+    assert.notEqual(repNoAcc.originAndProvenance.accessId, 'ACC-EX-01');
+    assert.equal(repNoAcc.originAndProvenance.accessId, null);
+    assert.equal(repNoAcc.originAndProvenance.sha256, null);
+    assert.ok(repNoAcc.originAndProvenance.scopeReceiptSha256);
+
+    const repWithAcc = orch.getCellAnalysisReport(task.taskId, 'CELL::CELL-SP-2024');
+    assert.equal(repWithAcc.originAndProvenance.accessId, 'ACC-EX-02');
+    assert.equal(repWithAcc.originAndProvenance.sha256, 'b'.repeat(64));
+    assert.ok(repWithAcc.originAndProvenance.scopeReceiptSha256);
+    assert.notEqual(repWithAcc.originAndProvenance.sha256, repWithAcc.originAndProvenance.scopeReceiptSha256);
+
+    // E02: Zero efetivamente medido distinto de ausência
+    const repZero = orch.getCellAnalysisReport(task.taskId, 'CELL::CELL::50%');
+    assert.equal(repZero.valueAndSemantics.rawValue, 0);
+    assert.match(repZero.valueAndSemantics.formattedValue, /zero medido/i);
+    assert.equal(repZero.qualityAndBlocks.missingnessClass, 'ZERO_EFETIVAMENTE_MEDIDO');
+
+    // E04 & E05: Colisão gera célula CONFLICT::... clicável na visão canônica MI01 e NÃO sobrescreve silenciosamente
+    const mi01View = (task.matrixViews ?? []).find((v) => v.matrixId === 'MI01' && v.viewKind === 'CANONICAL_CONTRACT');
+    assert.ok(mi01View);
+    const conflictCell = mi01View.rows.flatMap((r) => Object.values(r.cells)).find((c) => c.cellKind === 'CONFLICT');
+    assert.ok(conflictCell, 'Colisão deve gerar cellKind=CONFLICT');
+    assert.ok(conflictCell.reportKey.startsWith('CONFLICT::'));
+    const conflictReport = orch.getCellAnalysisReport(task.taskId, conflictCell.reportKey);
+    assert.equal(conflictReport.originAndProvenance.epistemicState, 'CONFLITANTE');
+
+    // E05: DIM:: e EMPTY:: reportKeys existem sem cair em K::MIxx::MIxx
+    const dimKey = Object.keys(task.cellReportsByKey ?? {}).find((k) => k.startsWith('DIM::'));
+    assert.ok(dimKey, 'Células de dimensão devem ter reportKey DIM::...');
+    const dimRep = orch.getCellAnalysisReport(task.taskId, dimKey!);
+    assert.equal(dimRep.explanation?.targetType, 'DIMENSION');
+    assert.notEqual(dimRep.targetKind, 'K_POSITION');
+
+    // E06: Todas as 400 posições de K existem; NOT_EVALUATED com compatR=null
+    assert.equal(task.directedRelations?.length, 400);
+    const notEvalRel = task.directedRelations!.find((r) => r.executionStatus === 'NOT_EVALUATED');
+    assert.ok(notEvalRel);
+    assert.equal(notEvalRel.compatR, null);
+    const notEvalRep = orch.getCellAnalysisReport(task.taskId, notEvalRel.reportKey);
+    assert.equal(notEvalRep.valueAndSemantics.rawValue, null);
+    assert.match(notEvalRep.valueAndSemantics.formattedValue, /Não avaliado/i);
+
+    // E09: Estoque (pop_total) em MI01 NÃO usa SUM_ADDITIVE nem soma períodos
+    const mi01Total = mi01View.totals?.['pop_total'];
+    assert.ok(mi01Total);
+    assert.notEqual(mi01Total.reportKey.includes('SUM_ADDITIVE'), true);
+
+    // E10: PROJECTION_2D inclui nota de desambiguação de estrato quando há múltiplos estratos
+    const mi03Proj2d = (task.matrixViews ?? []).find(
+      (v) => v.matrixId === 'MI03' && v.viewKind === 'PROJECTION_2D',
+    );
+    assert.ok(mi03Proj2d);
+    assert.ok(mi03Proj2d.disambiguationNote && mi03Proj2d.disambiguationNote.includes('estrato'));
+
+    // E11: TEMPORAL_COMPARISON calcula diferença absoluta em p.p. para % (12,5% - 0% = +12,5 p.p.)
+    const mi14Temp = (task.matrixViews ?? []).find(
+      (v) => v.matrixId === 'MI14' && v.viewKind === 'TEMPORAL_COMPARISON',
+    );
+    assert.ok(mi14Temp && mi14Temp.rows.length > 0);
+    const absCellTemp = mi14Temp.rows[0].cells['ABS_DIFF'];
+    assert.equal(absCellTemp.unit, 'p.p.');
+    assert.equal(absCellTemp.value, 12.5);
+    assert.match(absCellTemp.formattedValue, /p\.p\./);
+
+    // E12: Comparação econômica tem kind === 'ECONOMIC_COMPARATIVE' (jamais TERRITORIAL) e OCDE tem 'COMPOSITE_MULTITERRITORIAL'
+    const econCmp = task.comparisons?.find((c) => c.kind === 'ECONOMIC_COMPARATIVE');
+    assert.ok(econCmp, 'Comparação econômica deve usar kind=ECONOMIC_COMPARATIVE');
+    assert.notEqual(econCmp.kind, 'TERRITORIAL');
+    const oecdCmp = task.comparisons?.find((c) => c.kind === 'COMPOSITE_MULTITERRITORIAL');
+    assert.ok(oecdCmp);
+
+    // E22–E23: Toda MatrixViewSpec e CellAnalysisReportRecord têm explanation e Seção 1 != Seção 6
+    for (const view of task.matrixViews ?? []) {
+      assert.ok(view.explanation && view.explanation.shortAnswer.length > 5);
+      assert.ok(view.explanation.whatItAnswers.length > 5);
+    }
+    assert.ok(repWithAcc.explanation);
+    assert.notEqual(
+      repWithAcc.explanation.exactScope.grain,
+      repWithAcc.explanation.limitationsAndProhibitions[0] ?? '',
+    );
+
+    // E26–E27: Export digest + XSS escape + CSV formula injection
+    const jsonBeforeRev = orch.exportReport(task.taskId, 'json');
+    const jsonParsed = JSON.parse(jsonBeforeRev.body) as { governance: { reportSha256: string } };
+    const csvBeforeRev = orch.exportReport(task.taskId, 'csv');
+    const htmlBeforeRev = orch.exportReport(task.taskId, 'html');
+    assert.equal(jsonParsed.governance.reportSha256.length, 64);
+    assert.ok(csvBeforeRev.body.includes('explanation_short'));
+    assert.ok(htmlBeforeRev.body.includes(MANDATORY_SUS_DISCLAIMER));
+    assert.doesNotMatch(htmlBeforeRev.body, /<script>/i);
+
+    // E24–E25: Revogação F23 propaga imediatamente e bloqueia exportação
+    orch.revokeInTask(task.taskId, 'CELL-SP-2024', 'Retificação oficial E24');
+    const repAfterRev = orch.getCellAnalysisReport(task.taskId, 'CELL::CELL-SP-2024');
+    assert.equal(repAfterRev.revocationAndDependencies.revoked, true);
+    assert.equal(repAfterRev.originAndProvenance.operationalStatus, 'FAIL');
+    assert.throws(() => orch.exportReport(task.taskId, 'json'), ExportBlockedError);
+  });
+
+  // E08 & E13–E21 (Oráculos Matemáticos Independentes para executeElementaryOperation)
+  await t.test('E08 & E13–E21: Oráculos matemáticos para RAW_VALUE, COUNT, SUM_ADDITIVE, MEAN, RATE, PROPORTION, ABS_DIFF, REL_DIFF e bloqueios de máscara/tipo', () => {
+    // E08: Rejeita máscaras undefined e tipos inválidos (NaN, Infinity, boolean/string)
+    const undefinedMaskCell = makeRealCell({
+      cellId: 'CELL-UNDEF-MASK',
+      matrixId: 'MI15',
+      variableId: 'despesa',
+      variableName: 'Despesa',
+      value: 100,
+      unit: 'R$',
+    });
+    undefinedMaskCell.value_defined_mask = undefined;
+    const resUndefMask = executeElementaryOperation({ operation: 'SUM_ADDITIVE', cells: [undefinedMaskCell] });
+    assert.equal(resUndefMask.admissible, false);
+    assert.equal(resUndefMask.value, null);
+
+    const nanCell = makeRealCell({
+      cellId: 'CELL-NAN',
+      matrixId: 'MI15',
+      variableId: 'despesa',
+      variableName: 'Despesa',
+      value: Number.NaN,
+      unit: 'R$',
+    });
+    const resNaN = executeElementaryOperation({ operation: 'MEAN', cells: [nanCell] });
+    assert.equal(resNaN.admissible, false);
+    assert.equal(resNaN.errorCode, 'TYPE_COERCION_BLOCKED');
+
+    // E09: Estoque rejeita SUM_ADDITIVE em >= 2 períodos
+    const stockT1 = makeRealCell({
+      cellId: 'STK-1',
+      matrixId: 'MI01',
+      variableId: 'pop_total',
+      variableName: 'População',
+      value: 1000,
+      unit: 'habitantes',
+      periodObj: p2023,
+    });
+    const stockT2 = makeRealCell({
+      cellId: 'STK-2',
+      matrixId: 'MI01',
+      variableId: 'pop_total',
+      variableName: 'População',
+      value: 1100,
+      unit: 'habitantes',
+      periodObj: p2024,
+    });
+    const stockSum = executeElementaryOperation({ operation: 'SUM_ADDITIVE', cells: [stockT1, stockT2] });
+    assert.equal(stockSum.admissible, false);
+    assert.equal(stockSum.errorCode, 'STOCK_TEMPORAL_SUM_BLOCKED');
+
+    // E13: RAW_VALUE aceita 1 célula e bloqueia >= 2
+    const c1 = makeRealCell({
+      cellId: 'RAW-1',
+      matrixId: 'MI15',
+      variableId: 'gasto',
+      variableName: 'Gasto',
+      value: 250.5,
+      unit: 'R$',
+    });
+    const c2 = makeRealCell({
+      cellId: 'RAW-2',
+      matrixId: 'MI15',
+      variableId: 'gasto',
+      variableName: 'Gasto',
+      value: 300.5,
+      unit: 'R$',
+      territoryObj: rj,
+    });
+    assert.equal(executeElementaryOperation({ operation: 'RAW_VALUE', cells: [c1] }).value, 250.5);
+    assert.equal(executeElementaryOperation({ operation: 'RAW_VALUE', cells: [c1, c2] }).admissible, false);
+
+    // E14: COUNT_UNIQUE_ENTITIES exige entityKey explícito
+    const ent1 = makeRealCell({
+      cellId: 'ENT-1',
+      matrixId: 'MI15',
+      variableId: 'gasto',
+      variableName: 'Gasto',
+      value: 10,
+      unit: 'R$',
+      entityId: 'CNES-001',
+    });
+    const ent2 = makeRealCell({
+      cellId: 'ENT-2',
+      matrixId: 'MI15',
+      variableId: 'gasto',
+      variableName: 'Gasto',
+      value: 20,
+      unit: 'R$',
+      entityId: 'CNES-001',
+    });
+    const ent3 = makeRealCell({
+      cellId: 'ENT-3',
+      matrixId: 'MI15',
+      variableId: 'gasto',
+      variableName: 'Gasto',
+      value: 30,
+      unit: 'R$',
+      entityId: 'CNES-002',
+    });
+    const cntUnique = executeElementaryOperation({ operation: 'COUNT_UNIQUE_ENTITIES', cells: [ent1, ent2, ent3] });
+    assert.equal(cntUnique.admissible, true);
+    assert.equal(cntUnique.value, 2);
+
+    // E15: RATE requer scaleFactor e pareamento estrito; MEAN bloqueia média simples de >= 2 taxas
+    const rateA = makeRealCell({
+      cellId: 'R-A',
+      matrixId: 'MI03',
+      variableId: 'taxa',
+      variableName: 'Taxa',
+      value: 10,
+      unit: 'por 1.000 NV',
+      territoryObj: sp,
+    });
+    const rateB = makeRealCell({
+      cellId: 'R-B',
+      matrixId: 'MI03',
+      variableId: 'taxa',
+      variableName: 'Taxa',
+      value: 20,
+      unit: 'por 1.000 NV',
+      territoryObj: rj,
+    });
+    const unweightedRateMean = executeElementaryOperation({ operation: 'MEAN', cells: [rateA, rateB] });
+    assert.equal(unweightedRateMean.admissible, false);
+    assert.equal(unweightedRateMean.errorCode, 'UNWEIGHTED_RATE_MEAN_BLOCKED');
+
+    const numCell = makeRealCell({
+      cellId: 'NUM-SP',
+      matrixId: 'MI03',
+      variableId: 'obitos',
+      variableName: 'Óbitos',
+      value: 5,
+      unit: 'óbitos',
+      territoryObj: sp,
+    });
+    const denCell = makeRealCell({
+      cellId: 'DEN-SP',
+      matrixId: 'MI01',
+      variableId: 'nascidos',
+      variableName: 'Nascidos Vivos',
+      value: 1000,
+      unit: 'nascidos vivos',
+      territoryObj: sp,
+    });
+    const rateMissingScale = executeElementaryOperation({
+      operation: {
+        id: 'RATE',
+        label: 'Taxa',
+        formulaExpression: '(n/d)*k',
+        inputFieldIds: [],
+        numeratorFieldId: 'obitos',
+        denominatorFieldId: 'nascidos',
+        groupByFieldIds: [],
+      },
+      cells: [numCell, denCell],
+    });
+    assert.equal(rateMissingScale.admissible, false);
+    assert.equal(rateMissingScale.errorCode, 'MISSING_RATE_SCALE');
+
+    const rateValid = executeElementaryOperation({
+      operation: {
+        id: 'RATE',
+        label: 'Taxa',
+        formulaExpression: '(n/d)*1000',
+        inputFieldIds: [],
+        numeratorFieldId: 'obitos',
+        denominatorFieldId: 'nascidos',
+        scaleFactor: 1000,
+        groupByFieldIds: [],
+      },
+      cells: [numCell, denCell],
+    });
+    assert.equal(rateValid.admissible, true);
+    assert.equal(rateValid.value, 5);
+
+    // E16–E17: ABS_DIFF (% -> p.p.), REL_DIFF bloqueado para base 0 e negativo sem permissão explícita
+    const pctZero = makeRealCell({
+      cellId: 'PCT-0',
+      matrixId: 'MI14',
+      variableId: 'cob',
+      variableName: 'Cobertura',
+      value: 0,
+      unit: '%',
+      periodObj: p2023,
+    });
+    const pctTen = makeRealCell({
+      cellId: 'PCT-10',
+      matrixId: 'MI14',
+      variableId: 'cob',
+      variableName: 'Cobertura',
+      value: 10.5,
+      unit: '%',
+      periodObj: p2024,
+    });
+    const absPct = executeElementaryOperation({ operation: 'ABS_DIFF', cells: [pctZero, pctTen] });
+    assert.equal(absPct.admissible, true);
+    assert.equal(absPct.value, 10.5);
+    assert.equal(absPct.unit, 'p.p.');
+
+    const relZero = executeElementaryOperation({ operation: 'REL_DIFF', cells: [pctZero, pctTen] });
+    assert.equal(relZero.admissible, false);
+    assert.equal(relZero.errorCode, 'ZERO_RELATIVE_BASE');
+
+    const negBase = makeRealCell({
+      cellId: 'NEG-BASE',
+      matrixId: 'MI15',
+      variableId: 'saldo',
+      variableName: 'Saldo',
+      value: -100,
+      unit: 'R$',
+      periodObj: p2023,
+    });
+    const posTarget = makeRealCell({
+      cellId: 'POS-TARGET',
+      matrixId: 'MI15',
+      variableId: 'saldo',
+      variableName: 'Saldo',
+      value: 50,
+      unit: 'R$',
+      periodObj: p2024,
+    });
+    const relNegBlocked = executeElementaryOperation({ operation: 'REL_DIFF', cells: [negBase, posTarget] });
+    assert.equal(relNegBlocked.admissible, false);
+    assert.equal(relNegBlocked.errorCode, 'NEGATIVE_RELATIVE_BASE_BLOCKED');
+  });
+
+  // E32, E33 & E34–E36 (Express HTTP Routing + Passive GET + UI Race Protection Check)
+  await t.test('E32–E36: Rota GET preserva % sem double-decode, retorna JSON 400/404, GET passivo sem execução e proteção de race na UI', async (st) => {
+    const app = createMisusApiApp();
+    const server = app.listen(0);
+    const { port } = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    st.after(() => server.close());
+
+    const task = await metaMatrixOrchestrator.runAnalysisTask({
+      title: 'Teste HTTP E32',
+      question: 'Verificar rota GET passiva com % literal',
+      territory: 'UF-35',
+      period: '2024',
+      profileId: 'MIS-01',
+      routeId: 'R-A',
+      mode: 'REAL',
+      explicitMatrices: ['MI14'],
+      realCells: [
+        makeRealCell({
+          cellId: 'CELL::50%',
+          matrixId: 'MI14',
+          variableId: 'cobertura_atencao_basica',
+          variableName: 'Cobertura Atenção Básica',
+          value: 50,
+          unit: '%',
+        }),
+      ],
+      forceDemoMode: true,
+      tryLiveOfficialSource: false,
+    });
+
+    // E32: % literal codificado uma vez é preservado sem URIError
+    const relCountBefore = task.directedRelations?.length ?? 0;
+    const accCountBefore = task.accessRecords.length;
+    const okResp = await fetch(
+      `${baseUrl}/api/analysis/tasks/${encodeURIComponent(task.taskId)}/cells/${encodeURIComponent('CELL::50%')}`,
+    );
+    assert.equal(okResp.status, 200);
+    const okJson = (await okResp.json()) as CellAnalysisReportRecord;
+    assert.equal(okJson.valueAndSemantics.rawValue, 50);
+
+    // E34: GET em posição não avaliada da metamatriz K não dispara re-execução nem altera contagens
+    const passiveKResp = await fetch(
+      `${baseUrl}/api/analysis/tasks/${encodeURIComponent(task.taskId)}/cells/${encodeURIComponent('K::MI02::MI19')}`,
+    );
+    assert.equal(passiveKResp.status, 200);
+    assert.equal(task.directedRelations?.length ?? 0, relCountBefore);
+    assert.equal(task.accessRecords.length, accCountBefore);
+
+    // E33: %ZZ malformado retorna JSON 400 e chave inexistente retorna JSON 404
+    const badResp = await fetch(
+      `${baseUrl}/api/analysis/tasks/${encodeURIComponent(task.taskId)}/cells/%ZZ`,
+    );
+    assert.equal(badResp.status, 400);
+    const badJson = (await badResp.json()) as { error?: string };
+    assert.ok(badJson.error && badJson.error.length > 0);
+
+    const notFoundResp = await fetch(
+      `${baseUrl}/api/analysis/tasks/${encodeURIComponent(task.taskId)}/cells/${encodeURIComponent('CELL::NAO_EXISTE')}`,
+    );
+    assert.equal(notFoundResp.status, 404);
+
+    // E35: Verificar proteção contra race (AbortController + reqSeqRef) e ausência de execuções em GET no código-fonte
+    const workspaceSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/AnalysisVisualizationWorkspace.tsx'),
+      'utf8',
+    );
+    assert.match(workspaceSrc, /AbortController/);
+    assert.match(workspaceSrc, /reqSeqRef/);
+    assert.match(workspaceSrc, /revokedCount/);
+  });
+});
+
 

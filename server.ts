@@ -1476,13 +1476,35 @@ export function createMisusApiApp(): express.Express {
 
   app.get('/api/analysis/tasks/:taskId/cells/:reportKey', (req, res) => {
     try {
-      const reportKey = decodeURIComponent(req.params.reportKey);
+      const reportKey = req.params.reportKey;
+      if (!reportKey || !reportKey.trim()) {
+        res.status(400).json({ error: 'Chave de relatório obrigatória.' });
+        return;
+      }
       const report = metaMatrixOrchestrator.getCellAnalysisReport(req.params.taskId, reportKey);
       res.json(report);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erro ao obter relatório de célula.';
       res.status(msg.includes('não encontrad') ? 404 : 400).json({ error: msg });
     }
+  });
+
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (
+      err instanceof URIError ||
+      (err && typeof err === 'object' && 'status' in err && (err as { status?: unknown }).status === 400)
+    ) {
+      res.status(400).json({
+        error:
+          err instanceof URIError
+            ? 'Chave ou parâmetro de URL malformado.'
+            : err instanceof Error
+              ? err.message
+              : 'Requisição malformada.',
+      });
+      return;
+    }
+    next(err);
   });
 
   return app;

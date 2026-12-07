@@ -15,10 +15,12 @@ import {
   formatCompatFactorHuman,
   formatDataNatureHuman,
   formatEpistemicStateHuman,
+  formatLimitationHuman,
   formatMatrixBlockHuman,
   formatNumberPtBr,
   formatPeriodHuman,
   formatRecommendedActionHuman,
+  formatVerificationStatusHuman,
   MANDATORY_HYBRID_POLICY_LABEL,
   sanitizeUserError,
 } from '../src/lib/naturalLanguage.ts';
@@ -226,4 +228,37 @@ test('MISUS_HYBRID_PATCH_H17_H18_H20: Tradução determinística de bloqueios e 
   assert.equal(k06Na.explanation, 'Este critério não se aplica a esta relação.');
   assert.notEqual(k06Na.statusLabel, 'Atendido');
 });
+
+test('E28–E31: Identificadores com zeros à esquerda, p.p. vs %, status honestos e formatLimitationHuman sem inversão otimista', () => {
+  // E28: Preserva códigos com zero à esquerda literalmente
+  assert.equal(formatNumberPtBr('00123'), '00123');
+  assert.equal(formatNumberPtBr('0102030', 'CNES'), '0102030');
+
+  // E29: Separa pontos percentuais (p.p.) de porcentagem (%)
+  assert.equal(formatNumberPtBr(1.5, 'p.p.'), '1,5 p.p.');
+  assert.doesNotMatch(formatNumberPtBr(1.5, 'p.p.'), /1,5%/);
+  assert.equal(formatNumberPtBr(78.4, '%'), '78,4%');
+
+  // E30: Evita conflação com "Confirmado" em status de elegibilidade/aprovação/estimativa
+  assert.equal(formatVerificationStatusHuman('PASS').label, 'Critérios atendidos no recorte');
+  assert.equal(formatVerificationStatusHuman('ELEGIVEL').label, 'Elegível no recorte');
+  assert.equal(formatVerificationStatusHuman('ESTIMADO').label, 'Estimado por método analítico ou estatístico');
+  assert.equal(formatVerificationStatusHuman('PARCIAL').label, 'Atendido parcialmente (com ressalvas)');
+  for (const status of ['PASS', 'ELEGIVEL', 'ESTIMADO', 'PARCIAL']) {
+    assert.doesNotMatch(formatVerificationStatusHuman(status).label, /\bConfirmad[oa]\b/i);
+  }
+
+  // E31: formatLimitationHuman jamais transforma falha de checkpoint/auditoria/orçamento em confirmação positiva
+  const dangerousWarnings = [
+    'Checkpoint SHA-256 inválido na retomada da tarefa.',
+    'Falha na auditoria pós-geração da síntese.',
+    'Probabilidade baseada em logits indisponível e estouro do orçamento de tokens.',
+  ];
+  for (const raw of dangerousWarnings) {
+    const out = formatLimitationHuman(raw);
+    assert.doesNotMatch(out, /Checkpoint.*verificado|auditoria aprovada|dentro do orçamento/i);
+    assert.ok(out.length > 0);
+  }
+});
+
 

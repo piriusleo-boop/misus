@@ -1002,19 +1002,136 @@ export const ResultadosUnificadosPage: React.FC<{
           )}
 
           {task.comparisons && task.comparisons.length > 0 && (
-            <section className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5">
+            <section
+              data-testid="task-comparisons-section"
+              className="rounded-sm border border-[#D8E2EC] bg-[#FFFFFF] p-5"
+            >
               <h3 className="mb-1 font-display text-sm font-semibold text-[#1E2F42]">
-                Comparações e distribuição territorial ou temporal ({task.comparisons.length})
+                Comparações Analíticas e Distribuições ({task.comparisons.length})
               </h3>
-              <div className="space-y-2 text-xs">
-                {task.comparisons.map((cmp, idx) => (
-                  <div key={idx} className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3">
-                    <div className="font-semibold text-[#1E2F42]">
-                      {cleanInternalCodes(cmp.variableName)} ({cmp.kind === 'TEMPORAL' ? 'Série temporal' : 'Comparação territorial'})
+              <p className="mb-3 text-xs text-[#52657A]">
+                Distingue comparações temporais, comparações territoriais, avaliações econômicas comparativas e indicadores compostos.
+              </p>
+              <div className="space-y-2.5 text-xs">
+                {task.comparisons.map((cmp, idx) => {
+                  const cmpKind = cmp.purposeKind ?? cmp.kind;
+                  const kindMeta =
+                    cmpKind === 'ECONOMIC_COMPARATIVE'
+                      ? {
+                          label: 'Avaliação Econômica Comparativa',
+                          cls: 'border-[#C3B1E1] bg-[#F3EEFA] text-[#4C2C7A]',
+                        }
+                      : cmpKind === 'COMPOSITE_MULTITERRITORIAL'
+                        ? {
+                            label: 'Indicador Composto Multiterritorial',
+                            cls: 'border-[#E6C98B] bg-[#FFF8E6] text-[#7A4B00]',
+                          }
+                        : cmpKind === 'TEMPORAL'
+                          ? {
+                              label: 'Comparação Temporal',
+                              cls: 'border-[#9EC0DE] bg-[#E8F2FC] text-[#163D61]',
+                            }
+                          : {
+                              label: 'Comparação Territorial',
+                              cls: 'border-[#9EC6B0] bg-[#EFF8F3] text-[#185C37]',
+                            };
+                  const diffUnit = cmp.unit === '%' ? 'p.p.' : cmp.unit ?? '';
+                  return (
+                    <div
+                      key={cmp.comparisonId ?? idx}
+                      data-testid={`comparison-card-${idx}`}
+                      className="rounded-sm border border-[#E7EDF2] bg-[#F7FAFC] p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-[#1E2F42]">
+                            {cleanInternalCodes(cmp.label || cmp.variableName)}
+                          </span>
+                          <span
+                            data-testid={`comparison-kind-badge-${idx}`}
+                            className={`rounded-sm border px-2 py-0.5 text-[11px] font-semibold ${kindMeta.cls}`}
+                          >
+                            {kindMeta.label}
+                          </span>
+                        </div>
+                        {cmp.reportKey && (
+                          <button
+                            type="button"
+                            data-testid={`comparison-inspect-btn-${idx}`}
+                            onClick={() => void openReportKey(cmp.reportKey!)}
+                            className="rounded-sm border border-[#9EC0DE] bg-[#E8F2FC] px-2.5 py-1 text-[11px] font-semibold text-[#163D61] hover:bg-[#D5E7F8]"
+                          >
+                            Inspecionar explicação
+                          </button>
+                        )}
+                      </div>
+
+                      {(cmp.baseLabel || cmp.comparatorLabel) && (
+                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-4">
+                          <div className="rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5">
+                            <div className="text-[10px] font-semibold uppercase text-[#52657A]">Base</div>
+                            <div className="font-semibold text-[#1E2F42]">
+                              {cmp.baseLabel ?? '—'}:{' '}
+                              <span className="font-mono">
+                                {cmp.baseValue !== undefined && cmp.baseValue !== null
+                                  ? formatNumberPtBr(cmp.baseValue, cmp.unit ?? undefined)
+                                  : 'Sem dado disponível'}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5">
+                            <div className="text-[10px] font-semibold uppercase text-[#52657A]">Comparador</div>
+                            <div className="font-semibold text-[#1E2F42]">
+                              {cmp.comparatorLabel ?? '—'}:{' '}
+                              <span className="font-mono">
+                                {cmp.comparatorValue !== undefined && cmp.comparatorValue !== null
+                                  ? formatNumberPtBr(cmp.comparatorValue, cmp.unit ?? undefined)
+                                  : 'Sem dado disponível'}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5">
+                            <div className="text-[10px] font-semibold uppercase text-[#52657A]">Diferença Absoluta</div>
+                            <div className="font-mono font-semibold text-[#1D4E7A]">
+                              {cmp.absoluteDiff !== undefined && cmp.absoluteDiff !== null
+                                ? formatNumberPtBr(cmp.absoluteDiff, diffUnit || undefined)
+                                : 'Sem comparação válida'}
+                            </div>
+                          </div>
+                          <div className="rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5">
+                            <div className="text-[10px] font-semibold uppercase text-[#52657A]">Variação Relativa</div>
+                            <div className="font-mono font-semibold text-[#1D4E7A]">
+                              {cmp.relativeDiffPct !== undefined && cmp.relativeDiffPct !== null
+                                ? formatNumberPtBr(cmp.relativeDiffPct, '%')
+                                : 'Não aplicável / ausente'}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <p className="mt-2 text-[#1E2F42]">
+                        {formatMatrixBlockHuman(cmp.interpretation || cmp.summary || cmp.reason || '')}
+                      </p>
+                      {cmp.coverageText && (
+                        <p className="mt-1 text-[11px] text-[#52657A]">
+                          <strong>Cobertura:</strong> {cmp.coverageText}
+                        </p>
+                      )}
+                      {cmp.blockReason && (
+                        <p className="mt-1 text-[11px] font-medium text-[#7A2020]">
+                          Limitação / Bloqueio: {formatMatrixBlockHuman(cmp.blockReason)}
+                        </p>
+                      )}
+                      {cmp.constraints && cmp.constraints.length > 0 && (
+                        <ul className="mt-1 list-inside list-disc text-[11px] text-[#52657A]">
+                          {cmp.constraints.map((cText, cIdx) => (
+                            <li key={cIdx}>{formatMatrixBlockHuman(cText)}</li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
-                    <p className="mt-1 text-[#4F647A]">{formatMatrixBlockHuman(cmp.reason ?? '')}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           )}
